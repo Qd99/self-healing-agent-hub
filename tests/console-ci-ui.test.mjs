@@ -6,6 +6,7 @@ import {
   renderTaskSource,
   renderTaskVerification,
 } from "../apps/console/public/ci-views.js";
+import { renderJenkinsWorkspace } from "../apps/console/public/jenkins-workspace.js";
 const sha = "a".repeat(40);
 function fixture() {
   const item = {
@@ -232,4 +233,89 @@ test("PR creation and six independent verification states are distinct and butto
     message: "缺少独立只读凭据",
   };
   assert.match(renderTaskVerification(f.item, f.state), /缺少独立只读凭据/);
+});
+
+function flowItems(html, label) {
+  const list = html.match(
+    new RegExp(`<ol\\b[^>]*role="list"[^>]*aria-label="${label}"[^>]*>([\\s\\S]*?)</ol>`),
+  )?.[1];
+  return list?.match(/<li\b[^>]*role="listitem"[^>]*>[\s\S]*?<\/li>/g) ?? [];
+}
+
+test("Jenkins flow renders the build's supplied stage names, statuses and durations", () => {
+  const { item, state } = fixture();
+  item.task.payload.context.source.stages = [
+    { name: "Compile <frontend>", status: "SUCCESS", durationMillis: 240 },
+    { name: "Package", status: "FAILED" },
+  ];
+  const html = renderJenkinsWorkspace(state);
+  const nodes = flowItems(html, "Jenkins 阶段");
+  assert.match(html, /构建阶段流程条/);
+  assert.equal(nodes.length, 2);
+  assert.match(nodes[0], /Compile &lt;frontend&gt;/);
+  assert.match(nodes[0], /SUCCESS/);
+  assert.match(nodes[0], /240ms/);
+  assert.match(nodes[1], /Package/);
+  assert.match(nodes[1], /FAILED/);
+  assert.doesNotMatch(html, /未提供阶段数据/);
+});
+
+test("Jenkins flow displays a missing-data notice without placeholder nodes", () => {
+  const { item, state } = fixture();
+  for (const stages of [undefined, null, [], { name: "Checkout" }, [null, { name: "" }]]) {
+    item.task.payload.context.source.stages = stages;
+    const html = renderJenkinsWorkspace(state);
+    assert.match(
+      html,
+      /该 Jenkins 未提供阶段数据（可能缺少 pipeline-stage-view 插件或读取权限）/,
+    );
+    assert.equal(flowItems(html, "Jenkins 阶段").length, 0);
+    assert.doesNotMatch(html, /\b(?:Checkout|Install|Lint|Test|Build|Publish)\b/);
+  }
+});
+
+test("task flow uses the imported build, latest worker observation and current task state", () => {
+  const { item, state } = fixture();
+  const source = item.task.payload.context.source;
+  source.result = "FAILURE";
+  item.status = { status: "running" };
+  item.execution = { phase: "diagnose" };
+  item.observation = {
+    events: [
+      { stage: "base-check", state: "returned", observedAt: "2026-11-28T01:02:03Z" },
+      { stage: "worker", state: "start", observedAt: "2026-11-28T01:00:00Z" },
+    ],
+  };
+
+  const html = renderJenkinsWorkspace(state);
+  const nodes = flowItems(html, "任务处理流程");
+  assert.equal(nodes.length, 4);
+  assert.match(nodes[0], /失败构建 #23/);
+  assert.match(nodes[0], /FAILURE/);
+  assert.match(nodes[1], /已导入/);
+  assert.match(nodes[2], /执行器观测 · base-check/);
+  assert.match(nodes[2], /returned/);
+  assert.match(nodes[2], /datetime="2026-11-28T01:02:03Z"/);
+  assert.match(nodes[3], /诊断中/);
+  assert.doesNotMatch(html, /undefined/);
+  assert.equal(flowItems(html, "Jenkins 阶段").length, 0);
+
+  item.status.status = "failed";
+  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /诊断失败/);
+
+  item.execution.phase = "done";
+  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /执行失败/);
+  item.observation.events[0].phase = "diagnose";
+  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /诊断失败/);
+
+  item.status.status = "running";
+  item.execution.phase = "review";
+  item.reviewState = "pending";
+  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /等待审批/);
+
+  delete source.buildNumber;
+  delete source.result;
+  const partial = renderJenkinsWorkspace(state);
+  assert.doesNotMatch(partial, /undefined|FAILURE/);
+  assert.match(flowItems(partial, "任务处理流程")[0], /结果未提供/);
 });

@@ -1,8 +1,13 @@
 /** Read-only projection of imported Jenkins failures, NOT a live Jenkins build inventory.
  * All writes still go through ci-controller and the existing API v1 mutation guard. */
-import { escapeHtml as e } from "./model.js";
+import { escapeHtml as e, formatDuration } from "./model.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
-import { workspaceExecution } from "./workspace-model.js";
+import { note, section, time as observationTime } from "./workbench-view-kit.js";
+import {
+  jenkinsBuildFlow,
+  jenkinsSource,
+  workspaceExecution,
+} from "./workspace-model.js";
 import { renderWorkspacePager } from "./workspace-views.js";
 
 const definitions = Object.freeze({
@@ -16,8 +21,9 @@ const definitions = Object.freeze({
   error: ["核验未完成", "warning"],
   unknown: ["状态未知", "neutral"],
 });
-const sourceOf = (item) => item?.task?.payload?.context?.source;
 const str = (v) => (typeof v === "string" ? v : "");
+const buildLabel = (source) =>
+  `${source.jobName || "未提供 Job"}${Number.isSafeInteger(source.buildNumber) ? ` #${source.buildNumber}` : ""}`;
 const time = (v) => {
   const date = new Date(v || "");
   return Number.isFinite(+date)
@@ -62,10 +68,10 @@ export function getJenkinsPage(tasks = [], state = {}) {
   const needle = filters.query.trim().toLowerCase();
   const all = (Array.isArray(tasks) ? tasks : []).filter(
     (item) =>
-      typeof item?.task?.id === "string" && sourceOf(item)?.kind === "jenkins",
+      typeof item?.task?.id === "string" && jenkinsSource(item)?.kind === "jenkins",
   );
   const matches = all.filter((item) => {
-    const source = sourceOf(item);
+    const source = jenkinsSource(item);
     return (
       !needle ||
       [
@@ -122,18 +128,54 @@ export function getJenkinsPage(tasks = [], state = {}) {
 }
 
 function row(item, state) {
-  const source = sourceOf(item),
+  const source = jenkinsSource(item),
     v = workspaceExecution(item, state);
   const [label, tone] = definitions[jenkinsVerificationState(item)];
   const commit = str(item.task.payload?.context?.commitSha);
   const id = e(item.task.id);
-  return `<tr><td><button type="button" class="jenkins-record-title" data-action="open-task" data-id="${id}"><strong>${e(source.jobName || "未提供 Job")}${Number.isSafeInteger(source.buildNumber) ? " #" + e(source.buildNumber) : ""}</strong><small>${e(item.title || item.task.id)}</small></button></td>
+  return `<tr><td><button type="button" class="jenkins-record-title" data-action="open-task" data-id="${id}"><strong>${e(buildLabel(source))}</strong><small>${e(item.title || item.task.id)}</small></button></td>
     <td><code title="${e(commit)}">${e(commit ? commit.slice(0, 12) : "未提供")}</code><small>${e(item.task.payload?.branch || "未提供分支")}</small></td>
     <td>${uiStatus({ label: v.label, tone: v.attention ? "warning" : v.active ? "info" : "neutral" })}</td>
     <td>${uiStatus({ label: state.error ? "历史 · " + label : label, tone: state.error ? "neutral" : tone })}<small>${hasPr(item) ? "PR #" + e(item.result.changes.pr) : "无已回传的可核验 PR"}</small></td>
     <td><time>${time(item.task.metadata?.createdAt)}</time></td>
     <td>${uiButton({ label: "详情", action: "open-task", icon: "ArrowUpRight", variant: "ghost", attrs: `data-id="${id}"` })}</td></tr>`;
 }
+
+function renderStageList(label, nodes, id) {
+  const items = nodes.map((node) => {
+    const observed = node.observedAt
+      ? `<time datetime="${e(node.observedAt)}">${observationTime(node.observedAt)}</time>`
+      : "";
+    const duration = node.durationMs == null
+      ? ""
+      : `<span>${formatDuration(node.durationMs)}</span>`;
+    const metadata = observed || duration
+      ? `<small class="ci-stage-meta">${observed}${duration}</small>`
+      : "";
+    const status = uiStatus({ label: node.status, tone: node.tone, className: "ci-stage-status" });
+    return `<li class="ci-stage-node" role="listitem"><strong>${e(node.name)}</strong>${status}${metadata}</li>`;
+  });
+  return `<ol id="${e(id)}" class="ci-stage-list" role="list" aria-label="${e(label)}" tabindex="0">${items.join("")}</ol>`;
+}
+
+function renderBuildFlows(items, state) {
+  const taskLabel = "任务处理流程";
+  const stagesLabel = "Jenkins 阶段";
+  const builds = items.map((item) => {
+    const { id } = item.task;
+    const { taskNodes, jenkinsNodes } = jenkinsBuildFlow(item, state);
+    const taskFlow = renderStageList(taskLabel, taskNodes, `ci-stage-task-${id}`);
+    const stages = jenkinsNodes.length
+      ? renderStageList(stagesLabel, jenkinsNodes, `ci-stage-jenkins-${id}`)
+      : note("该 Jenkins 未提供阶段数据（可能缺少 pipeline-stage-view 插件或读取权限）。");
+    return `<article class="ci-stage-build"><h3>${e(buildLabel(jenkinsSource(item)))} <small>${e(id)}</small></h3>
+      <div class="ci-stage-layer"><h4>${taskLabel}</h4>${taskFlow}</div>
+      <div class="ci-stage-layer"><h4>${stagesLabel}</h4>${stages}</div>
+    </article>`;
+  }).join("");
+  return `<div class="ci-stage-panel ui-card">${section("构建阶段流程条", builds || note("当前没有可展示的导入记录。"))}</div>`;
+}
+
 export function renderJenkinsWorkspace(state) {
   const snapshot = state.snapshot;
   const source = snapshot?.integrations?.jenkins,
@@ -183,5 +225,6 @@ export function renderJenkinsWorkspace(state) {
     }</div></section>
       <section class="jenkins-summary ui-card"><header class="jenkins-subhead"><h3>连接与证据来源</h3></header><dl><div><dt>Jenkins 来源</dt><dd>${uiStatus({ label: source?.configured ? "已配置 · 未证明在线" : "未配置" })}</dd></div><div><dt>Job</dt><dd>${e(source?.jobName || "未提供")}</dd></div><div><dt>分支</dt><dd>${e(source?.branch || "未提供")}</dd></div><div><dt>GitHub 独立核验</dt><dd>${uiStatus({ label: verification?.configured ? "已配置 · 按任务核验" : "未配置" })}</dd></div><div><dt>必需 Status Context</dt><dd>${(verification?.requiredStatusContexts || []).map((v) => `<code>${e(v)}</code>`).join(" ") || "未提供"}</dd></div></dl>${uiButton({ label: "连接设置", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="settings"', variant: "ghost" })}</section>
     </aside></div>
+    ${renderBuildFlows(page.items, state)}
   </section>`;
 }

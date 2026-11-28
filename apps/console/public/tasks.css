@@ -1767,3 +1767,166 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Trace waterfall: prototype geometry, real event timing only. */
+.waterwrap { min-width: 100%; width: 100%; }
+.waterhead {
+  display: grid;
+  grid-template-columns: minmax(150px, 34%) minmax(120px, 1fr) 66px;
+  align-items: center;
+  height: 32px;
+  font-size: 10.5px;
+  color: var(--faint);
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+.waterhead .ticks { display: flex; justify-content: space-between; padding: 0 6px; }
+.spanrow {
+  display: grid;
+  grid-template-columns: minmax(150px, 34%) minmax(120px, 1fr) 66px;
+  align-items: center;
+  height: 34px;
+  border-bottom: 1px solid var(--line);
+}
+.spanrow:last-child { border-bottom: 0; }
+.spanname {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 6px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spanname small { color: var(--faint); font-size: 10px; }
+.track {
+  position: relative;
+  height: 26px;
+  background: repeating-linear-gradient(to right, var(--line) 0, var(--line) 1px, transparent 1px, transparent 25%);
+}
+.spanbar {
+  position: absolute;
+  top: 8px;
+  height: 10px;
+  min-width: 3px;
+  border-radius: 2px;
+  background: var(--blue);
+}
+.spanpoint {
+  position: absolute;
+  top: 9px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.elapsed { text-align: right; padding-right: 9px; font: 10.5px var(--mono, monospace); color: var(--muted); }
+
+/* Jenkins build flow, adapted from the prototype's pipeline nodes. */
+.ci-stage-panel {
+  margin-top: 14px;
+  min-width: 0;
+}
+.ci-stage-panel > .wb-section {
+  margin: 0;
+  padding: 14px;
+  border: 0;
+}
+.ci-stage-build + .ci-stage-build {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.ci-stage-build > h3 {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ci-stage-build > h3 small {
+  margin-inline-start: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.ci-stage-layer {
+  margin-top: 10px;
+}
+.ci-stage-layer > h4 {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.ci-stage-list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(104px, 1fr);
+  margin: 0;
+  padding: 8px 0;
+  border-block: 1px solid var(--line-soft);
+  list-style: none;
+  overflow-x: auto;
+}
+.ci-stage-list:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.ci-stage-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 22px auto auto;
+  align-content: start;
+  justify-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.ci-stage-node + .ci-stage-node::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  right: 50%;
+  width: 100%;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.ci-stage-node > strong {
+  grid-row: 2;
+  font-size: 12px;
+  font-weight: 550;
+}
+.ci-stage-node .ui-status.ci-stage-status {
+  display: contents;
+}
+.ci-stage-status.ui-status > i {
+  grid-row: 1;
+  align-self: center;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  background: var(--surface);
+  border: 2px solid currentColor;
+}
+.ci-stage-status > span,
+.ci-stage-meta {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: normal;
+}
+.ci-stage-status > span {
+  grid-row: 3;
+}
+.ci-stage-meta {
+  grid-row: 4;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}

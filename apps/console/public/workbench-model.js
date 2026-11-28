@@ -38,3 +38,61 @@ export function metricPlot(points,start,end,width=700,height=180){
   if(segment.length)segments.push(segment);
   return {min,max,segments};
 }
+
+/**
+ * Waterfall spans from real observation events. A stage starts at its observed
+ * time and ends at the next event, so width reflects the gap the worker
+ * reported; the last event has zero width and is marked as an open point.
+ */
+export function observationSpans(task) {
+  const events = (task?.observation?.events ?? [])
+    .filter((x) => Number.isFinite(Date.parse(x.observedAt)))
+    .slice()
+    .sort(
+      (a, b) =>
+        Date.parse(a.observedAt) - Date.parse(b.observedAt) ||
+        (a.sequence ?? 0) - (b.sequence ?? 0),
+    );
+  if (!events.length) return { spans: [], total: 0, origin: 0 };
+  const origin = Date.parse(events[0].observedAt);
+  const spans = events.map((event, index) => {
+    const start = Date.parse(event.observedAt) - origin;
+    const next = events[index + 1];
+    return {
+      id: `${event.stage}:${event.sequence ?? index}`,
+      stage: event.stage,
+      state: event.state,
+      start,
+      duration: next ? Math.max(0, Date.parse(next.observedAt) - origin - start) : 0,
+      at: event.observedAt,
+      workerId: event.workerId ?? null,
+      attempt: event.attempt ?? null,
+      sequence: event.sequence ?? null,
+      usage: event.usage ?? null,
+      open: !next,
+    };
+  });
+  return {
+    spans,
+    origin,
+    total: Math.max(1, ...spans.map((s) => s.start + s.duration)),
+  };
+}
+
+/** Stage labels follow the worker's own vocabulary. */
+export const stageLabels = Object.freeze({
+  worker: "Worker",
+  "worker-resource": "资源采样",
+  "base-check": "基线核对",
+  checkout: "检出工作区",
+  prepare: "安装依赖",
+  "baseline-checks": "基线检查",
+  model: "模型调用",
+  "model-usage": "模型用量",
+  apply: "应用候选",
+  "candidate-checks": "候选检查",
+  proposal: "提交候选",
+  publish: "发布修复 PR",
+  cleanup: "资源清理",
+  receipt: "完成回执",
+});
