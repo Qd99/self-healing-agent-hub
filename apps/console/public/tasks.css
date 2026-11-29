@@ -2297,6 +2297,34 @@
 .trace-page .trace-props dt{color:var(--muted);flex:none}
 .trace-page .trace-props dd{margin:0;text-align:right;min-width:0;overflow-wrap:anywhere}
 .trace-page .trace-inspector section h3{margin:12px 0 6px;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+.trace-page .trace-resource-chart {
+  margin: 8px 0;
+  padding: 6px 8px 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+}
+.trace-page .trace-resource-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 8px;
+  font-size: 11px;
+}
+.trace-page .trace-resource-chart svg { display: block; width: 100%; height: auto; }
+.trace-page .trace-resource-axis { stroke: var(--line); }
+.trace-page .trace-resource-line {
+  stroke: var(--accent);
+  stroke-width: 2;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+.trace-page .trace-resource-dot { fill: var(--accent); }
+.trace-page .trace-resource-point { fill: transparent; cursor: default; }
+.trace-page .trace-resource-note,
+.trace-page .trace-resource-table summary { color: var(--muted); font-size: 11px; }
+.trace-page .trace-resource-table summary { cursor: pointer; }
+.trace-page .trace-resource-table table { margin: 6px 0; width: 100%; }
+.trace-page .trace-resource-table :is(td, th) { padding: 5px 4px; font-size: 11px; }
 .trace-page .trace-json{margin:10px 0 0;border-top:1px solid var(--line-soft);padding-top:8px}
 .trace-page .trace-json>summary{cursor:pointer;color:var(--muted);font-size:11px}
 .trace-page .trace-json>pre{margin:8px 0 0;max-height:260px}

@@ -2,7 +2,7 @@ import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { durationMs as taskDurationMs, getTaskDisplayStatus } from "./task-model.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
-import { observationSpans, stageLabels } from "./workbench-model.js";
+import { metricPlot, observationSpans, stageLabels } from "./workbench-model.js";
 
 const tabs = [
   ["waterfall", "瀑布"],
@@ -38,6 +38,42 @@ const formatSpanTime = (ms) => (ms < 1000 || ms % 1000 === 0 ? formatDuration(ms
 const jsonBlock = (value, id, label, open = false) =>
   `<details class="trace-json"${open ? " open" : ""}><summary>${e(label)}</summary><pre id="${e(id)}" data-trace-scroll tabindex="0"><code>${e(JSON.stringify(value, null, 2))}</code></pre></details>`;
 const ANOMALY = new Set(["error", "warning", "failed"]);
+const formatMs = (v) => `${v.toLocaleString("zh-CN")} ms`;
+const formatMib = (v) => `${Math.round(v / 1048576)} MiB`;
+/**
+ * Attempt-scoped resource curve. Only real worker-resource samples of the
+ * selected attempt are drawn; a metric with no finite sample is omitted
+ * rather than drawn as zero, and a lone sample renders as a point.
+ */
+function renderResourceChart(title, samples, format) {
+  if (!samples.length) return "";
+  // A lone sample has no time span to scale, so it renders as a single point.
+  const single = samples.length === 1;
+  const plot = single ? null : metricPlot(samples, samples[0][0], samples.at(-1)[0], 240, 48);
+  if (!single && !plot) return "";
+  const coords = single ? [[120, 24]] : plot.segments.flat();
+  const marks = single
+    ? `<circle class="trace-resource-dot" cx="120" cy="24" r="3"/>`
+    : plot.segments
+        .map((seg) =>
+          seg.length === 1
+            ? `<circle class="trace-resource-dot" cx="${seg[0][0].toFixed(1)}" cy="${seg[0][1].toFixed(1)}" r="3"/>`
+            : `<polyline class="trace-resource-line" points="${seg.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>`,
+        )
+        .join("");
+  const points = samples
+    .map((sample, index) => {
+      const [x, y] = coords[index] ?? [];
+      if (x == null) return "";
+      return `<circle class="trace-resource-point" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8"><title>${e(`${formatDuration(sample[0])} · ${format(sample[1])}`)}</title></circle>`;
+    })
+    .join("");
+  const rows = samples
+    .map(([t, v]) => `<tr><td>${e(formatDuration(t))}</td><td class="mono">${e(format(v))}</td></tr>`)
+    .join("");
+  return `<figure class="trace-resource-chart"><figcaption><span>${e(title)}</span><span>${samples.length} 个采样点</span></figcaption><svg viewBox="0 0 240 48" role="img" aria-label="${e(`${title}，${samples.length} 个采样点`)}"><line class="trace-resource-axis" x1="0" y1="45" x2="240" y2="45"/>${marks}${points}</svg><details class="trace-resource-table"><summary>采样表</summary><table><tbody>${rows}</tbody></table></details></figure>`;
+}
+
 const runStatusKey = (item) => {
   const s = getTaskDisplayStatus(item);
   if (s === "review") return "review";
@@ -121,10 +157,34 @@ function renderWaterfall(spans, total, taskId, selected, state) {
   </div>`;
 }
 
-function renderInspector(span, taskId) {
+function renderInspector(span, taskId, spans = []) {
   const name = e(spanName(span));
-  const usage = span.usage && typeof span.usage === "object" ? span.usage : null;
-  const resource = span.resource && typeof span.resource === "object" ? span.resource : null;
+  const attempt = span.attempt ?? null;
+  const sameAttempt = spans.filter((other) => (other.attempt ?? null) === attempt);
+  const usageCalls = sameAttempt.filter(
+    (other) => other.usage && typeof other.usage === "object",
+  );
+  const usageKeys = ["input", "output", "cached", "total"].filter((key) =>
+    usageCalls.some((other) => other.usage[key] != null),
+  );
+  const usage = usageCalls.length
+    ? Object.fromEntries(
+        usageKeys.map((key) => [
+          key,
+          usageCalls.reduce((sum, other) => sum + other.usage[key], 0),
+        ]),
+      )
+    : null;
+  const resourceSamples = sameAttempt.filter(
+    (other) => other.stage === "worker-resource" && other.resource && typeof other.resource === "object",
+  );
+  const series = (key) =>
+    resourceSamples
+      .map((other) => [other.start, other.resource[key]])
+      .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v))
+      .sort((a, b) => a[0] - b[0]);
+  const rss = series("rssBytes");
+  const cpu = series("cpuMs");
   const fields = [
     ["状态", uiStatus(statusOf(span.state))],
     ["Worker", span.workerId ? e(span.workerId) : "未提供"],
@@ -140,14 +200,10 @@ function renderInspector(span, taskId) {
       <button type="button" class="ui-icon-button icon-button" data-action="trace-span" data-id="${e(span.id)}" aria-label="关闭 Span 详情">${icon("X", 15)}</button></header>
     <div class="trace-inspect-body">
       <dl class="trace-props">${fields.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
-      ${usage ? `<section><h3>模型用量</h3><dl class="trace-props">${[
+      ${usage ? `<section><h3>模型用量（本次尝试 ${usageCalls.length} 次调用累计）</h3><dl class="trace-props">${[
         ["输入", usage.input], ["输出", usage.output], ["缓存", usage.cached], ["合计", usage.total],
       ].filter(([, v]) => v != null).map(([k, v]) => `<div><dt>${k} Token</dt><dd class="mono">${e(String(v))}</dd></div>`).join("")}</dl></section>` : ""}
-      ${resource ? `<section><h3>资源</h3><dl class="trace-props">${[
-        ["RSS", resource.rssBytes == null ? null : `${Math.round(resource.rssBytes / 1048576)} MiB`],
-        ["CPU", resource.cpuMs == null ? null : `${resource.cpuMs} ms`],
-        ["Uptime", resource.uptimeMs == null ? null : formatDuration(resource.uptimeMs)],
-      ].filter(([, v]) => v != null).map(([k, v]) => `<div><dt>${k}</dt><dd class="mono">${e(v)}</dd></div>`).join("")}</dl></section>` : ""}
+      ${rss.length || cpu.length ? `<section><h3>Worker 资源（本次尝试）</h3>${renderResourceChart("RSS 内存", rss, formatMib)}${renderResourceChart("CPU 累计时间", cpu, formatMs)}</section>` : ""}
       ${jsonBlock(span.event, `trace-inspector-json-${taskId}-${span.id}`, "原始事件 JSON")}
     </div>
   </aside>`;
@@ -227,7 +283,7 @@ export function renderTracePage(state) {
         <div class="trace-body">${body}</div>
         ${tab === "waterfall" && spans.length ? `<footer class="trace-foot"><span>条宽为 Worker 自报耗时；缺失时用同 attempt 内相邻观测间隔，并标注「间隔」。</span><span>时间为 Hub 接收时刻，非因果顺序 · 完整性 ${coverage}</span></footer>` : ""}
       </div>
-      ${selectedSpan ? renderInspector(selectedSpan, item.task.id) : ""}
+      ${selectedSpan ? renderInspector(selectedSpan, item.task.id, spans) : ""}
     </div>
   </section>`;
 }

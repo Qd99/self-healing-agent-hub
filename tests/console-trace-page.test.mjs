@@ -207,6 +207,53 @@ test("selecting a span opens the inspector with the exact event from that attemp
   );
 });
 
+test("the model inspector binds usage and process samples to the selected attempt", () => {
+  const identity = { attempt: "current", workerId: "worker A" };
+  const entry = task("with-model", [
+    event("worker-resource", "observed", 1, 0, {
+      ...identity, resource: { rssBytes: 32 * 1048576, cpuMs: 61 },
+    }),
+    event("model", "start", 2, 1000, identity),
+    event("model", "returned", 4, 2000, identity),
+    event("model-usage", "observed", 3, 2100, {
+      ...identity, usage: { input: 589, output: 76, cached: 0, total: 665 },
+    }),
+    event("worker-resource", "observed", 5, 3000, {
+      ...identity, resource: { rssBytes: 48 * 1048576, cpuMs: 97 },
+    }),
+    event("worker-resource", "observed", 1, 4000, {
+      attempt: "previous", workerId: "worker A", resource: { rssBytes: 991 * 1048576, cpuMs: 992 },
+    }),
+    event("model-usage", "observed", 2, 4100, {
+      attempt: "previous", workerId: "worker A", usage: { total: 993 },
+    }),
+  ]);
+  const html = render([entry], { traceSpan: "current:model:4" });
+  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  assert.match(inspector, /输入 Token<\/dt><dd[^>]*>589/);
+  assert.match(inspector, /缓存 Token<\/dt><dd[^>]*>0/);
+  assert.match(inspector, /合计 Token<\/dt><dd[^>]*>665/);
+  assert.ok(inspector.includes("32 MiB"));
+  assert.ok(inspector.includes("48 MiB"));
+  assert.ok(inspector.includes("CPU 累计时间"));
+  assert.equal(count(inspector, /<polyline\b/g), 2);
+  assert.doesNotMatch(inspector, /991 MiB|992 ms|993/);
+});
+
+test("a single Worker sample is a point and a missing metric is not drawn as zero", () => {
+  const entry = task("single-sample", [
+    event("worker-resource", "observed", 1, 1000, {
+      attempt: "one", workerId: "worker A", resource: { rssBytes: 8 * 1048576 },
+    }),
+  ]);
+  const html = render([entry], { traceSpan: "one:worker-resource:1" });
+  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  assert.match(inspector, /RSS 内存.*1 个采样点/);
+  assert.equal(count(inspector, /<circle\b/g), 2); // one dot + one hit target
+  assert.match(inspector, /cx="120(\.0)?" cy="24(\.0)?"/);
+  assert.doesNotMatch(inspector, /<polyline\b|NaN|Infinity|0 ms/);
+});
+
 test("waterfall marks use semantic tones and treat an unverified return as neutral", () => {
   const observations = [
     "completed",

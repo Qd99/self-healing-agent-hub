@@ -74,6 +74,15 @@ test("diagnose saves artifact/submission before sending, stores ACK and filters 
   assert.equal(s.sent[0][1].repo, s.cfg.repository.fullName);
   assert.equal(s.sent[0][1].branch, s.cfg.repository.branch);
 });
+test("a model response without changes reports a distinct failure and submits no proposal", async () => {
+  const s = setup();
+  s.engine.diagnose = async () => {
+    throw Error("Model supplied no changes");
+  };
+  await createWorkerRuntime(s.cfg, s).runOnce();
+  assert.deepEqual(s.sent.map(([action]) => action), ["claim", "complete"]);
+  assert.equal(s.sent.at(-1)[1].result.error.code, "MODEL_NO_CANDIDATE");
+});
 test("lost proposal ACK replays the exact saved submission without generation", async () => {
   const s = setup();
   const bodies = [],

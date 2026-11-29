@@ -23,6 +23,13 @@ const FAILURE_REASONS = new Map([
     ],
   ],
   [
+    "Model supplied no changes",
+    [
+      "MODEL_NO_CANDIDATE",
+      "The model returned no candidate changes. Review the reproduced failure and the configured source context.",
+    ],
+  ],
+  [
     "Could not reproduce baseline failure",
     [
       "BASELINE_NOT_REPRODUCED",

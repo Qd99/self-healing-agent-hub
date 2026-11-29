@@ -47,6 +47,42 @@ test("bounded HTTP model request sends selected context and parses strict change
     { summary: "Fix", changes: [{ path: "a", content: "good" }] },
   );
 });
+test("reports gateway usage even when the model returns no candidate", async (t) => {
+  const { createModelClient } =
+    await import("../apps/healing-worker/src/model-client.mjs");
+  const endpoint = await server(t, (_req, res) => {
+    res.end(
+      JSON.stringify({
+        choices: [
+          { message: { content: '{"summary":"Needs source","changes":[]}' } },
+        ],
+        usage: {
+          prompt_tokens: 21,
+          completion_tokens: 8,
+          prompt_tokens_details: { cached_tokens: 0 },
+          total_tokens: 29,
+          internal: "private",
+        },
+      }),
+    );
+  });
+  const observations = [];
+  const generate = createModelClient({ endpoint, model: "fixture" });
+  await assert.rejects(
+    generate(
+      { context: [], failures: [] },
+      { onObserve: (...event) => observations.push(event) },
+    ),
+    /Model supplied no changes/,
+  );
+  assert.deepEqual(observations, [
+    [
+      "model-usage",
+      "observed",
+      { usage: { input: 21, output: 8, cached: 0, total: 29 } },
+    ],
+  ]);
+});
 test("rejects oversized response, unknown model fields, redirects and times out", async (t) => {
   const { createModelClient } =
     await import("../apps/healing-worker/src/model-client.mjs");
