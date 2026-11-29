@@ -38,6 +38,11 @@ const write = (
 const dashboardRead = (path, response) =>
   Object.freeze({ method: "GET", path, response, auth: "dashboard-basic" });
 
+export const jenkinsBuildResults = Object.freeze([
+  "SUCCESS", "FAILURE", "UNSTABLE", "ABORTED", "NOT_BUILT",
+]);
+export const maxJenkinsStages = 100;
+
 export const taskTypes = Object.freeze({
   "lint-error": "Lint 错误",
   "format-error": "代码格式",
@@ -104,6 +109,10 @@ export const existingOperations = Object.freeze({
   runnerRead: dashboardRead("/api/console/runner", "runner"),
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
+  jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
+  jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
+  jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
+  jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
 });
 
 export function existingPath(action, id) {

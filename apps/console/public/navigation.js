@@ -2,25 +2,18 @@ import { isV20 } from "./workspace-model.js";
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
 
-/**
- * Sidebar groups follow the prototype: 工作区 / 研发 / 运维 / 其他, with the
- * management pages kept reachable under 其他 so no existing entry is lost.
- */
 export const NAV_GROUPS = Object.freeze([
-  ["工作区", ["overview", "tasks", "requirements", "approvals"]],
-  ["研发", ["trace", "tests", "jenkins"]],
-  ["运维", ["metrics", "monitoring", "activity"]],
-  ["其他", ["knowledge", "radar", "engines", "rules", "safety"]],
+  ["工作区", ["overview", "tasks", "requirements"]],
+  ["研发", ["trace", "tests", "delivery", "jenkins"]],
+  ["运维", ["metrics", "healing", "engines", "activity"]],
+  ["其他", ["knowledge", "radar"]],
 ]);
 
 export function renderSidebar(s, pages) {
-  const review =
-    s.snapshot?.tasks.filter((t) => t.reviewState === "pending").length || 0;
   const navItem = (id) => {
-    if (!pages[id]) return "";
-    const page = pages[id],
-      count = id === "approvals" ? review : null;
-    return `<a href="#${id}" class="nav-item ${s.view === id ? "active" : ""}" aria-label="${e(page.title)}" title="${e(page.title)}" ${s.view === id ? 'aria-current="page"' : ""} data-nav="${id}">${icon(page.icon, 18)}<span class="nav-copy">${e(page.title)}</span>${count ? `<span class="nav-count">${count}</span>` : ""}<span class="nav-tooltip" aria-hidden="true">${e(page.title)}${count ? ` · ${count}` : ""}</span></a>`;
+    const page = pages[id];
+    if (!page) return "";
+    return `<a href="#${id}" class="nav-item ${s.view === id ? "active" : ""}" aria-label="${e(page.title)}" title="${e(page.title)}" ${s.view === id ? 'aria-current="page"' : ""} data-nav="${id}">${icon(page.icon, 18)}<span class="nav-copy">${e(page.title)}</span><span class="nav-tooltip" aria-hidden="true">${e(page.title)}</span></a>`;
   };
   const project = s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
   const initial = (s.snapshot?.project?.id || project).slice(0, 1).toUpperCase();

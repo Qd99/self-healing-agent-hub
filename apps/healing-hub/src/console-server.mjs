@@ -1,4 +1,4 @@
-import { API_PREFIX, operations } from "../../../packages/contract/src/console-p1.mjs";
+import { API_PREFIX, existingOperations, operations } from "../../../packages/contract/src/console-p1.mjs";
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
@@ -20,7 +20,12 @@ import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
+import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
 
+const jenkinsWorkspaceOperations = new Map(
+  ["jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
+    .map((action) => [existingOperations[action].route, action]),
+);
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const mediaTypes = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -427,6 +432,26 @@ export function createConsoleServer({
         json(response,200,await autoloop.read());
         return;
       }
+      if (route === existingOperations.jenkinsStagesRead.route) {
+        requireMethod(request, existingOperations.jenkinsStagesRead.method);
+        request.resume();
+        if (new URL(request.url, "http://localhost").searchParams.size)
+          throw new ConsoleError(400, "BAD_REQUEST", "Jenkins 阶段查询不接受参数。");
+        json(response, 200, await service.readJenkinsStages());
+        return;
+      }
+      const jenkinsWorkspaceAction = jenkinsWorkspaceOperations.get(route);
+      if (jenkinsWorkspaceAction) {
+        requireMethod(request, existingOperations[jenkinsWorkspaceAction].method);
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        const query = parseJenkinsWorkspaceQuery(jenkinsWorkspaceAction, params);
+        json(
+          response, 200,
+          await service.readJenkinsWorkspace(jenkinsWorkspaceAction, query),
+        );
+        return;
+      }
       const taskAction = /^\/tasks\/([^/]+)\/(cancel|retry)$/.exec(route);
       const verification = /^\/tasks\/([^/]+)\/verification$/.exec(route);
       const reconciliation = /^\/tasks\/([^/]+)\/reconcile$/.exec(route);
@@ -522,7 +547,8 @@ export function createConsoleServer({
           error.status,
           error.code,
           error.message,
-          error.allow ? { Allow: error.allow } : undefined,
+          error.allow ? { Allow: error.allow } :
+            error.code === "JENKINS_WORKSPACE_BUSY" ? { "Retry-After": "1" } : undefined,
         );
       else
         fail(

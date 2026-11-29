@@ -7,8 +7,9 @@ const stages={worker:"Worker","base-check":"基线核对",checkout:"检出工作
 function waterfall(item){
   const {spans,total}=observationSpans(item);
   if(!spans.length)return empty("尚无 Worker 观测事件","瀑布图只用已回传的观测时间绘制；没有事件就不画。");
+  const scale = total || 1;
   const rows=spans.map(x=>{
-    const left=(x.start/total)*100,width=Math.max(0.4,(x.duration/total)*100);
+    const left=(x.start/scale)*100,width=Math.max(0.4,(x.duration/scale)*100);
     const tone=["error","failed"].includes(x.state)?"var(--red)":x.state==="start"?"var(--blue)":"var(--green)";
     return '<div class="spanrow"><div class="spanname">'+e(stageLabels[x.stage]||x.stage)+'<small>'+e(label(x.state))+'</small></div><div class="track">'+(x.open?'<span class="spanpoint" title="'+e(time(x.at))+'" style="left:'+left.toFixed(2)+'%"></span>':'<span class="spanbar" title="'+e(time(x.at)+" · "+formatDuration(x.duration))+' " style="left:'+left.toFixed(2)+'%;width:'+width.toFixed(2)+'%;background:'+tone+'"></span>')+'</div><div class="elapsed">'+(x.open?"—":e(formatDuration(x.duration)))+'</div></div>';
   }).join("");

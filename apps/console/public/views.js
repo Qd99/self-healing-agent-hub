@@ -1,16 +1,20 @@
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
-import { isV20 } from "./workspace-model.js";
+import { isV20, workspaceExecution } from "./workspace-model.js";
+import { table } from "./workbench-view-kit.js";
+import { renderDeliveryPage } from "./delivery-views.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
 import { icon } from "./icons.js";
 import { renderStudioDashboard } from "./dashboard.js";
 import {
+  managementPages,
   renderConnectionSettings,
   renderSessionForm,
 } from "./connection-views.js";
 import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderTaskPage } from "./task-views.js";
+import { renderTracePage } from "./trace-views.js";
 import { renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import {
@@ -30,20 +34,19 @@ import {
 export const pages = {
   overview: { title: "工作台", icon: "LayoutDashboard" },
   tasks: { title: "任务", icon: "ListChecks" },
-  approvals: { title: "审批中心", icon: "GitPullRequestArrow" },
   jenkins: { title: "Jenkins", icon: "Workflow" },
   requirements: {title:"需求与审批",icon:"GitPullRequestArrow"},
   trace: {title:"全链路",icon:"GitBranch"},
   tests: {title:"测试",icon:"FlaskConical"},
+  delivery: { title: "交付", icon: "PackageCheck" },
   metrics: {title:"性能监控",icon:"Activity"},
+  healing: { title: "自愈", icon: "ShieldCheck" },
   knowledge: {title:"知识与评估",icon:"BookOpen"},
   radar: {title:"技术雷达",icon:"Radar"},
-  engines: { title: "执行引擎", icon: "Bot" },
-  rules: { title: "路由规则", icon: "Workflow" },
-  safety: { title: "安全策略", icon: "ShieldCheck" },
+  engines: { title: "执行器", icon: "Cpu" },
   activity: { title: "操作记录", icon: "History" },
-  monitoring: { title: "监控面板", icon: "ChartNoAxesCombined" },
   settings: { title: "连接设置", icon: "Settings2" },
+  ...managementPages,
 };
 import { taskTypes } from "./v20/api/contract.generated.js";
 export { taskTypes };
@@ -139,9 +142,11 @@ function renderPage(s) {
     approvals: renderApprovalPage,
     jenkins: renderJenkinsWorkspace,
     requirements:renderWorkbenchPage,
-    trace:renderWorkbenchPage,
+    trace: renderTracePage,
     tests:renderWorkbenchPage,
+    delivery: renderDeliveryPage,
     metrics:renderWorkbenchPage,
+    healing: renderHealingPage,
     knowledge:renderWorkbenchPage,
     radar:renderWorkbenchPage,
     tasks: renderTaskPage,
@@ -156,7 +161,7 @@ function renderPage(s) {
     s.error && s.snapshot
       ? `<p class="ui-section-note" role="status">${icon("CircleAlert", 14)}${e(s.error)} 当前显示最近一次读取的数据。</p>`
       : "";
-  return header + stale + views[s.view](s);
+  return (s.view === "trace" ? "" : header) + stale + views[s.view](s);
 }
 function connectionError() {
   return `<section class="ui-card connection-unavailable">${uiEmpty({
@@ -171,6 +176,27 @@ function connectionError() {
       attrs: 'data-view="settings"',
     }),
   })}</section>`;
+}
+
+function renderHealingPage(s) {
+  const rows = [];
+  for (const item of s.snapshot.tasks) {
+    const execution = workspaceExecution(item, s);
+    if (!execution.attention) continue;
+    rows.push([
+      uiButton({
+        label: item.title,
+        action: "open-task",
+        attrs: `data-id="${e(item.task.id)}"`,
+        variant: "ghost",
+      }),
+      uiStatus({ label: execution.label }),
+    ]);
+  }
+  return `<section class="ui-card" aria-labelledby="healing-attention-title">
+    <header class="ui-section-header"><h2 id="healing-attention-title">${icon("ShieldCheck", 17)}需要处理的任务</h2></header>
+    ${rows.length ? table(["任务", "执行状态"], rows) : uiEmpty({ icon: "ShieldCheck", title: "当前快照没有待处理任务" })}
+  </section>`;
 }
 
 function engines(s) {

@@ -1,4 +1,4 @@
-import { existingOperations, existingPath, operations } from "./v20/api/contract.generated.js";
+import { existingOperations, existingPath, operations, validateExisting } from "./v20/api/contract.generated.js";
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
@@ -153,6 +153,12 @@ export function createApiClient({
     }
   }
   const taskPath = (id) => `/api/healing/tasks/${encodeURIComponent(id)}`;
+  async function jenkinsRead(operationId, query, options = {}) {
+    const { path } = existingOperations[operationId];
+    const params = new URLSearchParams(Object.entries(query ?? {}).filter(([, value]) => value !== null && value !== undefined));
+    const value = await request(path + (params.size ? "?" + params : ""), { ...options, operationId });
+    return validateExisting(operationId, value);
+  }
   return {
     setSnapshot,
     clearSession,
@@ -206,6 +212,14 @@ export function createApiClient({
     triggerTask: (body) => idempotentRequest("/api/healing/trigger", body),
     importCiBuild: (body) =>
       idempotentRequest("/api/healing/integrations/jenkins/builds", body),
+    async readJenkinsStages({ signal } = {}) {
+      const id = "jenkinsStagesRead";
+      const { path, method } = existingOperations[id];
+      return validateExisting(id, await request(path, { method, signal, operationId: id }));
+    },
+    getJenkinsBuilds: (options = {}) => jenkinsRead("jenkinsBuildsRead", {}, options),
+    getJenkinsBuildDetail: (query, options = {}) => jenkinsRead("jenkinsBuildDetailRead", query, options),
+    getJenkinsRuntime: (view, options = {}) => jenkinsRead("jenkinsRuntimeRead", { view }, options),
     verifyTask: (id, body) =>
       request(`${taskPath(id)}/verification`, { method: "POST", body }),
     taskAction(id, action, body) {

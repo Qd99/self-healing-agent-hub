@@ -1930,3 +1930,373 @@
   gap: 4px;
   font-variant-numeric: tabular-nums;
 }
+
+/* Trace layout adapted from the V20 run list, waterfall and inspector. */
+:root[data-view="trace"] .content:has(> .trace-page) {
+  max-width: none;
+  padding: 16px 20px 24px;
+}
+.trace-page {
+  --trace-rail: 212px;
+  --trace-name: 260px;
+  --trace-columns: var(--trace-name) minmax(0, 1fr) 64px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.trace-page .trace-header {
+  padding: 12px 18px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.trace-page .trace-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.trace-page .trace-task-id,
+.trace-page .trace-run-meta,
+.trace-page .trace-summary {
+  color: var(--muted);
+  font-size: 11px;
+}
+.trace-page .trace-task-id {
+  overflow-wrap: anywhere;
+}
+.trace-page .trace-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 7px;
+}
+.trace-page .trace-summary b {
+  margin-left: 2px;
+  color: var(--ink);
+}
+.trace-page .ui-status > span {
+  color: var(--muted);
+}
+.trace-page .trace-layout {
+  display: grid;
+  grid-template-columns: var(--trace-rail) minmax(0, 1fr);
+  min-height: max(360px, calc(100svh - 186px));
+}
+.trace-page .trace-layout-inspecting {
+  grid-template-columns: var(--trace-rail) minmax(0, 1fr) clamp(240px, 22vw, 350px);
+}
+.trace-page .trace-rail,
+.trace-page .trace-inspector {
+  min-width: 0;
+  background: var(--paper);
+}
+.trace-page .trace-rail {
+  border-inline-end: 1px solid var(--line);
+}
+.trace-page .trace-rail header,
+.trace-page .trace-inspector header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.trace-page .trace-rail h2,
+.trace-page .trace-inspector h2 {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.trace-page .trace-rail header > span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.trace-page #trace-runs {
+  overflow-y: auto;
+  max-height: max(310px, calc(100svh - 228px));
+}
+.trace-page .trace-run {
+  display: grid;
+  width: 100%;
+  gap: 3px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  text-align: start;
+}
+.trace-page .trace-run-title,
+.trace-page .trace-span-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trace-page .trace-run-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.trace-page .trace-run[aria-pressed="true"],
+.trace-page .trace-span[aria-pressed="true"] {
+  background: var(--nav-active);
+  box-shadow: inset 2px 0 var(--blue);
+}
+.trace-page .trace-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.trace-page .trace-tabs {
+  padding: 0 12px;
+  gap: 19px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.trace-page .trace-tabs .ui-tab {
+  min-height: 37px;
+  font-size: 12px;
+}
+.trace-page .trace-body {
+  flex: 1;
+  min-width: 0;
+}
+.trace-page .trace-waterfall {
+  overflow-x: auto;
+}
+.trace-page .trace-axis,
+.trace-page .trace-span {
+  display: grid;
+  grid-template-columns: var(--trace-columns);
+  width: 100%;
+  min-width: 460px;
+  align-items: center;
+  padding: 0;
+  text-align: start;
+}
+.trace-page .trace-axis {
+  min-height: 35px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+.trace-page .trace-axis > span:first-child {
+  padding-inline-start: 12px;
+}
+.trace-page .trace-ticks {
+  position: relative;
+  height: 1.5em;
+  font-variant-numeric: tabular-nums;
+}
+.trace-page .trace-ticks > span {
+  position: absolute;
+  left: var(--trace-start);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.trace-page .trace-ticks > span:first-child { transform: none; }
+.trace-page .trace-ticks > span:last-child:not(:first-child) { transform: translateX(-100%); }
+.trace-page .trace-span {
+  --trace-state: var(--muted);
+  min-height: 33px;
+  border-radius: 0;
+}
+.trace-page .trace-tone-success { --trace-state: var(--green); }
+.trace-page .trace-tone-error { --trace-state: var(--red); }
+.trace-page .trace-tone-info { --trace-state: var(--blue); }
+.trace-page .trace-tone-warning { --trace-state: var(--amber); }
+.trace-page .trace-run:hover,
+.trace-page .trace-span:hover {
+  background: var(--hover);
+}
+.trace-page .trace-run[aria-pressed="true"]:hover,
+.trace-page .trace-span[aria-pressed="true"]:hover {
+  background: var(--nav-active);
+}
+.trace-page button:focus-visible,
+.trace-page .trace-waterfall:focus-visible,
+.trace-page .trace-json:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.trace-page .trace-span-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.trace-page .trace-span-name small {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+.trace-page .trace-status-dot {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--trace-state);
+}
+.trace-page .trace-track {
+  position: relative;
+  align-self: stretch;
+  min-height: 33px;
+  background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 25%);
+  box-shadow: 1px 0 var(--line);
+}
+.trace-page .trace-mark {
+  position: absolute;
+  top: 50%;
+  left: var(--trace-start);
+  width: var(--trace-width);
+  height: 10px;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  background: var(--trace-state);
+}
+.trace-page .trace-mark-point {
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+.trace-page .trace-span[aria-pressed="true"] .trace-mark {
+  outline: 1px solid var(--blue);
+  outline-offset: 2px;
+}
+.trace-page .trace-elapsed {
+  padding-inline-end: 9px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.trace-page .trace-foot {
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+}
+.trace-page .trace-inspector {
+  border-inline-start: 1px solid var(--line);
+}
+.trace-page .trace-inspector dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  padding: 12px;
+}
+.trace-page .trace-inspector dt,
+.trace-page .trace-raw p {
+  color: var(--muted);
+}
+.trace-page .trace-inspector dd {
+  margin: 0;
+}
+.trace-page .trace-inspector h3 {
+  margin: 0 12px 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.trace-page .trace-json {
+  max-height: 400px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--code);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.trace-page .trace-inspector .trace-json { margin: 0 12px 12px; }
+.trace-page .trace-raw { padding: 12px; }
+.trace-page .trace-raw p { margin: 0 0 8px; }
+.trace-page .trace-events {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+.trace-page .trace-events th:not(:first-child) { width: 82px; }
+.trace-page .trace-events :is(th, td) { padding: 8px 12px; }
+
+@media (max-width: 1280px) {
+  .trace-page { --trace-rail: 195px; }
+  .trace-page .trace-layout-inspecting { --trace-name: 195px; }
+}
+@media (max-width: 1120px) {
+  .trace-page .trace-layout-inspecting { grid-template-columns: var(--trace-rail) minmax(0, 1fr); }
+  .trace-page .trace-inspector {
+    grid-column: 2;
+    border-inline-start: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 850px) {
+  :root[data-view="trace"] .content:has(> .trace-page) { padding: 12px 16px 20px; }
+  .trace-page .trace-layout,
+  .trace-page .trace-layout-inspecting {
+    --trace-name: 150px;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .trace-page .trace-rail {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .trace-page #trace-runs { max-height: 200px; }
+  .trace-page .trace-inspector { grid-column: 1; }
+}
+@media (forced-colors: active) {
+  .trace-page .trace-mark,
+  .trace-page .trace-status-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+/* Trace workspace: run rail, grouped waterfall, inspector. Scoped to .trace-page. */
+.trace-page .trace-heading{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.trace-page .trace-heading>div{min-width:0;flex:1}
+.trace-page .trace-heading .ui-button.ui-button{margin-left:auto;flex:none;font-size:11px;height:28px;padding:4px 9px}
+.trace-page .trace-summary em.trace-dropped{font-style:normal;color:var(--amber);margin-left:4px}
+.trace-page .trace-rail-tools{display:grid;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.trace-page .trace-rail-tools .ui-search{width:100%}
+.trace-page .trace-rail-tools .ui-select-input{width:100%;height:30px;font-size:11px}
+.trace-page .trace-group{border-bottom:1px solid var(--line)}
+.trace-page .trace-group-head{display:flex;align-items:center;gap:7px;width:100%;padding:7px 12px;text-align:left;background:var(--subtle);border-bottom:1px solid var(--line-soft);font-size:11px}
+.trace-page .trace-group-head:hover{background:var(--hover)}
+.trace-page .trace-group-head strong{font-weight:600;font-size:11px}
+.trace-page .trace-group-head small{color:var(--muted);font-size:10px;margin-left:auto}
+.trace-page .trace-toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:10px 0 8px;border-bottom:1px solid var(--line)}
+.trace-page .trace-toolbar .ui-search{width:220px;height:30px}
+.trace-page .trace-toolbar .ui-button.ui-button{height:30px;font-size:11px;padding:4px 9px}
+.trace-page .trace-toolbar .ui-button.is-active{background:var(--nav-active);border-color:var(--blue);color:var(--ink)}
+.trace-page .trace-window{margin-left:auto;font-size:11px;color:var(--muted)}
+.trace-page .trace-elapsed{display:flex;flex-direction:column;align-items:flex-end;line-height:1.3}
+.trace-page .trace-elapsed b{font-weight:550;font-size:10.5px;font-family:var(--mono,ui-monospace,monospace)}
+.trace-page .trace-elapsed small{font-size:9.5px;color:var(--faint)}
+.trace-page .trace-inspector>header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.trace-page .trace-inspector>header small{display:block;margin-top:3px;color:var(--muted);font-size:10px;font-family:var(--mono,ui-monospace,monospace)}
+.trace-page .trace-inspect-body{overflow:auto;min-height:0;flex:1;padding:0 12px 16px}
+.trace-page .trace-props{display:grid;gap:0;margin:0 0 10px}
+.trace-page .trace-props>div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line-soft);font-size:11.5px}
+.trace-page .trace-props dt{color:var(--muted);flex:none}
+.trace-page .trace-props dd{margin:0;text-align:right;min-width:0;overflow-wrap:anywhere}
+.trace-page .trace-inspector section h3{margin:12px 0 6px;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+.trace-page .trace-json{margin:10px 0 0;border-top:1px solid var(--line-soft);padding-top:8px}
+.trace-page .trace-json>summary{cursor:pointer;color:var(--muted);font-size:11px}
+.trace-page .trace-json>pre{margin:8px 0 0;max-height:260px}

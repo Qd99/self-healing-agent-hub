@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { createApiClient } from "../apps/console/public/api-client.js";
 import { createCiController } from "../apps/console/public/ci-controller.js";
+import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
 import {
   pages,
   renderCreate,
@@ -106,6 +107,7 @@ function harness(fetch) {
     createAdministrationController: controller,
     createMonitoringController: controller,
     createCiController,
+    createJenkinsWorkspaceController,
     createWorkbenchController,
     installInteractionFeedback() {},
     pages,
@@ -154,8 +156,8 @@ function harness(fetch) {
     .replace(/^import[\s\S]*?from ["'][^"']+["'];\n/gm, "")
     .replace(/\nrender\(\);\nloadData\(\);/, "");
   runInNewContext(
-    `${source}\nrender = () => {}; refreshWorkspace = () => { refreshDetail(); refreshCreate(); }; toast = (...args) => toastMessages.push(args);
-    globalThis.application = { state, api, loadData, authenticate, setSnapshot, openCreate, openTask, refreshDetail };`,
+    `${source}\nrender = () => {}; toast = (...args) => toastMessages.push(args);
+    globalThis.application = { state, api, loadData, authenticate, setSnapshot, openCreate, openTask, refreshDetail, go, requireAuthentication, restoreFocus };`,
     context,
   );
   return {
@@ -579,6 +581,7 @@ function ciSnapshot(revision = 4) {
     jenkins: {
       configured: true,
       sourceId: "ci",
+      sourceFingerprint: "a".repeat(64),
       jobName: "app",
       branch: "main",
     },
@@ -732,4 +735,274 @@ test("Jenkins workspace filters and CI import drafts reset on project changes", 
   assert.equal(app.state.jenkinsPage, 1);
   assert.equal(app.state.jenkinsPageSize, 10);
   assert.equal(app.state.ciImportDraft, null);
+});
+
+const observedAt = "2026-11-29T01:00:00.000Z";
+const bindJenkins = (source = ciSnapshot()) => ({ projectId: source.project.id, sourceFingerprint: source.integrations.jenkins.sourceFingerprint, observedAt });
+const buildFeed = (numbers, source = ciSnapshot()) => ({
+  ...bindJenkins(source), state: "ready", jobName: source.integrations.jenkins.jobName,
+  items: numbers.map((number) => ({ number, timestampMs: number * 1000, building: false, result: "FAILURE", durationMs: 2000,
+    stagesState: "ready", stages: [{ id: "5", name: "Prepare", status: "SUCCESS", durationMs: 1000 }, { id: "7", name: "Verify", status: "FAILED", durationMs: 1000 }] })),
+});
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+function jenkinsWorkspaceHarness() {
+  const reads = [], details = [], runtimes = [];
+  let current = ciSnapshot(), capacityForbidden = false;
+  const runtime = (view) => ({ ...bindJenkins(current), view,
+    queue: view !== "nodes" ? { state: "no-data", count: 0, items: [] } : null,
+    nodes: view === "queue" ? null : current.integrations.jenkins.runtimeCapacity && !capacityForbidden
+      ? { state: "ready", busy: 1, total: 2, items: [] }
+      : { state: capacityForbidden ? "forbidden" : "unconfigured", busy: null, total: null, items: [] } });
+  const app = harness((path, options) => {
+    if (path === "/api/healing/snapshot") return Promise.resolve(json(current));
+    if (path === "/api/healing/session" && options.method === "POST")
+      return Promise.resolve(json({ snapshot: current, message: "Signed in" }));
+    if (path === "/api/healing/session" && options.method === "DELETE")
+      return Promise.resolve(json({ message: "Signed out" }));
+    const [endpoint, query] = path.split("?");
+    const params = new URLSearchParams(query);
+    assert.equal(options.method, "GET");
+    if (endpoint.endsWith("/jenkins-stages")) return Promise.resolve(json({ ...bindJenkins(current), state: "no-build", jobName: "app" }));
+    if (endpoint.endsWith("/jenkins-runtime")) {
+      const view = params.get("view");
+      runtimes.push(view);
+      return Promise.resolve(json(runtime(view)));
+    }
+    const request = { ...deferred(), signal: options.signal, params };
+    if (endpoint.endsWith("/jenkins-build-detail")) details.push(request);
+    else { assert.equal(endpoint, "/api/healing/workbench/jenkins-builds"); reads.push(request); }
+    return request.promise;
+  });
+  app.setSnapshot(current);
+  return { app, reads, details, runtimes, setRemote: (next) => { current = next; }, setCapacityForbidden: () => { capacityForbidden = true; } };
+}
+const focusedBuild = (app) => app.state.jenkinsWorkspace?.selection?.buildNumber;
+function jenkinsAction(app, action, attributes = {}) {
+  const button = { dataset: { action, ...attributes } };
+  app.listeners.get("click")({ target: { closest: (selector) => selector === "[data-action]" ? button : null }, preventDefault() {} });
+}
+function detailReply(request, data, fields = {}) {
+  const p = request.params;
+  request.resolve(json({
+    ...bindJenkins(), sourceFingerprint: p.get("source"), state: "ready", buildNumber: Number(p.get("number")),
+    timestampMs: Number(p.get("timestampMs")), part: p.get("part"), stageId: p.get("stageId"),
+    metadata: p.get("part") === "parameters" ? { jobName: "app", branch: null, commitSha: null } : null, data, ...fields,
+  }));
+}
+
+test("Jenkins build window loads on entry and manual refresh but not background polling or task filtering", async () => {
+  const { app, reads } = jenkinsWorkspaceHarness();
+  assert.equal(reads.length, 0);
+  app.go("jenkins");
+  assert.equal(reads.length, 1);
+  reads[0].resolve(json(buildFeed([27])));
+  await settle();
+  assert.equal(focusedBuild(app), 27);
+  app.listeners.get("input")({ target: { id: "jenkins-search", value: "anything" } });
+  await app.loadData("live", { background: true });
+  assert.equal(reads.length, 1);
+  clickAction(app, "refresh");
+  await settle();
+  assert.equal(reads.length, 2);
+  reads[1].resolve(json(buildFeed([28, 27])));
+  await settle();
+  assert.equal(focusedBuild(app), 27);
+});
+
+test("a prior Jenkins page cannot overwrite new data or invalidate the session with a late reply", async () => {
+  const { app, reads } = jenkinsWorkspaceHarness();
+  app.go("jenkins");
+  assert.equal(reads.length, 1);
+  app.go("overview");
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(app.state.jenkinsWorkspace, null);
+  app.go("jenkins");
+  reads[1].resolve(json(buildFeed([28])));
+  await settle();
+  reads[0].resolve(json({ error: { code: "AUTH_REQUIRED", message: "Old session" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, false);
+  assert.equal(focusedBuild(app), 28);
+});
+
+test("project or Jenkins source replacement aborts the old window, even with unchanged display labels", async () => {
+  for (const edit of [
+    (next) => { next.project.defaultBranch = "release"; next.integrations.jenkins.branch = "release"; },
+    (next) => { next.integrations.jenkins.sourceFingerprint = "b".repeat(64); },
+  ]) {
+    const { app, reads, setRemote } = jenkinsWorkspaceHarness();
+    app.go("jenkins");
+    assert.equal(reads.length, 1);
+    const next = ciSnapshot(5);
+    edit(next);
+    setRemote(next);
+    await app.loadData("live", { background: true });
+    assert.equal(reads[0].signal.aborted, true);
+    assert.equal(reads.length, 2);
+    reads[0].resolve(json(buildFeed([27])));
+    reads[1].resolve(json(buildFeed([9], next)));
+    await settle();
+    assert.equal(focusedBuild(app), 9);
+  }
+});
+
+test("a window from a project or source changed after the last snapshot is not rendered", async () => {
+  const { app, reads } = jenkinsWorkspaceHarness();
+  for (const wrongScope of [
+    { ...buildFeed([7]), sourceFingerprint: "b".repeat(64) },
+    { ...buildFeed([8]), projectId: "different-project" },
+  ]) {
+    app.go("jenkins");
+    reads.at(-1).resolve(json(wrongScope));
+    await settle();
+    assert.equal(app.state.jenkinsWorkspace.builds.state, "source-changed");
+    assert.equal(focusedBuild(app), undefined);
+    app.go("overview");
+  }
+});
+
+test("Jenkins window reads are isolated across logout and login", async () => {
+  const { app, reads, setRemote } = jenkinsWorkspaceHarness();
+  app.go("jenkins");
+  assert.equal(reads.length, 1);
+  clickAction(app, "session-logout");
+  await settle();
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.jenkinsWorkspace, null);
+  const next = ciSnapshot(6);
+  next.csrfToken = "new-session";
+  setRemote(next);
+  await app.authenticate({ values: { token: "fixture-token" } });
+  assert.equal(reads.length, 2);
+  reads[1].resolve(json(buildFeed([28], next)));
+  reads[0].resolve(json(buildFeed([27])));
+  await settle();
+  assert.equal(focusedBuild(app), 28);
+});
+
+test("a current Jenkins session failure clears the workspace and requests authentication", async () => {
+  const { app, reads } = jenkinsWorkspaceHarness();
+  app.go("jenkins");
+  assert.equal(reads.length, 1);
+  reads[0].resolve(json({ error: { code: "AUTH_REQUIRED", message: "Expired" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.jenkinsWorkspace, null);
+});
+
+test("matrix navigation selects the right run and stage, and an older subtab cannot overwrite a newer one", async () => {
+  const { app, reads, details } = jenkinsWorkspaceHarness();
+  app.go("jenkins");
+  assert.equal(reads.length, 1);
+  reads[0].resolve(json(buildFeed([42, 41])));
+  await settle();
+  const first = details.at(-1);
+  assert.equal(first.params.get("number"), "42");
+  assert.equal(first.params.get("stageId"), "7");
+  jenkinsAction(app, "jenkins-workspace-tab", { tab: "history" });
+  jenkinsAction(app, "jenkins-history-cell", { number: "41", timestamp: "41000", stage: "7" });
+  assert.equal(app.state.jenkinsWorkspace.tab, "overview");
+  assert.equal(focusedBuild(app), 41);
+  assert.equal(first.signal.aborted, true);
+  detailReply(first, null, { state: "not-collected" });
+  jenkinsAction(app, "jenkins-detail-tab", { tab: "report" });
+  const report = details.at(-1);
+  assert.equal(report.params.has("stageId"), false);
+  jenkinsAction(app, "jenkins-detail-tab", { tab: "artifacts" });
+  const artifacts = details.at(-1);
+  detailReply(artifacts, { names: ["release.tgz"] });
+  detailReply(report, { totalCount: 1, failCount: 0, skipCount: 0 });
+  await settle();
+  assert.equal(report.signal.aborted, true);
+  assert.equal(app.state.jenkinsWorkspace.detail.part, "artifacts");
+  assert.deepEqual(app.state.jenkinsWorkspace.detail.data.names, ["release.tgz"]);
+  jenkinsAction(app, "jenkins-detail-tab", { tab: "parameters" });
+  detailReply(details.at(-1), null, { timestampMs: 999 });
+  await settle();
+  assert.notEqual(app.state.jenkinsWorkspace.detail.state, "ready");
+  clickAction(app, "open-task", "task-a");
+  for (const tab of ["diff", "evidence", "logs", "trace"]) {
+    jenkinsAction(app, "detail-tab", { tab });
+    assert.equal(app.state.detailTab, tab);
+    assert.equal(focusedBuild(app), 41);
+  }
+  clickAction(app, "close-detail");
+  assert.equal(app.detailDialog.open, false);
+});
+
+test("Jenkins permission failure clears capacity in both summary and node caches", async () => {
+  const { app, reads, setRemote, setCapacityForbidden } = jenkinsWorkspaceHarness();
+  const enabled = ciSnapshot();
+  enabled.integrations.jenkins.runtimeCapacity = true;
+  setRemote(enabled);
+  app.setSnapshot(enabled);
+  app.go("jenkins");
+  reads[0].resolve(json(buildFeed([42], enabled)));
+  await settle();
+  assert.equal(app.state.jenkinsWorkspace.runtime.summary.nodes.total, 2);
+  jenkinsAction(app, "jenkins-workspace-tab", { tab: "nodes" });
+  await settle();
+  setCapacityForbidden();
+  clickAction(app, "refresh");
+  await settle();
+  assert.equal(app.state.jenkinsWorkspace.runtime.nodes.nodes.state, "forbidden");
+  assert.equal(app.state.jenkinsWorkspace.runtime.summary.nodes.state, "forbidden");
+  assert.equal(app.state.jenkinsWorkspace.runtime.summary.nodes.total, null);
+  jenkinsAction(app, "jenkins-workspace-tab", { tab: "overview" });
+  await settle();
+  assert.equal(app.state.jenkinsWorkspace.runtime.summary.nodes.total, null);
+});
+
+test("withdrawing capacity permission clears already received node data after snapshot polling", async () => {
+  const { app, reads, setRemote } = jenkinsWorkspaceHarness();
+  const enabled = ciSnapshot();
+  enabled.integrations.jenkins.runtimeCapacity = true;
+  setRemote(enabled);
+  app.setSnapshot(enabled);
+  app.go("jenkins");
+  reads[0].resolve(json(buildFeed([42], enabled)));
+  await settle();
+  jenkinsAction(app, "jenkins-workspace-tab", { tab: "nodes" });
+  await settle();
+  app.state.jenkinsWorkspace.runtime.nodes.nodes = { state: "ready", total: 2, busy: 1, items: [] };
+  const withdrawn = ciSnapshot();
+  withdrawn.integrations.jenkins.runtimeCapacity = false;
+  setRemote(withdrawn);
+  await app.loadData("live", { background: true });
+  await settle();
+  assert.notEqual(app.state.jenkinsWorkspace.runtime.nodes?.nodes?.state, "ready");
+  assert.equal(app.state.jenkinsWorkspace.runtime.nodes?.nodes?.total ?? null, null);
+});
+
+test("task drawer restores the triggering control after polling replaced the DOM", () => {
+  const app = harness(async () => json(ciSnapshot()));
+  app.setSnapshot(ciSnapshot());
+  const original = { id: "jenkins-task-task-a", isConnected: false };
+  let focused = false;
+  app.document.activeElement = original;
+  app.openTask("task-a", "trace");
+  app.document.getElementById = (id) => id === original.id ? { focus() { focused = true; } } : null;
+  app.restoreFocus();
+  assert.equal(focused, true);
+});
+
+test("workspace runtime reads follow the active tab and its filter is distinct from imported tasks", async () => {
+  const { app, reads, runtimes } = jenkinsWorkspaceHarness();
+  app.go("jenkins");
+  assert.equal(reads.length, 1);
+  reads[0].resolve(json(buildFeed([42, 41])));
+  await settle();
+  app.listeners.get("input")({ target: { id: "jenkins-search", value: "old-task" } });
+  app.listeners.get("input")({ target: { id: "jenkins-build-search", value: "41" } });
+  assert.equal(focusedBuild(app), 41);
+  assert.equal(app.state.jenkinsQuery, "old-task");
+  jenkinsAction(app, "jenkins-build-reset");
+  assert.equal(app.state.jenkinsQuery, "old-task");
+  jenkinsAction(app, "jenkins-workspace-tab", { tab: "queue" });
+  await settle();
+  jenkinsAction(app, "jenkins-workspace-tab", { tab: "nodes" });
+  await settle();
+  assert.deepEqual(runtimes, ["summary", "queue", "nodes"]);
+  assert.equal(reads.length, 1);
 });

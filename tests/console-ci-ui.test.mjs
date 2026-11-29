@@ -242,36 +242,78 @@ function flowItems(html, label) {
   return list?.match(/<li\b[^>]*role="listitem"[^>]*>[\s\S]*?<\/li>/g) ?? [];
 }
 
-test("Jenkins flow renders the build's supplied stage names, statuses and durations", () => {
-  const { item, state } = fixture();
-  item.task.payload.context.source.stages = [
-    { name: "Compile <frontend>", status: "SUCCESS", durationMillis: 240 },
-    { name: "Package", status: "FAILED" },
-  ];
-  const html = renderJenkinsWorkspace(state);
-  const nodes = flowItems(html, "Jenkins 阶段");
-  assert.match(html, /构建阶段流程条/);
-  assert.equal(nodes.length, 2);
-  assert.match(nodes[0], /Compile &lt;frontend&gt;/);
-  assert.match(nodes[0], /SUCCESS/);
-  assert.match(nodes[0], /240ms/);
-  assert.match(nodes[1], /Package/);
-  assert.match(nodes[1], /FAILED/);
-  assert.doesNotMatch(html, /未提供阶段数据/);
+const windowFor = (stages, stagesState = "ready") => ({
+  state: "ready", jobName: "app/main", observedAt: "2026-11-29T01:00:00Z",
+  items: [{ number: 24, timestampMs: 1000, building: false, result: "NOT_BUILT", durationMs: 240, stagesState, stages }],
 });
 
-test("Jenkins flow displays a missing-data notice without placeholder nodes", () => {
+test("the four-tab workspace reads Job builds and renders their stages independently from imported tasks", () => {
   const { item, state } = fixture();
-  for (const stages of [undefined, null, [], { name: "Checkout" }, [null, { name: "" }]]) {
-    item.task.payload.context.source.stages = stages;
+  item.task.payload.context.source.stages = [{ name: "Wrong older task stage", status: "SUCCESS" }];
+  state.jenkinsWorkspace = { tab: "overview", part: "logs", selection: { buildNumber: 24, timestampMs: 1000, stageId: "7" },
+    builds: windowFor([
+      { id: "5", name: "Compile <frontend>", status: "SUCCESS", durationMs: 240 },
+      { id: "7", name: "Package", status: "FAILED", durationMs: 0 },
+    ]), detail: { state: "ready", part: "logs", stageId: "7", data: { text: "[Shell Script]\nhello from stage", truncated: false, bytes: 26 } }, importsOpen: true,
+  };
+  const html = renderJenkinsWorkspace(state);
+  assert.match(html, /总览[\s\S]*构建历史[\s\S]*队列[\s\S]*节点与执行器/);
+  assert.match(html, /Build #24/);
+  assert.match(html, /未构建/);
+  assert.match(html, /app\/main #23/);
+  assert.match(html, /Compile &lt;frontend&gt;/);
+  assert.match(html, /id="jenkins-stage-24-7"[^>]*aria-pressed="true"/);
+  assert.match(html, /240ms/);
+  assert.match(html, /0s/);
+  assert.match(html, /hello from stage/);
+  assert.match(html, /data-action="jenkins-copy-log"/);
+  assert.match(html, /没有成功样本/);
+  assert.doesNotMatch(html, /Wrong older task stage|复制日志/);
+  state.snapshot.tasks = [];
+  assert.match(renderJenkinsWorkspace(state), /Build #24/);
+  state.jenkinsWorkspace.tab = "history";
+  const matrix = renderJenkinsWorkspace(state);
+  assert.match(matrix, /构建阶段历史/);
+  assert.match(matrix, /data-action="jenkins-history-cell"[^>]*data-number="24"[^>]*data-stage="7"/);
+});
+
+test("build and evidence reads distinguish unknown and empty without placeholder stages", () => {
+  const { state } = fixture();
+  for (const [feed, copy] of [
+    [{ state: "loading", items: [] }, /读取构建记录中/],
+    [{ state: "unconfigured", items: [] }, /未配置 Jenkins 来源或只读凭据/],
+    [{ state: "no-data", items: [] }, /当前 Job 没有构建记录/],
+    [{ state: "forbidden", items: [] }, /读取权限不足/],
+    [{ state: "upstream-error", items: [] }, /读取构建记录失败/],
+    [{ state: "source-changed", items: [] }, /Jenkins 来源刚更新，请刷新记录/],
+  ]) {
+    state.jenkinsWorkspace = { tab: "overview", builds: feed };
     const html = renderJenkinsWorkspace(state);
-    assert.match(
-      html,
-      /该 Jenkins 未提供阶段数据（可能缺少 pipeline-stage-view 插件或读取权限）/,
-    );
-    assert.equal(flowItems(html, "Jenkins 阶段").length, 0);
-    assert.doesNotMatch(html, /\b(?:Checkout|Install|Lint|Test|Build|Publish)\b/);
+    assert.match(html, copy);
+    assert.doesNotMatch(html, /Checkout|Install|Lint|Publish/);
   }
+  state.jenkinsWorkspace = { tab: "overview", part: "parameters", builds: windowFor([], "no-data"),
+    selection: { buildNumber: 24, timestampMs: 1000, stageId: null },
+    detail: { state: "ready", metadata: { jobName: "app/main", branch: null, commitSha: null } },
+  };
+  const html = renderJenkinsWorkspace(state);
+  assert.match(html, /该构建没有阶段记录/);
+  assert.match(html, /凭据不展示/);
+  assert.match(html, /未核实/);
+});
+
+test("tailored runtime views do not conflate no entries, partial data and a disabled capacity projection", () => {
+  const { state } = fixture();
+  state.jenkinsWorkspace = { tab: "queue", runtime: { queue: { queue: { state: "no-data", count: 0, items: [] }, nodes: null } } };
+  assert.match(renderJenkinsWorkspace(state), /当前 Job 队列为空/);
+  state.jenkinsWorkspace.runtime.queue.queue = { state: "partial", count: null, items: [] };
+  const partial = renderJenkinsWorkspace(state);
+  assert.match(partial, /队列读取不完整/);
+  assert.doesNotMatch(partial, /当前 Job 队列为空/);
+  state.jenkinsWorkspace = { tab: "nodes", runtime: { nodes: { queue: null, nodes: { state: "unconfigured", busy: null, total: null, items: [] } } } };
+  const unsupported = renderJenkinsWorkspace(state);
+  assert.match(unsupported, /节点容量读取未启用/);
+  assert.doesNotMatch(unsupported, /0\s*\/\s*0/);
 });
 
 test("task flow uses the imported build, latest worker observation and current task state", () => {
@@ -316,6 +358,7 @@ test("task flow uses the imported build, latest worker observation and current t
   delete source.buildNumber;
   delete source.result;
   const partial = renderJenkinsWorkspace(state);
-  assert.doesNotMatch(partial, /undefined|FAILURE/);
+  assert.doesNotMatch(partial, /undefined/);
+  assert.doesNotMatch(flowItems(partial, "任务处理流程")[0], /FAILURE/);
   assert.match(flowItems(partial, "任务处理流程")[0], /结果未提供/);
 });

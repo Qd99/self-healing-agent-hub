@@ -6,6 +6,7 @@ import { createAdministrationController } from "./administration-controller.js";
 import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
 import { createCiController } from "./ci-controller.js";
+import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
 import { getApprovalFlow } from "./approvals.js";
@@ -42,7 +43,10 @@ const readSidebar = () => {
     return false;
   }
 };
+const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
+  traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
 const state = {
+  ...initialTrace,
   view: pages[location.hash.slice(1)] ? location.hash.slice(1) : "overview",
   mode: requestedMode === "demo" ? "demo" : "live",
   presentation: document.documentElement?.dataset?.consoleUi === "v20" ? "v20" : "legacy",
@@ -62,6 +66,7 @@ const state = {
   jenkinsStatus: "all",
   jenkinsPage: 1,
   jenkinsPageSize: 10,
+  jenkinsWorkspace: null,
   ciImportDraft: null,
   ciImportError: "",
   ciImportResult: null,
@@ -122,6 +127,10 @@ const ciController = createCiController({
   runMutation,
   refreshWorkspace,
 });
+const jenkinsController = createJenkinsWorkspaceController({
+  state, api, render: () => render(), requireAuthentication,
+  focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
+});
 const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
 const flowResizeObserver = new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
@@ -144,6 +153,20 @@ function render() {
       : null;
   const flowScroll =
     document.querySelector(".af-canvas-scroll")?.scrollLeft || 0;
+  const inTrace = state.view === "trace";
+  const traceFocus = inTrace && active?.closest?.(".trace-page");
+  const traceScroll = inTrace
+    ? [...app.querySelectorAll("[data-trace-scroll]")].map(
+        ({ id, scrollTop, scrollLeft }) => ({ id, scrollTop, scrollLeft }),
+      )
+    : [];
+  if (
+    inTrace &&
+    !state.snapshot?.tasks.some(({ task }) => task.id === state.traceSelected)
+  ) {
+    resetTrace();
+    state.traceSelected = state.snapshot?.tasks[0]?.task.id ?? "";
+  }
   taskController.reconcile();
   administrationController.reconcile();
   monitoringController.reconcile();
@@ -173,8 +196,19 @@ function render() {
     canvas.scrollLeft = flowScroll;
     flowResizeObserver.observe(canvas);
   }
+  for (const previous of traceScroll) {
+    const replacement = document.getElementById(previous.id);
+    if (replacement) {
+      replacement.scrollTop = previous.scrollTop;
+      replacement.scrollLeft = previous.scrollLeft;
+    }
+  }
   if (focusId && !active?.isConnected) {
-    const replacement = document.getElementById(focusId);
+    const replacement = document.getElementById(focusId) ?? (
+      traceFocus
+        ? document.querySelector('.trace-tabs [aria-pressed="true"]')
+        : null
+    );
     replacement?.focus({ preventScroll: true });
     if (selection && replacement?.setSelectionRange)
       try {
@@ -265,11 +299,12 @@ function refreshDetail() {
 function refreshCreate() {
   if (createDialog.open) createDialog.innerHTML = renderCreate(state);
 }
-function refreshWorkspace() {
+function refreshWorkspace({ refreshJenkins = false } = {}) {
   render();
   refreshDetail();
   refreshCreate();
   void workbenchController.sync();
+  jenkinsController.sync(refreshJenkins);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -282,7 +317,9 @@ function closeCreate() {
   if (createDialog.open) createDialog.close();
 }
 function restoreFocus() {
+  const replacement = lastFocus?.id ? document.getElementById(lastFocus.id) : null;
   if (lastFocus?.isConnected) lastFocus.focus();
+  else if (replacement) replacement.focus({ preventScroll: true });
   else document.querySelector("#main-content")?.focus({ preventScroll: true });
 }
 detailDialog.addEventListener("close", () => {
@@ -379,6 +416,13 @@ function openCreate(kind = "task") {
   createDialog.showModal();
   createDialog.querySelector("#task-title").focus();
 }
+function resetTrace() {
+  Object.assign(state, initialTrace);
+}
+function setView(view) {
+  if (state.view === "trace" && view !== "trace") resetTrace();
+  state.view = view;
+}
 function go(view) {
   if (!pages[view]) return;
   closeDetail();
@@ -387,9 +431,8 @@ function go(view) {
   taskController.onNavigate();
   administrationController.onNavigate();
   if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
-  state.view = view;
-  render();
-  void workbenchController.sync();
+  setView(view);
+  refreshWorkspace();
   window.scrollTo({ top: 0 });
   document.querySelector("#main-content")?.focus({ preventScroll: true });
 }
@@ -412,16 +455,14 @@ function selectApproval(id, nodeId) {
     ?.focus({ preventScroll: true });
 }
 window.addEventListener("hashchange", () => {
-  state.view = pages[location.hash.slice(1)]
-    ? location.hash.slice(1)
-    : "overview";
+  const view = location.hash.slice(1);
+  setView(pages[view] ? view : "overview");
   state.mobileNav = false;
   taskController.onNavigate();
   administrationController.onNavigate();
   closeDetail();
   closeCreate();
-  render();
-  void workbenchController.sync();
+  refreshWorkspace();
   window.scrollTo({ top: 0 });
 });
 
@@ -495,7 +536,9 @@ function setSnapshot(next) {
     state.createDraft = null;
     state.approvalComment = "";
     ciController.reset();
+    jenkinsController.reset();
     workbenchController.reset();
+    resetTrace();
   }
   state.snapshot = next;
   state.error = "";
@@ -503,6 +546,8 @@ function setSnapshot(next) {
 }
 function requireAuthentication(error) {
   workbenchController.reset();
+  jenkinsController.reset();
+  resetTrace();
   state.authRequired = true;
   state.authError = error?.message || "登录已过期，请重新输入管理令牌。";
   state.resumeCreate = createDialog.open || state.resumeCreate;
@@ -528,7 +573,9 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     state.approvalComment = "";
     state.createDraft = null;
     ciController.reset();
+    jenkinsController.reset();
     workbenchController.reset();
+    resetTrace();
   }
   state.mode = mode;
   state.loading = !state.snapshot;
@@ -555,7 +602,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     if (seq === loadSequence) {
       state.loading = false;
       state.refreshing = false;
-      refreshWorkspace();
+      refreshWorkspace({ refreshJenkins: !background });
     }
   }
 }
@@ -597,6 +644,7 @@ async function authenticate(form) {
   state.refreshing = false;
   state.authPending = true;
   state.authError = "";
+  jenkinsController.reset();
   render();
   try {
     const result = await api.createSession(token);
@@ -657,6 +705,7 @@ document.addEventListener("click", (event) => {
   if (monitoringController.handleClick(event, button)) return;
   if (!button || button.disabled) return;
   if(workbenchController.handleClick(event,button))return;
+  if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
   if (action === "sidebar-toggle") {
     state.sidebarCollapsed = !state.sidebarCollapsed;
@@ -777,8 +826,37 @@ document.addEventListener("click", (event) => {
     document
       .querySelector(`[data-action="expand-task"][data-id="${CSS.escape(id)}"]`)
       ?.focus();
-  } else if(action==="wb-open-trace"){go("trace");workbenchController.selectTask(id);}
-  else if (action === "open-task") openTask(id, tab);
+  } else if (action === "wb-open-trace") {
+    resetTrace();
+    state.traceSelected = id;
+    go("trace");
+  } else if (
+    state.view === "trace" &&
+    ["trace-select", "trace-tab", "trace-span", "trace-group", "trace-anomaly", "trace-reset", "copy-trace-id"].includes(action)
+  ) {
+    if (action === "trace-select" && state.traceSelected !== id) {
+      resetTrace();
+      state.traceSelected = id;
+    } else if (action === "trace-tab" && state.traceTab !== tab) {
+      state.traceTab = tab;
+      state.traceSpan = "";
+    } else if (action === "trace-span") {
+      state.traceSpan = state.traceSpan === id ? "" : id;
+    } else if (action === "trace-group") {
+      state.traceCollapsed = { ...state.traceCollapsed, [id]: !state.traceCollapsed[id] };
+    } else if (action === "trace-anomaly") {
+      state.traceOnlyAnomaly = !state.traceOnlyAnomaly;
+    } else if (action === "trace-reset") {
+      state.traceQuery = "";
+      state.traceSpanQuery = "";
+      state.traceStatus = "all";
+      state.traceOnlyAnomaly = false;
+    } else if (action === "copy-trace-id") {
+      void navigator.clipboard?.writeText(String(id ?? "")).catch(() => {});
+    }
+    render();
+    document.getElementById(button.id)?.focus({ preventScroll: true });
+  } else if (action === "open-task") openTask(id, tab);
   else if (action === "close-detail") closeDetail();
   else if (action === "detail-tab") {
     state.detailTab = tab;
@@ -838,7 +916,9 @@ document.addEventListener("click", (event) => {
         state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
+    jenkinsController.reset();
         workbenchController.reset();
+        resetTrace();
         closeDetail();
         closeCreate();
         taskController.reset(true);
@@ -913,6 +993,17 @@ function captureCiImportDraft(target) {
   return true;
 }
 document.addEventListener("input", (event) => {
+  if (state.view === "trace" && event.target.id === "trace-run-search") {
+    state.traceQuery = String(event.target.value ?? "").slice(0, 120);
+    if (!event.isComposing) render();
+    return;
+  }
+  if (state.view === "trace" && event.target.id === "trace-span-search") {
+    state.traceSpanQuery = String(event.target.value ?? "").slice(0, 120);
+    if (!event.isComposing) render();
+    return;
+  }
+  if (jenkinsController.handleInput(event)) return;
   if(workbenchController.handleInput(event))return;
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
@@ -937,6 +1028,13 @@ document.addEventListener("input", (event) => {
   taskController.handleInput(event);
 });
 document.addEventListener("compositionend", (event) => {
+  if (state.view === "trace" && ["trace-run-search", "trace-span-search"].includes(event.target.id)) {
+    if (event.target.id === "trace-run-search") state.traceQuery = String(event.target.value ?? "").slice(0, 120);
+    else state.traceSpanQuery = String(event.target.value ?? "").slice(0, 120);
+    render();
+    return;
+  }
+  if (jenkinsController.handleInput(event)) return;
   if(event.target.id==="wb-search"&&workbenchController.handleInput(event))return;
   if (state.view === "jenkins" && event.target.id === "jenkins-search") {
     state.jenkinsQuery = event.target.value.slice(0, 200);
@@ -948,6 +1046,12 @@ document.addEventListener("compositionend", (event) => {
   if (event.target.id === "task-search") taskController.handleInput(event);
 });
 document.addEventListener("change", (event) => {
+  if (state.view === "trace" && event.target.id === "trace-run-status") {
+    state.traceStatus = String(event.target.value ?? "all");
+    render();
+    return;
+  }
+  if (jenkinsController.handleChange(event)) return;
   if(workbenchController.handleChange(event))return;
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
@@ -1251,9 +1355,9 @@ document.addEventListener("keydown", (event) => {
     render();
     document.querySelector(".mobile-menu")?.focus();
   }
-  const focused = event.target.closest(
-    '[role="tab"], [data-action="overview-tab"]',
-  );
+  const tabSelector =
+    '[role="tab"], [data-action="overview-tab"], [data-action="trace-tab"]';
+  const focused = event.target.closest(tabSelector);
   if (
     focused &&
     ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
@@ -1262,7 +1366,7 @@ document.addEventListener("keydown", (event) => {
     const tabs = [
       ...focused
         .closest('[role="tablist"], [role="group"]')
-        .querySelectorAll('[role="tab"], [data-action="overview-tab"]'),
+        .querySelectorAll(tabSelector),
     ];
     const index = tabs.indexOf(focused);
     const next =

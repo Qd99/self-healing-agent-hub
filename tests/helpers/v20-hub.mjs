@@ -49,7 +49,8 @@ export async function createV20Hub(t, options = {}) {
     clock: options.clock ?? Date.now,
     leaseMs: options.leaseMs,
     integrationsEnv: options.integrationsEnv ?? {},
-    integrationsConfig: {},
+    integrationsConfig: options.integrationsConfig ?? {},
+    integrationsFetch: options.integrationsFetch,
     secureCookies: options.secureCookies ?? false,
   });
   server.listen(0, "127.0.0.1");

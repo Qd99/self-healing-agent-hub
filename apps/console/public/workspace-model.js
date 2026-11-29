@@ -52,9 +52,9 @@ const jenkinsTones = {
 };
 const duration = (value) => Number.isFinite(value) && value >= 0 ? value : null;
 
-export function jenkinsBuildFlow(entry, state) {
+export function jenkinsTaskNodes(entry, state) {
   const build = jenkinsSource(entry);
-  if (build?.kind !== "jenkins") return { taskNodes: [], jenkinsNodes: [] };
+  if (build?.kind !== "jenkins") return [];
 
   const result = str(build.result);
   const buildNumber =
@@ -104,19 +104,14 @@ export function jenkinsBuildFlow(entry, state) {
       : execution.attention ? "warning" : execution.active ? "info" : "neutral",
   });
 
-  const stages = Array.isArray(build.stages) ? build.stages : [];
-  const jenkinsNodes = stages.flatMap((stage) => {
-    const name = str(stage?.name);
-    if (!name) return [];
-    const status = str(stage.status);
-    return [{
-      name,
-      status: status ?? "状态未提供",
-      tone: lookup(jenkinsTones, status, "neutral"),
-      durationMs: duration(stage.durationMs) ?? duration(stage.durationMillis),
-    }];
-  });
-  return { taskNodes, jenkinsNodes };
+  return taskNodes;
+}
+
+export const jenkinsStatusTone = (status) => lookup(jenkinsTones, status, "neutral");
+
+export function jenkinsStageNodes(feed) {
+  if (feed?.state !== "observed") return [];
+  return feed.stages.map((stage) => ({ ...stage, tone: jenkinsStatusTone(stage.status) }));
 }
 
 export function workspacePageNumbers(page, count) {
