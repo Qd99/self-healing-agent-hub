@@ -8,6 +8,10 @@ const fail = (status,code,message)=>{throw new HealingError(status,code,message)
 const invalid=()=>fail(400,"INVALID_WORKBENCH_QUERY","查询参数无效。");
 const unavailable=()=>fail(422,"WORKBENCH_UNCONFIGURED","此数据源尚未配置或未启用。");
 const sha=v=>typeof v==="string"&&/^[a-f0-9]{40}$/i.test(v);
+// A GitHub issue carries up to 65536 characters of body, so a 20-item page
+// legitimately exceeds the reader's default 256 KiB. GitHub caps a body at
+// 65536 bytes, which keeps this budget bounded rather than open-ended.
+const githubMaxBytes=1048576;
 export const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const pos=(v,max=1000000000)=>{if(!/^[1-9][0-9]*$/.test(String(v))||!Number.isSafeInteger(Number(v))||Number(v)>max)invalid();return Number(v);};
 function list(v){if(!Array.isArray(v))fail(502,"UPSTREAM_FORMAT","上游返回格式无效。");return v;}
@@ -35,7 +39,7 @@ export function createWorkbenchConnectors({env=process.env,fetchImpl=globalThis.
     if(!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(repo)||[".",".."].includes(repo.split("/")[1]))invalid();
     const headers={Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"self-healing-agent-hub"};
     if(githubToken)headers.Authorization="Bearer "+githubToken;
-    return {base:"https://api.github.com/repos/"+repo,reader:createJsonReader({origin:"https://api.github.com",headers,fetchImpl})};
+    return {base:"https://api.github.com/repos/"+repo,reader:createJsonReader({origin:"https://api.github.com",headers,fetchImpl,maxBytes:githubMaxBytes})};
   }
   const summary=x=>{
     if(!Number.isSafeInteger(x?.number)||x.number<1)fail(502,"UPSTREAM_FORMAT","GitHub 编号无效。");

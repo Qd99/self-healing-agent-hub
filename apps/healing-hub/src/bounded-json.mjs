@@ -13,13 +13,24 @@ class UpstreamHttpError extends Error {
   }
 }
 
-/** One budget/deadline covers the entire logical read, including every page. */
+/** The default budget every read shares unless a caller declares a larger one. */
+export const defaultMaxBytes = 262144;
+
+/**
+ * One budget/deadline covers the entire logical read, including every page.
+ *
+ * `maxBytes` is declared per caller rather than raised globally. Some upstream
+ * pages are legitimately larger than the default — a GitHub issue list of 20
+ * carries up to 65536 characters of body per issue — and those call sites say
+ * so explicitly instead of the whole service inheriting a looser limit.
+ */
 export function createJsonReader({
   fetchImpl = globalThis.fetch,
   origin,
   headers = {},
   timeoutMs = 10000,
   classifyHttpStatus = false,
+  maxBytes = defaultMaxBytes,
 }) {
   let count = 0,
     total = 0;
@@ -28,6 +39,11 @@ export function createJsonReader({
   const expiresAt = performance.now() + budgetMs;
   const expired = () =>
     controller.signal.aborted || performance.now() >= expiresAt;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
+    throw new TypeError("maxBytes must be a positive safe integer.");
+  // The whole-read total never falls below one maximum-size page, so a single
+  // page at the declared limit is still readable.
+  const totalLimit = Math.max(1048576, maxBytes);
   let rejectDeadline;
   const deadline = new Promise((_, reject) => {
     rejectDeadline = reject;
@@ -65,7 +81,7 @@ export function createJsonReader({
             inactive ||
             redirected ||
             !response.ok ||
-            Number(response.headers.get("content-length")) > 262144
+            Number(response.headers.get("content-length")) > maxBytes
           ) {
             if (classifyHttpStatus) {
               void response.body?.cancel().catch(() => {});
@@ -83,7 +99,7 @@ export function createJsonReader({
           for await (const chunk of response.body ?? []) {
             bytes += chunk.length;
             total += chunk.length;
-            if (bytes > 262144 || total > 1048576) {
+            if (bytes > maxBytes || total > totalLimit) {
               controller.abort();
               throw upstreamError();
             }
