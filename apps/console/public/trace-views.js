@@ -171,7 +171,11 @@ function renderInspector(span, taskId, spans = []) {
     ? Object.fromEntries(
         usageKeys.map((key) => [
           key,
-          usageCalls.reduce((sum, other) => sum + other.usage[key], 0),
+          usageCalls.reduce(
+            (sum, other) =>
+              sum + (Number.isFinite(other.usage[key]) ? other.usage[key] : 0),
+            0,
+          ),
         ]),
       )
     : null;

@@ -211,21 +211,28 @@ test("the model inspector binds usage and process samples to the selected attemp
   const identity = { attempt: "current", workerId: "worker A" };
   const entry = task("with-model", [
     event("worker-resource", "observed", 1, 0, {
-      ...identity, resource: { rssBytes: 32 * 1048576, cpuMs: 61 },
+      ...identity,
+      resource: { rssBytes: 32 * 1048576, cpuMs: 61 },
     }),
     event("model", "start", 2, 1000, identity),
     event("model", "returned", 4, 2000, identity),
     event("model-usage", "observed", 3, 2100, {
-      ...identity, usage: { input: 589, output: 76, cached: 0, total: 665 },
+      ...identity,
+      usage: { input: 589, output: 76, cached: 0, total: 665 },
     }),
     event("worker-resource", "observed", 5, 3000, {
-      ...identity, resource: { rssBytes: 48 * 1048576, cpuMs: 97 },
+      ...identity,
+      resource: { rssBytes: 48 * 1048576, cpuMs: 97 },
     }),
     event("worker-resource", "observed", 1, 4000, {
-      attempt: "previous", workerId: "worker A", resource: { rssBytes: 991 * 1048576, cpuMs: 992 },
+      attempt: "previous",
+      workerId: "worker A",
+      resource: { rssBytes: 991 * 1048576, cpuMs: 992 },
     }),
     event("model-usage", "observed", 2, 4100, {
-      attempt: "previous", workerId: "worker A", usage: { total: 993 },
+      attempt: "previous",
+      workerId: "worker A",
+      usage: { total: 993 },
     }),
   ]);
   const html = render([entry], { traceSpan: "current:model:4" });
@@ -243,7 +250,9 @@ test("the model inspector binds usage and process samples to the selected attemp
 test("a single Worker sample is a point and a missing metric is not drawn as zero", () => {
   const entry = task("single-sample", [
     event("worker-resource", "observed", 1, 1000, {
-      attempt: "one", workerId: "worker A", resource: { rssBytes: 8 * 1048576 },
+      attempt: "one",
+      workerId: "worker A",
+      resource: { rssBytes: 8 * 1048576 },
     }),
   ]);
   const html = render([entry], { traceSpan: "one:worker-resource:1" });
@@ -252,6 +261,27 @@ test("a single Worker sample is a point and a missing metric is not drawn as zer
   assert.equal(count(inspector, /<circle\b/g), 2); // one dot + one hit target
   assert.match(inspector, /cx="120(\.0)?" cy="24(\.0)?"/);
   assert.doesNotMatch(inspector, /<polyline\b|NaN|Infinity|0 ms/);
+});
+
+test("model usage aggregation ignores missing fields across multiple calls in one attempt", () => {
+  const identity = { attempt: "mixed", workerId: "worker A" };
+  const entry = task("partial-usage", [
+    event("model", "start", 1, 0, identity),
+    event("model-usage", "observed", 2, 1000, {
+      ...identity,
+      usage: { input: 12, total: 15 },
+    }),
+    event("model-usage", "observed", 3, 2000, {
+      ...identity,
+      usage: { total: 5 },
+    }),
+  ]);
+  const html = render([entry], { traceSpan: "mixed:model:1" });
+  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  assert.match(inspector, /本次尝试 2 次调用累计/);
+  assert.match(inspector, /输入 Token<\/dt><dd[^>]*>12/);
+  assert.match(inspector, /合计 Token<\/dt><dd[^>]*>20/);
+  assert.doesNotMatch(inspector, /输出 Token|缓存 Token|NaN|Infinity/);
 });
 
 test("waterfall marks use semantic tones and treat an unverified return as neutral", () => {

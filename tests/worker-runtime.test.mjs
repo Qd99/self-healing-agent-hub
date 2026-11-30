@@ -80,7 +80,10 @@ test("a model response without changes reports a distinct failure and submits no
     throw Error("Model supplied no changes");
   };
   await createWorkerRuntime(s.cfg, s).runOnce();
-  assert.deepEqual(s.sent.map(([action]) => action), ["claim", "complete"]);
+  assert.deepEqual(
+    s.sent.map(([action]) => action),
+    ["claim", "complete"],
+  );
   assert.equal(s.sent.at(-1)[1].result.error.code, "MODEL_NO_CANDIDATE");
 });
 test("lost proposal ACK replays the exact saved submission without generation", async () => {
