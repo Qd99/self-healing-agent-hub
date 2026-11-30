@@ -342,6 +342,121 @@ function activityControllerHarness(overrides = {}) {
   return { state, controller, opened, messages, renders };
 }
 
+test("the audit filter panel opens from a compact disclosure without changing the current page", () => {
+  const { state, controller } = activityControllerHarness();
+  const closed = administrationViews.renderActivityPage(state);
+  assert.match(
+    closed,
+    /id="activity-filter-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="activity-filter-panel"/,
+  );
+  assert.match(closed, /id="activity-filter-panel"[^>]*hidden/);
+  assert.equal(
+    controller.handleClick(
+      {},
+      { dataset: { action: "activity-filter-toggle" } },
+    ),
+    true,
+  );
+  const open = administrationViews.renderActivityPage(state);
+  assert.match(open, /id="activity-filter-toggle"[^>]*aria-expanded="true"/);
+  const panel = open.match(
+    /<section[^>]*id="activity-filter-panel"[^>]*>([\s\S]*?)<\/section>/,
+  );
+  assert.ok(panel);
+  assert.doesNotMatch(panel[0].split(">")[0], /\bhidden\b/);
+  for (const [id, label] of [
+    ["category", "操作类型"],
+    ["level", "记录级别"],
+    ["days", "操作时间"],
+  ]) {
+    assert.match(
+      panel[1],
+      new RegExp(
+        `for="activity-${id}"><span class="ui-select-label">${label}</span>`,
+      ),
+    );
+    assert.match(panel[1], new RegExp(`id="activity-${id}"`));
+  }
+  assert.equal(state.activityPage, 2);
+  controller.handleClick({}, { dataset: { action: "activity-filter-toggle" } });
+  assert.match(
+    administrationViews.renderActivityPage(state),
+    /id="activity-filter-panel"[^>]*hidden/,
+  );
+});
+
+test("audit chips remove only their selected condition and preserve search and page size", () => {
+  const { state, controller } = activityControllerHarness({
+    activityFilters: {
+      query: "操作员",
+      category: "tasks",
+      level: "info",
+      days: 0,
+    },
+    activityPageSize: 20,
+  });
+  const before = administrationViews.renderActivityPage(state);
+  assert.match(before, /aria-label="筛选，已应用 2 个条件"/);
+  assert.match(before, /aria-label="移除操作类型筛选：任务操作"/);
+  assert.match(before, /aria-label="移除记录级别筛选：信息"/);
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        dataset: { action: "activity-filter-remove", field: "level" },
+      },
+    ),
+    true,
+  );
+  const after = administrationViews.renderActivityPage(state);
+  assert.match(after, /aria-label="筛选，已应用 1 个条件"/);
+  assert.doesNotMatch(after, /aria-label="移除记录级别筛选/);
+  assert.match(after, /aria-label="移除操作类型筛选：任务操作"/);
+  assert.deepEqual(state.activityFilters, {
+    query: "操作员",
+    category: "tasks",
+    level: "all",
+    days: 0,
+  });
+  assert.equal(state.activityPage, 1);
+  assert.equal(state.activityPageSize, 20);
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        dataset: { action: "activity-filter-remove", field: "__proto__" },
+      },
+    ),
+    false,
+  );
+  const exported = JSON.parse(
+    exportActivitiesJSON(state.snapshot, state.activityFilters, { now: NOW }),
+  );
+  assert.equal(exported.count, 31);
+});
+
+test("audit disclosure survives filtering but resets with the management session", () => {
+  const { state, controller } = activityControllerHarness();
+  controller.handleClick({}, { dataset: { action: "activity-filter-toggle" } });
+  controller.handleChange({ target: { id: "activity-days", value: "7" } });
+  assert.equal(state.activityFilters.days, 7);
+  assert.equal(state.activityPage, 1);
+  assert.match(
+    administrationViews.renderActivityPage(state),
+    /id="activity-filter-toggle"[^>]*aria-expanded="true"/,
+  );
+  controller.handleClick({}, { dataset: { action: "activity-reset" } });
+  const cleared = administrationViews.renderActivityPage(state);
+  assert.doesNotMatch(cleared, /aria-label="移除.*筛选/);
+  assert.match(cleared, /aria-label="筛选，已应用 0 个条件"/);
+  assert.match(cleared, /id="activity-filter-toggle"[^>]*aria-expanded="true"/);
+  controller.reset();
+  assert.match(
+    administrationViews.renderActivityPage(state),
+    /id="activity-filter-panel"[^>]*hidden/,
+  );
+});
+
 test("classic activity groups the compact size control and numbered navigation in the task-list footer", () => {
   const { state, controller } = activityControllerHarness({
     presentation: "legacy",

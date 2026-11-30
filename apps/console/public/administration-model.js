@@ -30,6 +30,22 @@ export const ACTIVITY_LEVELS = Object.freeze([
   { value: "unknown", label: "未知级别" },
 ]);
 
+/** The audit UI and change handler use the same supported fields and values. */
+export const ACTIVITY_FILTER_FIELDS = Object.freeze({
+  category: { label: "操作类型", options: ACTIVITY_CATEGORIES },
+  level: { label: "记录级别", options: ACTIVITY_LEVELS },
+  days: {
+    label: "操作时间",
+    options: [
+      { value: 0, label: "全部时间" },
+      { value: 1, label: "今天" },
+      { value: 7, label: "近 7 天" },
+      { value: 30, label: "近 30 天" },
+      { value: 90, label: "近 90 天" },
+    ],
+  },
+});
+
 const activityActions = {
   trigger: ["发起巡检", "tasks", "Plus"],
   retry: ["重试任务", "tasks", "RotateCcw"],

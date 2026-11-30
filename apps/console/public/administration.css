@@ -646,3 +646,237 @@
     justify-content: space-between;
   }
 }
+
+/* Original Heal V20 audit filter: v17tools, v20-filter-panel, v17chip.
+   Scoped to the audit controls; table, pager and other pages retain their theme. */
+.adm-activity {
+  --audit-paper: #fff;
+  --audit-soft: #f5f7fa;
+  --audit-line: #e3e7ec;
+  --audit-ink: #222a36;
+  --audit-muted: #626f7f;
+  --audit-selected: #e6edf8;
+  --audit-active: #294a7a;
+}
+:root[data-theme="dark"] .adm-activity {
+  --audit-paper: #202630;
+  --audit-soft: #242b36;
+  --audit-line: #333c49;
+  --audit-ink: #e5eaf2;
+  --audit-muted: #a0abba;
+  --audit-selected: #2b3b55;
+  --audit-active: #c3d7f8;
+}
+.adm-activity .adm-audit-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 46px;
+  padding: 8px 10px;
+  gap: 7px;
+  background: var(--audit-paper);
+  border-bottom: 1px solid var(--audit-line);
+}
+.adm-activity .adm-audit-toolbar .adm-search {
+  flex: 0 1 260px;
+  min-width: 155px;
+  max-width: 100%;
+  min-height: 31px;
+  height: 31px;
+  padding: 0 9px;
+  gap: 7px;
+  border: 1px solid var(--audit-line);
+  border-radius: 5px;
+  color: var(--audit-muted);
+  background: var(--audit-paper);
+  box-shadow: none;
+}
+.adm-activity .adm-audit-toolbar .adm-search input {
+  min-height: 0;
+  height: 29px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--audit-ink);
+}
+.adm-activity .ui-button:is(.adm-filter-toggle, .adm-filter-reset) {
+  min-height: 31px;
+  height: 31px;
+  padding: 0 10px;
+  gap: 5px;
+  border: 1px solid var(--audit-line);
+  border-radius: 5px;
+  background: var(--audit-paper);
+  color: var(--audit-ink);
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.adm-activity .ui-button:is(.adm-filter-toggle, .adm-filter-reset) > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--audit-muted);
+}
+.adm-activity
+  .ui-button:is(.adm-filter-toggle, .adm-filter-reset):hover:not(:disabled) {
+  background: var(--audit-soft);
+  border-color: var(--audit-line);
+  box-shadow: none;
+}
+.adm-activity
+  .adm-audit-toolbar
+  .ui-button.adm-filter-toggle:is(.has-filters, [aria-expanded="true"]) {
+  border-color: var(--audit-line);
+  background: var(--audit-selected);
+  color: var(--audit-active);
+  box-shadow: none;
+}
+.adm-activity .adm-filter-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--audit-active);
+}
+.adm-activity .adm-filter-panel {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid var(--audit-line);
+  background: var(--audit-soft);
+}
+.adm-activity .adm-filter-panel[hidden] {
+  display: none;
+}
+.adm-activity .adm-filter-field {
+  display: grid;
+  gap: 4px;
+  width: 132px;
+  min-width: 132px;
+  color: var(--audit-muted);
+  font-size: 11px;
+}
+.adm-activity .adm-filter-field .ui-select-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--audit-line);
+  border-radius: 5px;
+  color: var(--audit-muted);
+  background: var(--audit-paper);
+  box-shadow: none;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.adm-activity .adm-filter-field .ui-select-input:focus {
+  border-color: var(--audit-active);
+  box-shadow: none;
+}
+.adm-activity .adm-filter-panel .adm-filter-reset {
+  margin-left: auto;
+}
+.adm-activity .adm-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--audit-line);
+  background: var(--audit-paper);
+}
+.adm-activity .adm-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--audit-selected);
+  color: var(--audit-active);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.adm-activity .adm-filter-chip:hover {
+  background: color-mix(
+    in srgb,
+    var(--audit-selected) 85%,
+    var(--audit-active)
+  );
+}
+.adm-activity .adm-filter-chip > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.adm-activity .adm-filter-chip > svg {
+  flex: none;
+}
+.adm-activity .adm-filter-toggle:focus-visible,
+.adm-activity .adm-filter-reset:focus-visible,
+.adm-activity .adm-filter-chip:focus-visible,
+.adm-activity .adm-filter-field .ui-select-input:focus-visible,
+.adm-activity .adm-audit-toolbar .adm-search:has(input:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--audit-active) 60%, transparent);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* Use the native select keyboard/assistive behavior with a page-styled picker.
+   Unsupported browsers retain their normal, functional native select. */
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .adm-activity .adm-filter-field select,
+  .adm-activity .adm-filter-field select::picker(select) {
+    appearance: base-select;
+  }
+  .adm-activity .adm-filter-field select::picker-icon {
+    color: var(--audit-muted);
+  }
+  .adm-activity .adm-filter-field select::picker(select) {
+    min-width: anchor-size(width);
+    max-height: min(280px, 50vh);
+    padding: 4px;
+    border: 1px solid var(--audit-line);
+    border-radius: 6px;
+    background: var(--audit-paper);
+    color: var(--audit-ink);
+    box-shadow: 0 8px 24px #18213114;
+    font-size: 12px;
+  }
+  .adm-activity .adm-filter-field option {
+    min-height: 30px;
+    padding: 5px 8px;
+    gap: 8px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--audit-paper);
+    color: var(--audit-ink);
+    cursor: pointer;
+  }
+  .adm-activity .adm-filter-field option:checked,
+  .adm-activity .adm-filter-field option:focus,
+  .adm-activity .adm-filter-field option:hover {
+    background: var(--audit-selected);
+    color: var(--audit-active);
+  }
+  .adm-activity .adm-filter-field option::checkmark {
+    margin-left: auto;
+    order: 1;
+    color: var(--audit-active);
+  }
+}
+@media (max-width: 650px) {
+  .adm-activity .adm-filter-panel {
+    gap: 12px;
+  }
+  .adm-activity .adm-filter-panel > .adm-filter-field {
+    flex: 1;
+    width: auto;
+    min-width: 120px;
+  }
+  .adm-activity .adm-filter-panel .adm-filter-reset {
+    margin-left: 0;
+  }
+}
