@@ -342,47 +342,32 @@ function activityControllerHarness(overrides = {}) {
   return { state, controller, opened, messages, renders };
 }
 
-test("the audit filter panel opens from a compact disclosure without changing the current page", () => {
-  const { state, controller } = activityControllerHarness();
-  const closed = administrationViews.renderActivityPage(state);
-  assert.match(
-    closed,
-    /id="activity-filter-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="activity-filter-panel"/,
-  );
-  assert.match(closed, /id="activity-filter-panel"[^>]*hidden/);
-  assert.equal(
-    controller.handleClick(
-      {},
-      { dataset: { action: "activity-filter-toggle" } },
+test("all three audit filters are immediately available in the same toolbar as search", () => {
+  const { state } = activityControllerHarness();
+  const html = administrationViews.renderActivityPage(state);
+  const toolbar = html.match(
+    /<div class="ui-toolbar adm-toolbar adm-audit-toolbar">([\s\S]*?)<\/div>/,
+  )?.[1];
+  assert.ok(toolbar, "the activity search toolbar is rendered");
+  assert.deepEqual(
+    Array.from(
+      toolbar.matchAll(/<(?:input|select)\b[^>]*\bid="(activity-[^"]+)"/g),
+      (item) => item[1],
     ),
-    true,
+    ["activity-search", "activity-category", "activity-level", "activity-days"],
   );
-  const open = administrationViews.renderActivityPage(state);
-  assert.match(open, /id="activity-filter-toggle"[^>]*aria-expanded="true"/);
-  const panel = open.match(
-    /<section[^>]*id="activity-filter-panel"[^>]*>([\s\S]*?)<\/section>/,
-  );
-  assert.ok(panel);
-  assert.doesNotMatch(panel[0].split(">")[0], /\bhidden\b/);
   for (const [id, label] of [
     ["category", "操作类型"],
     ["level", "记录级别"],
     ["days", "操作时间"],
   ]) {
     assert.match(
-      panel[1],
-      new RegExp(
-        `for="activity-${id}"><span class="ui-select-label">${label}</span>`,
-      ),
+      toolbar,
+      new RegExp(`<select[^>]*id="activity-${id}"[^>]*aria-label="${label}"`),
     );
-    assert.match(panel[1], new RegExp(`id="activity-${id}"`));
   }
+  assert.doesNotMatch(html, /activity-filter-(?:toggle|panel)/);
   assert.equal(state.activityPage, 2);
-  controller.handleClick({}, { dataset: { action: "activity-filter-toggle" } });
-  assert.match(
-    administrationViews.renderActivityPage(state),
-    /id="activity-filter-panel"[^>]*hidden/,
-  );
 });
 
 test("audit chips remove only their selected condition and preserve search and page size", () => {
@@ -396,7 +381,10 @@ test("audit chips remove only their selected condition and preserve search and p
     activityPageSize: 20,
   });
   const before = administrationViews.renderActivityPage(state);
-  assert.match(before, /aria-label="筛选，已应用 2 个条件"/);
+  assert.equal(
+    (before.match(/data-action="activity-filter-remove"/g) || []).length,
+    2,
+  );
   assert.match(before, /aria-label="移除操作类型筛选：任务操作"/);
   assert.match(before, /aria-label="移除记录级别筛选：信息"/);
   assert.equal(
@@ -409,7 +397,10 @@ test("audit chips remove only their selected condition and preserve search and p
     true,
   );
   const after = administrationViews.renderActivityPage(state);
-  assert.match(after, /aria-label="筛选，已应用 1 个条件"/);
+  assert.equal(
+    (after.match(/data-action="activity-filter-remove"/g) || []).length,
+    1,
+  );
   assert.doesNotMatch(after, /aria-label="移除记录级别筛选/);
   assert.match(after, /aria-label="移除操作类型筛选：任务操作"/);
   assert.deepEqual(state.activityFilters, {
@@ -435,25 +426,23 @@ test("audit chips remove only their selected condition and preserve search and p
   assert.equal(exported.count, 31);
 });
 
-test("audit disclosure survives filtering but resets with the management session", () => {
+test("inline audit filters reset independently of the management session", () => {
   const { state, controller } = activityControllerHarness();
-  controller.handleClick({}, { dataset: { action: "activity-filter-toggle" } });
   controller.handleChange({ target: { id: "activity-days", value: "7" } });
   assert.equal(state.activityFilters.days, 7);
   assert.equal(state.activityPage, 1);
-  assert.match(
-    administrationViews.renderActivityPage(state),
-    /id="activity-filter-toggle"[^>]*aria-expanded="true"/,
-  );
+  const filtered = administrationViews.renderActivityPage(state);
+  assert.match(filtered, /aria-label="移除操作时间筛选：近 7 天"/);
   controller.handleClick({}, { dataset: { action: "activity-reset" } });
   const cleared = administrationViews.renderActivityPage(state);
   assert.doesNotMatch(cleared, /aria-label="移除.*筛选/);
-  assert.match(cleared, /aria-label="筛选，已应用 0 个条件"/);
-  assert.match(cleared, /id="activity-filter-toggle"[^>]*aria-expanded="true"/);
+  assert.match(cleared, /id="activity-days"[^>]*aria-label="操作时间"/);
+  assert.doesNotMatch(cleared, /activity-filter-(?:toggle|panel)/);
   controller.reset();
+  assert.equal(state.activityFilters.days, 0);
   assert.match(
     administrationViews.renderActivityPage(state),
-    /id="activity-filter-panel"[^>]*hidden/,
+    /value="0"\s+selected/,
   );
 });
 

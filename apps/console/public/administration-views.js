@@ -109,12 +109,9 @@ export function renderActivityPage(s) {
   return `<section class="ui-card adm-workspace adm-activity" aria-label="操作记录">
     <div class="ui-toolbar adm-toolbar adm-audit-toolbar">
       ${uiSearch({ id: "activity-search", value: filters.query, label: "搜索操作记录", placeholder: "搜索操作记录、ID…", className: "adm-search" })}
-      <button type="button" class="ui-button ui-button-default adm-filter-toggle ${count ? "has-filters" : ""}" id="activity-filter-toggle" aria-expanded="${Boolean(s.activityFilterOpen)}" aria-controls="activity-filter-panel" aria-label="筛选，已应用 ${count} 个条件" data-action="activity-filter-toggle">${icon("ListFilter", 14)}<span>筛选</span>${count ? `<span class="adm-filter-count">${count}</span>` : ""}</button>
-    </div>
-    <section class="adm-filter-panel" id="activity-filter-panel" aria-label="操作记录筛选" ${s.activityFilterOpen ? "" : "hidden"}>
       ${fields.map(([key, field]) => uiSelect({ id: `activity-${key}`, value: filters[key], options: field.options, label: field.label, showLabel: true, className: "adm-filter-field" })).join("")}
       ${uiButton({ label: `重置${count ? ` ${count}` : ""}`, icon: "RotateCcw", action: "activity-reset", className: "adm-filter-reset", disabled: !active })}
-    </section>
+    </div>
     ${selected.length ? `<div class="adm-filter-chips" aria-label="已应用筛选">${selected.map(({ key, label, value }) => `<button type="button" class="adm-filter-chip" data-action="activity-filter-remove" data-field="${e(key)}" aria-label="移除${e(label)}筛选：${e(value)}"><span>${e(label)}：${e(value)}</span>${icon("X", 12)}</button>`).join("")}</div>` : ""}
     <div class="adm-list-summary"><span role="status" aria-live="polite">${active ? `筛选出 ${page.total} 条，共 ${all.length} 条` : `${all.length} 条操作记录`}</span><span>北京时间</span></div>
     ${

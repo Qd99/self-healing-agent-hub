@@ -107,15 +107,12 @@ export function createAdministrationController({
   function handleClick(event, button) {
     if (!button || button.disabled) return false;
     const { action, id } = button.dataset || {};
-    if (action === "activity-filter-toggle") {
-      state.activityFilterOpen = !state.activityFilterOpen;
-      redraw("activity-filter-toggle");
-    } else if (action === "activity-filter-remove") {
+    if (action === "activity-filter-remove") {
       const field = button.dataset.field;
       if (!Object.hasOwn(ACTIVITY_FILTER_FIELDS, field)) return false;
       state.activityFilters[field] = DEFAULT_ACTIVITY_FILTERS[field];
       state.activityPage = 1;
-      redraw("activity-filter-toggle");
+      redraw(`activity-${field}`);
     } else if (action === "activity-detail") {
       const exists =
         typeof id === "string" &&
@@ -234,7 +231,6 @@ export function createAdministrationController({
   }
 
   function reset() {
-    state.activityFilterOpen = false;
     state.activityPageSize = activityPageSize();
     state.activityFilters = { ...DEFAULT_ACTIVITY_FILTERS };
     state.activityPage = 1;
