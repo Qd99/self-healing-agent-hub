@@ -94,8 +94,97 @@ export function renderRequirements(s, w) {
       props([
         ["HEAD", item.headSha],
         ["目标分支", item.baseRef],
-      ]),
+      ]) +
+        (item.checksState && item.checksState !== "ready"
+          ? note("当前 HEAD 的检查未读取，不能据此判断通过。")
+          : ""),
     );
+  if (pr) {
+    const verdictLabel = {
+      APPROVED: "通过",
+      CHANGES_REQUESTED: "请求修改",
+      COMMENTED: "评论",
+      DISMISSED: "已撤回",
+      PENDING: "待提交",
+      unknown: "状态未知",
+    };
+    const conclusionTone = {
+      success: "success",
+      failure: "error",
+      cancelled: "warning",
+      timed_out: "error",
+      action_required: "warning",
+      stale: "warning",
+    };
+    const stateBlock = (label, state) =>
+      uiStatus({
+        label: state === "ready" ? label : "未读取",
+        tone: state === "ready" ? "neutral" : "warning",
+      });
+    const reviews =
+      (item.reviews || [])
+        .map(
+          (r) =>
+            "<article><header><strong>" +
+            e(r.author || "未知") +
+            "</strong>" +
+            status(verdictLabel[r.state] || "状态未知") +
+            "<time>" +
+            time(r.submittedAt) +
+            "</time></header>" +
+            (r.body ? prose(r.body) : "") +
+            "</article>",
+        )
+        .join("") || empty("未读取审查记录");
+    const files =
+      (item.files || [])
+        .map(
+          (f) =>
+            "<li><code>" +
+            e(f.filename) +
+            "</code><span>" +
+            e(f.status) +
+            (f.additions !== null ? " · +" + e(f.additions) : "") +
+            (f.deletions !== null ? " · -" + e(f.deletions) : "") +
+            "</span></li>",
+        )
+        .join("") || empty("未读取变更文件");
+    const checks =
+      (item.checks || [])
+        .map(
+          (c) =>
+            "<li><span>" +
+            e(c.name) +
+            "</span>" +
+            uiStatus({
+              label: c.conclusion || c.status,
+              tone: conclusionTone[c.conclusion] || "neutral",
+            }) +
+            "</li>",
+        )
+        .join("") || empty("该提交没有检查记录");
+    body +=
+      section(
+        "审查记录（GitHub）",
+        stateBlock("已读取", item.reviewsState) + reviews,
+      ) +
+      section(
+        "检查（当前 HEAD）",
+        stateBlock("已读取", item.checksState) +
+          '<ul class="wb-check-list">' +
+          checks +
+          "</ul>" +
+          (item.checksTruncated ? note("检查数量超出本页，未完整展示。") : ""),
+      ) +
+      section(
+        "变更文件（前 20 个）",
+        stateBlock("已读取", item.filesState) +
+          '<ul class="wb-file-list">' +
+          files +
+          "</ul>" +
+          (item.filesHasMore ? note("文件多于 20 个，仅显示前 20 个。") : ""),
+      );
+  }
   body += section(
     "正文",
     prose(item.body) +

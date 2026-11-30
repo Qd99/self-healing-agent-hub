@@ -17,6 +17,19 @@ class UpstreamHttpError extends Error {
 export const defaultMaxBytes = 262144;
 
 /**
+ * Upstream quota headers are advisory metadata, not content. Only the two
+ * numeric GitHub-style fields are exposed, and a malformed pair reads as
+ * "unknown" instead of a fabricated zero.
+ */
+function readRateLimit(headers) {
+  const remaining = headers.get("x-ratelimit-remaining");
+  const reset = headers.get("x-ratelimit-reset");
+  if (!/^\d{1,9}$/.test(remaining ?? "") || !/^\d{1,12}$/.test(reset ?? ""))
+    return null;
+  return { remaining: Number(remaining), resetAt: Number(reset) * 1000 };
+}
+
+/**
  * One budget/deadline covers the entire logical read, including every page.
  *
  * `maxBytes` is declared per caller rather than raised globally. Some upstream
@@ -109,6 +122,7 @@ export function createJsonReader({
           return {
             data: JSON.parse(Buffer.concat(chunks).toString("utf8")),
             link: response.headers.get("link"),
+            rateLimit: readRateLimit(response.headers),
           };
         })(),
       ]);

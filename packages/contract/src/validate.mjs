@@ -302,6 +302,42 @@ export function validateExisting(action, value) {
           Array.isArray(value.comments) &&
           value.comments.every(record),
       );
+      // PR-only projections are optional on issues, but when present they must
+      // be well-formed and must keep checks tied to the current head.
+      if (Array.isArray(value.item.reviews))
+        check(
+          value.item.reviews.every(
+            (review) =>
+              record(review) &&
+              text(review.author) &&
+              text(review.state) &&
+              text(review.body),
+          ),
+        );
+      if (Array.isArray(value.item.files))
+        check(
+          value.item.files.every(
+            (file) => record(file) && text(file.filename) && text(file.status),
+          ),
+        );
+      if (Array.isArray(value.item.checks))
+        check(
+          value.item.checks.every(
+            (run) =>
+              record(run) &&
+              text(run.name) &&
+              text(run.status) &&
+              text(run.headSha) &&
+              run.headSha === value.item.headSha,
+          ),
+        );
+      if (value.sync !== undefined)
+        check(
+          record(value.sync) &&
+            text(value.sync.sourceInstanceId) &&
+            text(value.sync.observedAt) &&
+            text(value.sync.scope),
+        );
       break;
     case "series":
       check(
