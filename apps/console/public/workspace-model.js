@@ -40,6 +40,80 @@ export function workspaceExecution(entry = {}, state = {}) {
   };
 }
 
+export const jenkinsSource = (entry) => entry?.task?.payload?.context?.source;
+
+const jenkinsTones = {
+  SUCCESS: "success",
+  FAILURE: "error",
+  FAILED: "error",
+  UNSTABLE: "warning",
+  IN_PROGRESS: "info",
+  PAUSED_PENDING_INPUT: "warning",
+};
+const duration = (value) => Number.isFinite(value) && value >= 0 ? value : null;
+
+export function jenkinsTaskNodes(entry, state) {
+  const build = jenkinsSource(entry);
+  if (build?.kind !== "jenkins") return [];
+
+  const result = str(build.result);
+  const buildNumber =
+    Number.isSafeInteger(build.buildNumber) && build.buildNumber > 0
+      ? ` #${build.buildNumber}`
+      : "";
+  const taskNodes = [
+    {
+      name: (result === "FAILURE" ? "失败构建" : "构建") + buildNumber,
+      status: result ?? "结果未提供",
+      tone: lookup(jenkinsTones, result, "neutral"),
+    },
+    { name: "构建导入", status: "已导入", tone: "success" },
+  ];
+
+  const events = entry.observation?.events;
+  const latest = Array.isArray(events)
+    ? events
+        .filter((event) =>
+          str(event?.stage) && str(event.state) && date(event.observedAt) !== null,
+        )
+        .sort((a, b) => date(a.observedAt) - date(b.observedAt))
+        .at(-1)
+    : null;
+  if (latest) {
+    taskNodes.push({
+      name: `执行器观测 · ${latest.stage}`,
+      status: latest.state,
+      tone: latest.state === "error" ? "error" : "neutral",
+      observedAt: latest.observedAt,
+      durationMs: duration(latest.durationMs),
+    });
+  }
+
+  const execution = workspaceExecution(entry, state);
+  const phase = entry.execution?.phase;
+  const diagnosisFailed =
+    entry.status?.status === "failed" &&
+    entry.reconciliation?.status !== "required" &&
+    (phase === "diagnose" ||
+      (phase === "done" && !entry.reviewState && latest?.phase === "diagnose"));
+  taskNodes.push({
+    name: entry.task.payload.context.retryOf ? "重试任务" : "修复任务",
+    status: diagnosisFailed ? "诊断失败" : execution.label,
+    tone: diagnosisFailed
+      ? "error"
+      : execution.attention ? "warning" : execution.active ? "info" : "neutral",
+  });
+
+  return taskNodes;
+}
+
+export const jenkinsStatusTone = (status) => lookup(jenkinsTones, status, "neutral");
+
+export function jenkinsStageNodes(feed) {
+  if (feed?.state !== "observed") return [];
+  return feed.stages.map((stage) => ({ ...stage, tone: jenkinsStatusTone(stage.status) }));
+}
+
 export function workspacePageNumbers(page, count) {
   const total = Number.isInteger(count) && count > 0 ? count : 1;
   const current = Number.isInteger(page) ? Math.min(total, Math.max(1, page)) : 1;

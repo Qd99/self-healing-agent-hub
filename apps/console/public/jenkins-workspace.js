@@ -1,8 +1,15 @@
-/** Read-only projection of imported Jenkins failures, NOT a live Jenkins build inventory.
+/** Separate projections of the configured Job's latest build and imported failure records.
  * All writes still go through ci-controller and the existing API v1 mutation guard. */
-import { escapeHtml as e } from "./model.js";
+import { escapeHtml as e, formatDuration } from "./model.js";
+import { icon } from "./icons.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
-import { workspaceExecution } from "./workspace-model.js";
+import { note, section, time as observationTime } from "./workbench-view-kit.js";
+import { renderJenkinsBuildWorkspace } from "./jenkins-workspace-views.js";
+import {
+  jenkinsSource,
+  jenkinsTaskNodes,
+  workspaceExecution,
+} from "./workspace-model.js";
 import { renderWorkspacePager } from "./workspace-views.js";
 
 const definitions = Object.freeze({
@@ -16,8 +23,9 @@ const definitions = Object.freeze({
   error: ["核验未完成", "warning"],
   unknown: ["状态未知", "neutral"],
 });
-const sourceOf = (item) => item?.task?.payload?.context?.source;
 const str = (v) => (typeof v === "string" ? v : "");
+const buildLabel = (source) =>
+  `${source.jobName || "未提供 Job"}${Number.isSafeInteger(source.buildNumber) ? ` #${source.buildNumber}` : ""}`;
 const time = (v) => {
   const date = new Date(v || "");
   return Number.isFinite(+date)
@@ -62,10 +70,10 @@ export function getJenkinsPage(tasks = [], state = {}) {
   const needle = filters.query.trim().toLowerCase();
   const all = (Array.isArray(tasks) ? tasks : []).filter(
     (item) =>
-      typeof item?.task?.id === "string" && sourceOf(item)?.kind === "jenkins",
+      typeof item?.task?.id === "string" && jenkinsSource(item)?.kind === "jenkins",
   );
   const matches = all.filter((item) => {
-    const source = sourceOf(item);
+    const source = jenkinsSource(item);
     return (
       !needle ||
       [
@@ -122,18 +130,46 @@ export function getJenkinsPage(tasks = [], state = {}) {
 }
 
 function row(item, state) {
-  const source = sourceOf(item),
+  const source = jenkinsSource(item),
     v = workspaceExecution(item, state);
   const [label, tone] = definitions[jenkinsVerificationState(item)];
   const commit = str(item.task.payload?.context?.commitSha);
   const id = e(item.task.id);
-  return `<tr><td><button type="button" class="jenkins-record-title" data-action="open-task" data-id="${id}"><strong>${e(source.jobName || "未提供 Job")}${Number.isSafeInteger(source.buildNumber) ? " #" + e(source.buildNumber) : ""}</strong><small>${e(item.title || item.task.id)}</small></button></td>
+  return `<tr><td><button id="jenkins-task-${id}" type="button" class="jenkins-record-title" data-action="open-task" data-id="${id}"><strong>${e(buildLabel(source))}</strong><small>${e(item.title || item.task.id)}</small></button></td>
     <td><code title="${e(commit)}">${e(commit ? commit.slice(0, 12) : "未提供")}</code><small>${e(item.task.payload?.branch || "未提供分支")}</small></td>
     <td>${uiStatus({ label: v.label, tone: v.attention ? "warning" : v.active ? "info" : "neutral" })}</td>
     <td>${uiStatus({ label: state.error ? "历史 · " + label : label, tone: state.error ? "neutral" : tone })}<small>${hasPr(item) ? "PR #" + e(item.result.changes.pr) : "无已回传的可核验 PR"}</small></td>
     <td><time>${time(item.task.metadata?.createdAt)}</time></td>
-    <td>${uiButton({ label: "详情", action: "open-task", icon: "ArrowUpRight", variant: "ghost", attrs: `data-id="${id}"` })}</td></tr>`;
+    <td>${uiButton({ label: "详情", action: "open-task", icon: "ArrowUpRight", variant: "ghost", attrs: `data-id="${id}" id="jenkins-task-detail-${id}"` })}</td></tr>`;
 }
+
+function renderStageList(label, nodes, id) {
+  const items = nodes.map((node) => {
+    const observed = node.observedAt
+      ? `<time datetime="${e(node.observedAt)}">${observationTime(node.observedAt)}</time>`
+      : "";
+    const duration = node.durationMs == null
+      ? ""
+      : `<span>${formatDuration(node.durationMs)}</span>`;
+    const metadata = observed || duration
+      ? `<small class="ci-stage-meta">${observed}${duration}</small>`
+      : "";
+    const status = uiStatus({ label: node.status, tone: node.tone, className: "ci-stage-status" });
+    return `<li class="ci-stage-node" role="listitem"><strong>${e(node.name)}</strong>${status}${metadata}</li>`;
+  });
+  return `<ol id="${e(id)}" class="ci-stage-list" role="list" aria-label="${e(label)}" tabindex="0">${items.join("")}</ol>`;
+}
+
+function renderTaskFlows(items, state) {
+  const builds = items.map((item) => {
+    const { id } = item.task;
+    const flow = renderStageList("任务处理流程", jenkinsTaskNodes(item, state), `ci-stage-task-${id}`);
+    return `<article class="ci-stage-build"><h3>${e(buildLabel(jenkinsSource(item)))} <small>${e(id)}</small></h3>
+      <div class="ci-stage-layer">${flow}</div></article>`;
+  }).join("");
+  return `<div class="ci-stage-panel ui-card">${section("已导入任务处理流程", builds || note("当前没有可展示的导入记录。"))}</div>`;
+}
+
 export function renderJenkinsWorkspace(state) {
   const snapshot = state.snapshot;
   const source = snapshot?.integrations?.jenkins,
@@ -165,8 +201,11 @@ export function renderJenkinsWorkspace(state) {
         : "",
   });
   return `<section class="jenkins-workspace" aria-label="Jenkins 修复工作区">
-    <div class="jenkins-toolbar"><div><h2>失败构建与修复核验</h2><p>${state.mode === "demo" ? "开发预览" : state.error ? "最近一次快照 · 非实时" : "服务端已导入记录"} · ${time(snapshot?.generatedAt)}（北京时间）</p></div><div class="row">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading: state.refreshing || state.loading })}${actions}</div></div>
-    <p class="jenkins-boundary">仅展示已导入的失败构建和后续修复任务，不代表 Jenkins 的完整构建历史、当前执行器状态或队列。创建 PR 不等于 CI 通过；核验结果以对应候选和提交为准。</p>
+    ${renderJenkinsBuildWorkspace(state)}
+    <section class="jk-imports" aria-label="已导入修复任务"><button type="button" id="jenkins-imports-toggle" class="jk-imports-toggle" data-action="jenkins-imports-toggle" aria-expanded="${state.jenkinsWorkspace?.importsOpen === true}" aria-controls="jenkins-imported-content">已导入修复任务 <span>${page.imported}</span>${icon("ChevronDown", 14)}</button>
+    <div id="jenkins-imported-content" ${state.jenkinsWorkspace?.importsOpen === true ? "" : "hidden"}>
+    <div class="jenkins-toolbar"><div><h2>失败构建与修复核验</h2><p>${state.mode === "demo" ? "开发预览" : state.error ? "最近一次快照 · 非实时" : "服务端已导入记录"} · ${time(snapshot?.generatedAt)}（北京时间）</p></div><div class="row">${actions}</div></div>
+    <p class="jenkins-boundary">此处是不代表 Jenkins 的完整构建历史的导入记录；不与上方阶段自动关联。创建 PR 不等于 CI 通过；核验结果以对应候选和提交为准。</p>
     <div class="jenkins-layout"><section class="jenkins-records ui-card" aria-label="已导入失败构建">
       <header class="jenkins-subhead"><h3>导入记录 <span>${page.imported}</span></h3><span>非 Jenkins 全量历史</span></header>
       <div class="jenkins-filter">${uiSearch({ id: "jenkins-search", label: "搜索导入记录", value: page.filters.query, placeholder: "Job、构建号、任务 ID、SHA…", className: "jenkins-search" })}${uiSelect({ id: "jenkins-status", label: "CI 核验状态", value: page.filters.status, options })}${uiButton({ label: "重置", action: "jenkins-reset", variant: "ghost", attrs: 'id="jenkins-reset"' })}</div>
@@ -183,5 +222,7 @@ export function renderJenkinsWorkspace(state) {
     }</div></section>
       <section class="jenkins-summary ui-card"><header class="jenkins-subhead"><h3>连接与证据来源</h3></header><dl><div><dt>Jenkins 来源</dt><dd>${uiStatus({ label: source?.configured ? "已配置 · 未证明在线" : "未配置" })}</dd></div><div><dt>Job</dt><dd>${e(source?.jobName || "未提供")}</dd></div><div><dt>分支</dt><dd>${e(source?.branch || "未提供")}</dd></div><div><dt>GitHub 独立核验</dt><dd>${uiStatus({ label: verification?.configured ? "已配置 · 按任务核验" : "未配置" })}</dd></div><div><dt>必需 Status Context</dt><dd>${(verification?.requiredStatusContexts || []).map((v) => `<code>${e(v)}</code>`).join(" ") || "未提供"}</dd></div></dl>${uiButton({ label: "连接设置", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="settings"', variant: "ghost" })}</section>
     </aside></div>
+    ${renderTaskFlows(page.items, state)}
+    </div></section>
   </section>`;
 }

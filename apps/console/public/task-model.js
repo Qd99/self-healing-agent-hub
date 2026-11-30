@@ -44,7 +44,7 @@ function compareText(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function durationMs(item) {
+export function durationMs(item) {
   const duration = item.result?.timings?.durationMs;
   if (
     typeof duration === "number" &&

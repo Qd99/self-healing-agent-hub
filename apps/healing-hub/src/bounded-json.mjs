@@ -5,32 +5,59 @@ export const upstreamError = () =>
     "UPSTREAM_UNAVAILABLE",
     "上游读取未能完成，请检查服务配置与权限。",
   );
-/** One budget/deadline covers the entire logical read, including every page. */
+
+class UpstreamHttpError extends Error {
+  constructor(status) {
+    super(`Upstream HTTP ${status}`);
+    this.upstreamStatus = status;
+  }
+}
+
+/** The default budget every read shares unless a caller declares a larger one. */
+export const defaultMaxBytes = 262144;
+
+/**
+ * One budget/deadline covers the entire logical read, including every page.
+ *
+ * `maxBytes` is declared per caller rather than raised globally. Some upstream
+ * pages are legitimately larger than the default — a GitHub issue list of 20
+ * carries up to 65536 characters of body per issue — and those call sites say
+ * so explicitly instead of the whole service inheriting a looser limit.
+ */
 export function createJsonReader({
   fetchImpl = globalThis.fetch,
   origin,
   headers = {},
   timeoutMs = 10000,
+  classifyHttpStatus = false,
+  maxBytes = defaultMaxBytes,
 }) {
   let count = 0,
     total = 0;
   const controller = new AbortController();
+  const budgetMs = Math.min(timeoutMs, 10000);
+  const expiresAt = performance.now() + budgetMs;
+  const expired = () =>
+    controller.signal.aborted || performance.now() >= expiresAt;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
+    throw new TypeError("maxBytes must be a positive safe integer.");
+  // The whole-read total never falls below one maximum-size page, so a single
+  // page at the declared limit is still readable.
+  const totalLimit = Math.max(1048576, maxBytes);
   let rejectDeadline;
   const deadline = new Promise((_, reject) => {
     rejectDeadline = reject;
   });
-  const timer = setTimeout(
-    () => {
-      controller.abort();
-      rejectDeadline(upstreamError());
-    },
-    Math.min(timeoutMs, 10000),
-  );
+  const timer = setTimeout(() => {
+    controller.abort();
+    rejectDeadline(upstreamError());
+  }, budgetMs);
   deadline.catch(() => {});
   async function get(url) {
     try {
       const target = new URL(url);
       if (
+        expired() ||
         target.origin !== origin ||
         target.username ||
         target.password ||
@@ -46,32 +73,47 @@ export function createJsonReader({
             redirect: "error",
             signal: controller.signal,
           });
-          if (
-            !response.ok ||
+          const redirected =
             response.redirected ||
-            (response.url && new URL(response.url).origin !== origin)
-          )
+            (response.url && new URL(response.url).origin !== origin);
+          const inactive = expired();
+          if (
+            inactive ||
+            redirected ||
+            !response.ok ||
+            Number(response.headers.get("content-length")) > maxBytes
+          ) {
+            if (classifyHttpStatus) {
+              void response.body?.cancel().catch(() => {});
+              if (
+                !inactive &&
+                !redirected &&
+                [401, 403, 404].includes(response.status)
+              )
+                throw new UpstreamHttpError(response.status);
+            }
             throw upstreamError();
-          if (Number(response.headers.get("content-length")) > 262144)
-            throw upstreamError();
+          }
           const chunks = [];
           let bytes = 0;
           for await (const chunk of response.body ?? []) {
             bytes += chunk.length;
             total += chunk.length;
-            if (bytes > 262144 || total > 1048576) {
+            if (bytes > maxBytes || total > totalLimit) {
               controller.abort();
               throw upstreamError();
             }
             chunks.push(Buffer.from(chunk));
           }
+          if (expired()) throw upstreamError();
           return {
             data: JSON.parse(Buffer.concat(chunks).toString("utf8")),
             link: response.headers.get("link"),
           };
         })(),
       ]);
-    } catch {
+    } catch (error) {
+      if (classifyHttpStatus && error instanceof UpstreamHttpError) throw error;
       throw upstreamError();
     }
   }

@@ -38,3 +38,83 @@ export function metricPlot(points,start,end,width=700,height=180){
   if(segment.length)segments.push(segment);
   return {min,max,segments};
 }
+
+/**
+ * Waterfall spans from real observation events. Each row reports the worker's
+ * own durationMs when present; otherwise the gap to the next event *in the same
+ * attempt* is shown and labelled as an observation gap. Bars never cross an
+ * attempt boundary, and arrival order is not treated as causality.
+ */
+export function observationSpans(task) {
+  const events = (task?.observation?.events ?? [])
+    .filter((x) => Number.isFinite(Date.parse(x.observedAt)))
+    .slice()
+    .sort(
+      (a, b) =>
+        Date.parse(a.observedAt) - Date.parse(b.observedAt) ||
+        (a.sequence ?? 0) - (b.sequence ?? 0),
+    );
+  if (!events.length) return { spans: [], total: 0, origin: 0, groups: [] };
+  const origin = Date.parse(events[0].observedAt);
+  const groups = [];
+  const groupOf = (attempt) => {
+    const key = attempt ?? "";
+    let group = groups.find((entry) => entry.attempt === key);
+    if (!group) groups.push((group = { attempt: key, workerId: null, spans: [] }));
+    return group;
+  };
+  const spans = events.map((event, index) => {
+    const start = Date.parse(event.observedAt) - origin;
+    const attempt = event.attempt ?? null;
+    const next = events
+      .slice(index + 1)
+      .find((candidate) => (candidate.attempt ?? null) === attempt);
+    const gapMs = next ? Math.max(0, Date.parse(next.observedAt) - origin - start) : null;
+    const reported = Number.isFinite(event.durationMs) && event.durationMs >= 0
+      ? event.durationMs
+      : null;
+    const attemptPrefix = attempt ? `${attempt}:` : "";
+    const span = {
+      id: `${attemptPrefix}${event.stage}:${event.sequence ?? index}`,
+      event,
+      stage: event.stage,
+      state: event.state,
+      start,
+      duration: reported ?? (gapMs ?? 0),
+      reportedDurationMs: reported,
+      gapMs,
+      durationSource: reported !== null ? "reported" : gapMs !== null ? "gap" : "none",
+      at: event.observedAt,
+      workerId: event.workerId ?? null,
+      attempt,
+      sequence: event.sequence ?? null,
+      usage: event.usage ?? null,
+      resource: event.resource ?? null,
+      open: gapMs === null,
+    };
+    const group = groupOf(attempt);
+    group.spans.push(span);
+    group.workerId ??= span.workerId;
+    return span;
+  });
+  const ends = spans.map((span) => span.start + span.duration);
+  return { spans, origin, total: Math.max(1, ...ends), groups };
+}
+
+/** Stage labels follow the worker's own vocabulary. */
+export const stageLabels = Object.freeze({
+  worker: "Worker",
+  "worker-resource": "资源采样",
+  "base-check": "基线核对",
+  checkout: "检出工作区",
+  prepare: "安装依赖",
+  "baseline-checks": "基线检查",
+  model: "模型调用",
+  "model-usage": "模型用量",
+  apply: "应用候选",
+  "candidate-checks": "候选检查",
+  proposal: "提交候选",
+  publish: "发布修复 PR",
+  cleanup: "资源清理",
+  receipt: "完成回执",
+});

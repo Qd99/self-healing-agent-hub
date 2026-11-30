@@ -71,3 +71,36 @@ test("ZenTao uses only configured product and rejects disabled integration",asyn
   assert.equal((await c.read("zentao",{},new URLSearchParams("product=9"))).items[0].version,3);
   await assert.rejects(()=>createWorkbenchConnectors({env:{}}).read("zentao",{}));
 });
+
+test("waterfall spans use real observation timing and never invent an end", async () => {
+  const { observationSpans, stageLabels } = await import(
+    "../apps/console/public/workbench-model.js"
+  );
+  const task = {
+    observation: {
+      events: [
+        { stage: "worker", state: "start", observedAt: "2026-11-28T04:00:00.000Z", sequence: 1 },
+        { stage: "base-check", state: "start", observedAt: "2026-11-28T04:00:02.000Z", sequence: 2 },
+        { stage: "model", state: "start", observedAt: "2026-11-28T04:00:12.000Z", sequence: 3 },
+      ],
+    },
+  };
+  const { spans, total } = observationSpans(task);
+  assert.equal(spans.length, 3);
+  assert.equal(spans[0].start, 0);
+  assert.equal(spans[0].duration, 2000);
+  assert.equal(spans[1].duration, 10000);
+  // The last event has no successor: zero width, flagged open, not guessed.
+  assert.equal(spans[2].duration, 0);
+  assert.equal(spans[2].open, true);
+  assert.equal(total, 12000);
+  assert.equal(stageLabels["base-check"], "基线核对");
+});
+
+test("a task without observation events produces no waterfall spans", async () => {
+  const { observationSpans } = await import(
+    "../apps/console/public/workbench-model.js"
+  );
+  assert.deepEqual(observationSpans({}).spans, []);
+  assert.deepEqual(observationSpans(null).spans, []);
+});

@@ -143,3 +143,17 @@ test("oversized Hub rejection bodies cannot supply a terminal proposal code", as
       !error.message.includes("private-secret"),
   );
 });
+
+test("checks.memory accepts bounded values and rejects invalid or oversized budgets", () => {
+  const valid = input();
+  valid.checks.memory = "2g";
+  assert.equal(resolveConfig(valid, { env }).checks.memory, "2g");
+  const mib = input();
+  mib.checks.memory = "1536m";
+  assert.equal(resolveConfig(mib, { env }).checks.memory, "1536m");
+  for (const bad of ["0m", "5g", "unlimited", "2G", 1024]) {
+    const invalid = input();
+    invalid.checks.memory = bad;
+    assert.throws(() => resolveConfig(invalid, { env }), /checks\.memory/);
+  }
+});

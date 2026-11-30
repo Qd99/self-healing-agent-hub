@@ -1,6 +1,8 @@
+import { API_PREFIX, existingOperations, operations } from "../../../packages/contract/src/console-p1.mjs";
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
+import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import {
@@ -18,7 +20,12 @@ import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
+import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
 
+const jenkinsWorkspaceOperations = new Map(
+  ["jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
+    .map((action) => [existingOperations[action].route, action]),
+);
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const mediaTypes = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -292,6 +299,7 @@ export function createConsoleServer({
     clock,
   });
   const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
+  const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
   let shutdownPromise;
@@ -312,17 +320,24 @@ export function createConsoleServer({
           "持久数据目录不能位于静态资源目录内，包括符号链接目标。",
         );
       if (path !== "/api" && !path.startsWith("/api/")) {
-        await staticFile(request, response, assetRoot, path, canonicalStorage);
+        if (path === "/v20") {
+          requireMethod(request, ["GET", "HEAD"]);
+          const query = new URL(request.url, "http://localhost").searchParams.toString();
+          response.writeHead(307, { Location: `v20/${query ? `?${query}` : ""}`, "Cache-Control": "no-store" });
+          response.end();
+          return;
+        }
+        await staticFile(request, response, assetRoot, path === "/v20/" ? "/v20/index.html" : path, canonicalStorage);
         return;
       }
-      if (!path.startsWith("/api/healing/"))
+      if (!path.startsWith(API_PREFIX + "/"))
         throw new ConsoleError(404, "NOT_FOUND", "API route not found.");
-      const route = path.slice("/api/healing".length);
+      const route = path.slice(API_PREFIX.length);
       if(await advancedRoutes.machine(route,request,response))return;
-      if (route === "/session") {
-        requireMethod(request, ["POST", "DELETE"]);
+      if (route === operations.sessionCreate.route) {
+        requireMethod(request, [operations.sessionCreate.method, operations.sessionDelete.method]);
         request.resume();
-        if (request.method === "DELETE") {
+        if (request.method === operations.sessionDelete.method) {
           const cookie = auth.logout(request);
           json(
             response,
@@ -377,8 +392,8 @@ export function createConsoleServer({
       }
       const identity = auth.authenticate(request);
       if(await advancedRoutes.manager(route,request,response,identity))return;
-      if (route === "/snapshot") {
-        requireMethod(request, "GET");
+      if (route === operations.snapshotRead.route) {
+        requireMethod(request, operations.snapshotRead.method);
         request.resume();
         json(response, 200, auth.decorate(await service.snapshot(), identity));
         return;
@@ -409,6 +424,32 @@ export function createConsoleServer({
         request.resume();
         const params=new URL(request.url,"http://localhost").searchParams;
         json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        return;
+      }
+      if(route==="/workbench/autoloop"){
+        requireMethod(request,"GET");
+        request.resume();
+        json(response,200,await autoloop.read());
+        return;
+      }
+      if (route === existingOperations.jenkinsStagesRead.route) {
+        requireMethod(request, existingOperations.jenkinsStagesRead.method);
+        request.resume();
+        if (new URL(request.url, "http://localhost").searchParams.size)
+          throw new ConsoleError(400, "BAD_REQUEST", "Jenkins 阶段查询不接受参数。");
+        json(response, 200, await service.readJenkinsStages());
+        return;
+      }
+      const jenkinsWorkspaceAction = jenkinsWorkspaceOperations.get(route);
+      if (jenkinsWorkspaceAction) {
+        requireMethod(request, existingOperations[jenkinsWorkspaceAction].method);
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        const query = parseJenkinsWorkspaceQuery(jenkinsWorkspaceAction, params);
+        json(
+          response, 200,
+          await service.readJenkinsWorkspace(jenkinsWorkspaceAction, query),
+        );
         return;
       }
       const taskAction = /^\/tasks\/([^/]+)\/(cancel|retry)$/.exec(route);
@@ -506,7 +547,8 @@ export function createConsoleServer({
           error.status,
           error.code,
           error.message,
-          error.allow ? { Allow: error.allow } : undefined,
+          error.allow ? { Allow: error.allow } :
+            error.code === "JENKINS_WORKSPACE_BUSY" ? { "Retry-After": "1" } : undefined,
         );
       else
         fail(

@@ -120,7 +120,7 @@ export function createAdvancedExternal({service,env=process.env,fetchImpl=global
       const marker="<!-- hub:radar:"+key+" -->";
       const url="https://api.github.com/repos/"+project.repo;
       const headers={Accept:"application/vnd.github+json",Authorization:"Bearer "+env.HUB_GITHUB_ISSUE_WRITE_TOKEN,"X-GitHub-Api-Version":"2022-11-28","User-Agent":"self-healing-agent-hub"};
-      const reader=createJsonReader({origin:"https://api.github.com",headers,fetchImpl});
+      const reader=createJsonReader({origin:"https://api.github.com",headers,fetchImpl,maxBytes:1048576});
       try{
         const {data:head}=await reader.get(url+"/commits/"+encodeURIComponent(project.defaultBranch));
         if(head.sha!==c.baselineSha)conflict("仓库基线已变化，请重新调研。");

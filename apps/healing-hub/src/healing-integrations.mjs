@@ -8,6 +8,11 @@ import {
   createGithubVerifier,
   normalizeVerificationPolicy,
 } from "./github-verification.mjs";
+import { readSecret } from "./secrets.mjs";
+
+/** Resolves a credential by env name, honouring a `<NAME>_FILE` variant. */
+const credential = (env, name) =>
+  typeof name === "string" && name ? readSecret(env, name) : "";
 export async function loadHealingIntegrations({
   rootDir,
   config,
@@ -27,20 +32,24 @@ export async function loadHealingIntegrations({
       raw = {};
     }
   }
+  const jenkinsSource = createJenkinsSource(raw?.jenkins, { fetchImpl, env, clock });
   const jenkins = validateJenkinsConfig(raw?.jenkins),
     credentials =
       jenkins &&
       ((!jenkins.usernameEnv && !jenkins.tokenEnv) ||
-        (env[jenkins.usernameEnv] && env[jenkins.tokenEnv]));
+        (credential(env, jenkins.usernameEnv) &&
+          credential(env, jenkins.tokenEnv)));
   const policy = normalizeVerificationPolicy(raw?.githubVerification),
     verification =
       raw?.githubVerification?.enabled === true &&
       Boolean(policy) &&
-      Boolean(env[raw.githubVerification.tokenEnv]);
+      Boolean(credential(env, raw.githubVerification.tokenEnv));
   return {
     snapshot: {
       jenkins: {
         configured: Boolean(jenkins && credentials),
+        sourceFingerprint: jenkinsSource.sourceFingerprint,
+        runtimeCapacity: Boolean(jenkins && credentials && jenkins.runtimeProjection === "capacity"),
         ...(jenkins
           ? {
               sourceId: jenkins.sourceId,
@@ -62,7 +71,7 @@ export async function loadHealingIntegrations({
       },
     },
     policy: verification ? policy : null,
-    jenkins: createJenkinsSource(raw?.jenkins, { fetchImpl, env, clock }),
+    jenkins: jenkinsSource,
     verifier: createGithubVerifier(raw?.githubVerification, {
       fetchImpl,
       env,

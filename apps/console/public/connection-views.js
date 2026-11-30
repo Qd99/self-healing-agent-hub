@@ -5,6 +5,13 @@ import { escapeHtml as e } from "./model.js";
 import { normalizeMonitoringConfig } from "./monitoring-model.js";
 import { uiButton, uiStatus } from "./ui.js";
 
+export const managementPages = {
+  approvals: { title: "审批中心", icon: "GitPullRequestArrow" },
+  monitoring: { title: "监控面板", icon: "ChartNoAxesCombined" },
+  rules: { title: "路由规则", icon: "Workflow" },
+  safety: { title: "安全策略", icon: "ShieldCheck" },
+};
+
 const readTime = (value) => {
   if (!Number.isFinite(Date.parse(value || ""))) return "尚未读取";
   return new Intl.DateTimeFormat("zh-CN", {
@@ -128,5 +135,16 @@ export function renderConnectionSettings(s) {
         ${demo ? '<p class="cs-contract-note">当前通过开发者参数加载虚构测试数据，不代表真实任务与服务状态。</p>' : ""}
       </div>
     </details>
+    <section class="ui-card" aria-labelledby="management-links-title">
+      <header class="ui-section-header"><h2 id="management-links-title">更多管理入口</h2></header>
+      <div class="cs-guide-content">
+        <p class="cs-contract-note">这些页面已从侧边栏移至设置，原有链接仍可用。</p>
+        <nav class="token-list" aria-labelledby="management-links-title">
+          ${Object.entries(managementPages)
+            .map(([id, page]) => `<a class="ui-button ui-button-ghost" href="#${id}">${icon(page.icon, 15)}<span>${e(page.title)}</span></a>`)
+            .join("")}
+        </nav>
+      </div>
+    </section>
   </section>`;
 }

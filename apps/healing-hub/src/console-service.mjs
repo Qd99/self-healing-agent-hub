@@ -15,6 +15,7 @@ import {
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
 import { loadHealingIntegrations } from "./healing-integrations.mjs";
+import { createJenkinsWorkspaceRead } from "./jenkins-workspace-read.mjs";
 import {
   normalizeVerificationPolicy,
   verificationTarget,
@@ -29,21 +30,14 @@ import {
   normalizeMonitoringConfig,
 } from "../../console/public/monitoring-model.js";
 
+import {
+  taskPriorities,
+  taskTypes,
+} from "../../../packages/contract/src/console-p1.mjs";
+
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const TASK_TYPES = new Set([
-  "lint-error",
-  "format-error",
-  "type-error",
-  "unit-test-failure",
-  "e2e-test-failure",
-  "architecture-violation",
-  "security-issue",
-  "ci-failure",
-  "doc-outdated",
-  "dependency-issue",
-  "performance-regression",
-]);
-const PRIORITIES = new Set(["urgent", "high", "medium", "low"]);
+const TASK_TYPES = new Set(Object.keys(taskTypes));
+const PRIORITIES = new Set(Object.keys(taskPriorities));
 const STATUSES = new Set([
   "pending",
   "running",
@@ -847,6 +841,27 @@ export function createHealingService({
       env: integrationsEnv,
       clock,
     });
+  const readJenkinsWorkspace = createJenkinsWorkspaceRead(clock);
+  async function jenkinsWorkspaceConnection() {
+    const { project } = await loadConsoleConfiguration(root);
+    const { jenkins } = await integrations();
+    return jenkins.workspaceConnection(project);
+  }
+  // One read budget per Hub process. Configuration is reloaded before joining.
+  let stageRead;
+  async function coalesceStageRead(key, read) {
+    if (stageRead) {
+      if (stageRead.key === key) return stageRead.promise;
+      fail(503, "JENKINS_STAGES_BUSY", "正在读取另一来源的 Jenkins 阶段，请稍后刷新。");
+    }
+    const promise = read();
+    stageRead = { key, promise };
+    try {
+      return await promise;
+    } finally {
+      stageRead = undefined;
+    }
+  }
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 3600000)
     throw new TypeError(
       "leaseMs must be a positive duration of at most one hour.",
@@ -1723,6 +1738,26 @@ export function createHealingService({
         },
         false,
       );
+    },
+    async readJenkinsStages() {
+      const { project } = await loadConsoleConfiguration(root);
+      const integration = await integrations();
+      return integration.jenkins.readLatestStages(project, coalesceStageRead);
+    },
+    async readJenkinsWorkspace(action, query) {
+      const connection = await jenkinsWorkspaceConnection();
+      const result = await readJenkinsWorkspace(connection, action, query);
+      if (!connection.scope || (query.view === "nodes" && !connection.capacityApproved))
+        return result;
+      // A reload can revoke access while the bounded read is in flight.
+      const current = await jenkinsWorkspaceConnection();
+      if (
+        current.scope !== connection.scope ||
+        (result.nodes && connection.capacityApproved && !current.capacityApproved) ||
+        (query.part === "parameters" && current.scmScope !== connection.scmScope)
+      )
+        fail(409, "JENKINS_SOURCE_CHANGED", "Jenkins 来源或读取授权已变更，请刷新工作区。");
+      return result;
     },
     async importJenkinsBuild(body, actor) {
       object(body);
