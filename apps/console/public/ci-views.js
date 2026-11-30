@@ -94,10 +94,9 @@ export function renderTaskVerification(item, s) {
     Number.isSafeInteger(item.result?.changes?.pr) &&
     item.result.changes.pr > 0 &&
     /^[a-f0-9]{40}$/i.test(item.result.changes.commit || "");
-  const [label, tone] = (Object.hasOwn(labels, v?.status) ? labels[v.status] : null) || [
-    hasPr ? "尚未核验" : "待创建修复 PR",
-    "neutral",
-  ];
+  const [label, tone] = (Object.hasOwn(labels, v?.status)
+    ? labels[v.status]
+    : null) || [hasPr ? "尚未核验" : "待创建修复 PR", "neutral"];
   const pending = s.pendingAction === `verify:${item.task.id}`;
   const allowed =
     hasPr &&

@@ -45,8 +45,7 @@ export async function collectContext(
     await regularAncestors(cwd, path);
     const value = await readFile(join(cwd, path));
     size += value.length;
-    if (size > 128 * 1024)
-      throw new Error("Model context byte limit exceeded");
+    if (size > 128 * 1024) throw new Error("Model context byte limit exceeded");
     included.add(path);
     result.push({ path, content: textFile(value) });
   }
@@ -110,15 +109,7 @@ export async function measureCandidate(cwd, base, safety, git, signal) {
   const renameParts = (
     await git(
       cwd,
-      [
-        "diff",
-        "--cached",
-        "--find-renames",
-        "--name-status",
-        "-z",
-        base,
-        "--",
-      ],
+      ["diff", "--cached", "--find-renames", "--name-status", "-z", base, "--"],
       signal,
     )
   ).split("\0");
@@ -195,9 +186,7 @@ export async function measureCandidate(cwd, base, safety, git, signal) {
     }
     if (old)
       textFile(
-        Buffer.from(
-          await git(cwd, ["show", `${base}:${change.path}`], signal),
-        ),
+        Buffer.from(await git(cwd, ["show", `${base}:${change.path}`], signal)),
       );
     files.push({ path: change.path, mode, content });
     const perFile = await git(

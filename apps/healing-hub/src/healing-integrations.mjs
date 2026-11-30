@@ -32,7 +32,11 @@ export async function loadHealingIntegrations({
       raw = {};
     }
   }
-  const jenkinsSource = createJenkinsSource(raw?.jenkins, { fetchImpl, env, clock });
+  const jenkinsSource = createJenkinsSource(raw?.jenkins, {
+    fetchImpl,
+    env,
+    clock,
+  });
   const jenkins = validateJenkinsConfig(raw?.jenkins),
     credentials =
       jenkins &&
@@ -49,7 +53,9 @@ export async function loadHealingIntegrations({
       jenkins: {
         configured: Boolean(jenkins && credentials),
         sourceFingerprint: jenkinsSource.sourceFingerprint,
-        runtimeCapacity: Boolean(jenkins && credentials && jenkins.runtimeProjection === "capacity"),
+        runtimeCapacity: Boolean(
+          jenkins && credentials && jenkins.runtimeProjection === "capacity",
+        ),
         ...(jenkins
           ? {
               sourceId: jenkins.sourceId,

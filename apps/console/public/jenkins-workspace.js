@@ -3,7 +3,11 @@
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
-import { note, section, time as observationTime } from "./workbench-view-kit.js";
+import {
+  note,
+  section,
+  time as observationTime,
+} from "./workbench-view-kit.js";
 import { renderJenkinsBuildWorkspace } from "./jenkins-workspace-views.js";
 import {
   jenkinsSource,
@@ -70,7 +74,8 @@ export function getJenkinsPage(tasks = [], state = {}) {
   const needle = filters.query.trim().toLowerCase();
   const all = (Array.isArray(tasks) ? tasks : []).filter(
     (item) =>
-      typeof item?.task?.id === "string" && jenkinsSource(item)?.kind === "jenkins",
+      typeof item?.task?.id === "string" &&
+      jenkinsSource(item)?.kind === "jenkins",
   );
   const matches = all.filter((item) => {
     const source = jenkinsSource(item);
@@ -148,25 +153,37 @@ function renderStageList(label, nodes, id) {
     const observed = node.observedAt
       ? `<time datetime="${e(node.observedAt)}">${observationTime(node.observedAt)}</time>`
       : "";
-    const duration = node.durationMs == null
-      ? ""
-      : `<span>${formatDuration(node.durationMs)}</span>`;
-    const metadata = observed || duration
-      ? `<small class="ci-stage-meta">${observed}${duration}</small>`
-      : "";
-    const status = uiStatus({ label: node.status, tone: node.tone, className: "ci-stage-status" });
+    const duration =
+      node.durationMs == null
+        ? ""
+        : `<span>${formatDuration(node.durationMs)}</span>`;
+    const metadata =
+      observed || duration
+        ? `<small class="ci-stage-meta">${observed}${duration}</small>`
+        : "";
+    const status = uiStatus({
+      label: node.status,
+      tone: node.tone,
+      className: "ci-stage-status",
+    });
     return `<li class="ci-stage-node" role="listitem"><strong>${e(node.name)}</strong>${status}${metadata}</li>`;
   });
   return `<ol id="${e(id)}" class="ci-stage-list" role="list" aria-label="${e(label)}" tabindex="0">${items.join("")}</ol>`;
 }
 
 function renderTaskFlows(items, state) {
-  const builds = items.map((item) => {
-    const { id } = item.task;
-    const flow = renderStageList("任务处理流程", jenkinsTaskNodes(item, state), `ci-stage-task-${id}`);
-    return `<article class="ci-stage-build"><h3>${e(buildLabel(jenkinsSource(item)))} <small>${e(id)}</small></h3>
+  const builds = items
+    .map((item) => {
+      const { id } = item.task;
+      const flow = renderStageList(
+        "任务处理流程",
+        jenkinsTaskNodes(item, state),
+        `ci-stage-task-${id}`,
+      );
+      return `<article class="ci-stage-build"><h3>${e(buildLabel(jenkinsSource(item)))} <small>${e(id)}</small></h3>
       <div class="ci-stage-layer">${flow}</div></article>`;
-  }).join("");
+    })
+    .join("");
   return `<div class="ci-stage-panel ui-card">${section("已导入任务处理流程", builds || note("当前没有可展示的导入记录。"))}</div>`;
 }
 

@@ -211,7 +211,12 @@ export function filterActivities(
 /** Keep the full filtered result separate from the 15 records currently displayed. */
 export function getActivityPage(
   entries = [],
-  { filters = {}, page = 1, pageSize = ACTIVITY_PAGE_SIZE, now = Date.now() } = {},
+  {
+    filters = {},
+    page = 1,
+    pageSize = ACTIVITY_PAGE_SIZE,
+    now = Date.now(),
+  } = {},
 ) {
   const filtered = filterActivities(entries, { ...filters, now });
   const total = filtered.length;

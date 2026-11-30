@@ -33,10 +33,7 @@ test("dependency preparation runs on the bridge network with a writable cache", 
   const args = createArgs(transport);
   assert.equal(flag(args, "--network"), "--network=bridge");
   const envs = args.flatMap((arg, i) => (arg === "--env" ? [args[i + 1]] : []));
-  assert.deepEqual(envs.sort(), [
-    "HOME=/tmp",
-    "npm_config_cache=/tmp/.npm",
-  ]);
+  assert.deepEqual(envs.sort(), ["HOME=/tmp", "npm_config_cache=/tmp/.npm"]);
   const name = args[args.indexOf("--name") + 1];
   assert.match(name, /^healing-prepare-[a-f0-9-]{36}$/);
 });
@@ -57,7 +54,9 @@ test("preparation keeps the container hardening that checks rely on", async () =
     assert.ok(args.includes(expected), expected);
   // The Git directory must stay read-only even while dependencies are written.
   assert.ok(
-    args.includes(`type=bind,source=${cwd}/.git,target=/workspace/.git,readonly`),
+    args.includes(
+      `type=bind,source=${cwd}/.git,target=/workspace/.git,readonly`,
+    ),
   );
 });
 
@@ -147,10 +146,9 @@ test("a workspace without preparation configured never calls the prepare path", 
   const runCheck = Object.assign(
     async ({ cwd }) => ({
       exitCode:
-        (await (await import("node:fs/promises")).readFile(
-          join(cwd, "value.txt"),
-          "utf8",
-        )) === "fixed\n"
+        (await (
+          await import("node:fs/promises")
+        ).readFile(join(cwd, "value.txt"), "utf8")) === "fixed\n"
           ? 0
           : 1,
       stdout: "",
@@ -163,9 +161,8 @@ test("a workspace without preparation configured never calls the prepare path", 
       },
     },
   );
-  const { createWorkspaceEngine } = await import(
-    "../apps/healing-worker/src/workspace.mjs"
-  );
+  const { createWorkspaceEngine } =
+    await import("../apps/healing-worker/src/workspace.mjs");
   const config = {
     dataDir: join(root, "data"),
     repository: { localPath: repo, fullName: "owner/repo", branch: "main" },
@@ -184,7 +181,10 @@ test("a workspace without preparation configured never calls the prepare path", 
         payload: {
           repo: "owner/repo",
           branch: "main",
-          context: { commitSha: base, source: { kind: "jenkins", commitSha: base } },
+          context: {
+            commitSha: base,
+            source: { kind: "jenkins", commitSha: base },
+          },
         },
       },
     },
@@ -234,18 +234,14 @@ test("populating a gitignored dependency tree does not count as changing the can
     async ({ cwd }) => {
       // The "prepare" phase would have created this before the check runs.
       await mkdir(join(cwd, "node_modules", ".bin"), { recursive: true });
-      await writeFile(
-        join(cwd, "node_modules", ".bin", "tool"),
-        "#!/bin/sh\n",
-      );
+      await writeFile(join(cwd, "node_modules", ".bin", "tool"), "#!/bin/sh\n");
       return {
         exitCode:
-          (await (await import("node:fs/promises")).readFile(
-            join(cwd, "value.txt"),
-            "utf8",
-          )) === "fixed\n"
-          ? 0
-          : 1,
+          (await (
+            await import("node:fs/promises")
+          ).readFile(join(cwd, "value.txt"), "utf8")) === "fixed\n"
+            ? 0
+            : 1,
         stdout: "",
         stderr: "",
       };
@@ -254,9 +250,8 @@ test("populating a gitignored dependency tree does not count as changing the can
       prepare: async () => ({ exitCode: 0 }),
     },
   );
-  const { createWorkspaceEngine } = await import(
-    "../apps/healing-worker/src/workspace.mjs"
-  );
+  const { createWorkspaceEngine } =
+    await import("../apps/healing-worker/src/workspace.mjs");
   const config = {
     dataDir: join(root, "data"),
     repository: { localPath: repo, fullName: "owner/repo", branch: "main" },
@@ -276,7 +271,10 @@ test("populating a gitignored dependency tree does not count as changing the can
         payload: {
           repo: "owner/repo",
           branch: "main",
-          context: { commitSha: base, source: { kind: "jenkins", commitSha: base } },
+          context: {
+            commitSha: base,
+            source: { kind: "jenkins", commitSha: base },
+          },
         },
       },
     },

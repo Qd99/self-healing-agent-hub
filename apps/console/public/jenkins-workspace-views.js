@@ -3,18 +3,36 @@ import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { uiButton, uiSearch, uiSelect } from "./ui.js";
 import {
-  buildStates, buildStatus, jenkinsAverages, jenkinsMatrix, jenkinsParts,
-  jenkinsTabs, measuredDuration, sameBuild, stageStatus, visibleBuilds,
+  buildStates,
+  buildStatus,
+  jenkinsAverages,
+  jenkinsMatrix,
+  jenkinsParts,
+  jenkinsTabs,
+  measuredDuration,
+  sameBuild,
+  stageStatus,
+  visibleBuilds,
 } from "./jenkins-workspace-model.js";
 
-const duration = (ms) => measuredDuration(ms) ? formatDuration(ms) : "—";
-const clock = (ms) => Number.isFinite(ms) ? new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Shanghai",
-}).format(new Date(ms)) : "—";
-const attr = (build, stage) => `data-number="${build.number}" data-timestamp="${build.timestampMs}"${stage ? ` data-stage="${e(stage.id)}"` : ""}`;
-const statusIcon = (name, size) => name === "Minus" ? '<span aria-hidden="true">−</span>' : icon(name, size);
-const pill = ({ label, tone, icon: name }) => `<span class="jk-status jk-${tone}">${statusIcon(name, 12)}<span>${e(label)}</span></span>`;
-const help = (text, state = "") => `<p class="jk-notice" role="status"${state ? ` data-state="${state}"` : ""}>${e(text)}</p>`;
+const duration = (ms) => (measuredDuration(ms) ? formatDuration(ms) : "—");
+const clock = (ms) =>
+  Number.isFinite(ms)
+    ? new Intl.DateTimeFormat("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZone: "Asia/Shanghai",
+      }).format(new Date(ms))
+    : "—";
+const attr = (build, stage) =>
+  `data-number="${build.number}" data-timestamp="${build.timestampMs}"${stage ? ` data-stage="${e(stage.id)}"` : ""}`;
+const statusIcon = (name, size) =>
+  name === "Minus" ? '<span aria-hidden="true">−</span>' : icon(name, size);
+const pill = ({ label, tone, icon: name }) =>
+  `<span class="jk-status jk-${tone}">${statusIcon(name, 12)}<span>${e(label)}</span></span>`;
+const help = (text, state = "") =>
+  `<p class="jk-notice" role="status"${state ? ` data-state="${state}"` : ""}>${e(text)}</p>`;
 const messages = Object.freeze({
   loading: "正在读取构建记录中…",
   unconfigured: "未配置 Jenkins 来源或只读凭据。",
@@ -26,63 +44,91 @@ const messages = Object.freeze({
   partial: "部分阶段尚不可读，以下只显示已观测的数据。",
 });
 function tabs(values, active, action, prefix, label) {
-  return `<div class="jk-tabs" role="tablist" aria-label="${e(label)}">${Object.entries(values).map(([key, text]) =>
-    `<button id="${prefix}-${key}" type="button" role="tab" aria-selected="${key === active}" aria-controls="${prefix}-panel" data-action="${action}" data-tab="${key}" class="${key === active ? "is-active" : ""}">${text}</button>`,
-  ).join("")}</div>`;
+  return `<div class="jk-tabs" role="tablist" aria-label="${e(label)}">${Object.entries(
+    values,
+  )
+    .map(
+      ([key, text]) =>
+        `<button id="${prefix}-${key}" type="button" role="tab" aria-selected="${key === active}" aria-controls="${prefix}-panel" data-action="${action}" data-tab="${key}" class="${key === active ? "is-active" : ""}">${text}</button>`,
+    )
+    .join("")}</div>`;
 }
 function buildRail(items, selection, configuredBranch) {
-  return `<aside class="jk-rail" aria-label="构建记录"><header><strong>构建记录</strong><small>最近 ${items.length} 次</small></header>${items.map((build) => {
-    const status = buildStatus(build), selected = sameBuild(build, selection);
-    return `<button id="jenkins-build-${build.number}" class="jk-build ${selected ? "is-selected" : ""}" type="button" data-action="jenkins-select-build" ${attr(build)} aria-pressed="${selected}" aria-label="构建 #${build.number}，${status.label}">
+  return `<aside class="jk-rail" aria-label="构建记录"><header><strong>构建记录</strong><small>最近 ${items.length} 次</small></header>${items
+    .map((build) => {
+      const status = buildStatus(build),
+        selected = sameBuild(build, selection);
+      return `<button id="jenkins-build-${build.number}" class="jk-build ${selected ? "is-selected" : ""}" type="button" data-action="jenkins-select-build" ${attr(build)} aria-pressed="${selected}" aria-label="构建 #${build.number}，${status.label}">
       <span class="jk-build-mark jk-${status.tone}">${statusIcon(status.icon, 15)}</span><span class="jk-grow">
       <span class="jk-build-line"><strong>#${build.number}</strong><time>${clock(build.timestampMs)}</time></span>
       <span class="jk-branch">配置分支 ${e(configuredBranch || "未提供")}</span>
       <span class="jk-ministages" aria-hidden="true">${build.stages.map((stage) => `<i class="jk-${stageStatus(stage).tone}"></i>`).join("") || '<i class="jk-neutral"></i>'}</span>
       <span class="jk-build-line">${pill(status)}<small>${duration(build.durationMs)}</small></span></span></button>`;
-  }).join("")}</aside>`;
+    })
+    .join("")}</aside>`;
 }
 function stageStrip(build, selection) {
   if (!build.stages.length) {
-    const text = build.stagesState === "no-data" ? "该构建没有阶段记录。" : "该构建的阶段尚不可读。";
+    const text =
+      build.stagesState === "no-data"
+        ? "该构建没有阶段记录。"
+        : "该构建的阶段尚不可读。";
     return help(text);
   }
-  return `<div class="jk-pipeline-scroll"><ol class="jk-pipeline" aria-label="Jenkins 阶段">${build.stages.map((stage) => {
-    const status = stageStatus(stage), selected = selection?.stageId === stage.id;
-    return `<li><button id="jenkins-stage-${build.number}-${e(stage.id)}" type="button" aria-pressed="${selected}" data-action="jenkins-select-stage" ${attr(build, stage)} class="jk-stage jk-${status.tone} ${selected ? "is-selected" : ""}">
+  return `<div class="jk-pipeline-scroll"><ol class="jk-pipeline" aria-label="Jenkins 阶段">${build.stages
+    .map((stage) => {
+      const status = stageStatus(stage),
+        selected = selection?.stageId === stage.id;
+      return `<li><button id="jenkins-stage-${build.number}-${e(stage.id)}" type="button" aria-pressed="${selected}" data-action="jenkins-select-stage" ${attr(build, stage)} class="jk-stage jk-${status.tone} ${selected ? "is-selected" : ""}">
       <span class="jk-stage-icon">${statusIcon(status.icon, 16)}</span><strong>${e(stage.name)}</strong><small>${duration(stage.durationMs)}</small>
       <span class="sr-only">${status.label} · ${e(stage.status)}</span></button></li>`;
-  }).join("")}</ol></div>`;
+    })
+    .join("")}</ol></div>`;
 }
 function evidence(work, build, stage) {
   const detail = work.detail;
   const part = work.part ?? "logs";
   let body;
-  if (!detail || detail.state === "loading") body = help("正在读取选中构建的证据…");
-  else if (detail.state === "forbidden") body = help("当前证据读取权限不足。", "forbidden");
-  else if (["stale-selection", "source-changed"].includes(detail.state)) body = help("构建或来源已变化，请刷新后重新选择。");
-  else if (detail.state === "upstream-error") body = help("读取构建证据失败，请刷新重试。", "upstream-error");
+  if (!detail || detail.state === "loading")
+    body = help("正在读取选中构建的证据…");
+  else if (detail.state === "forbidden")
+    body = help("当前证据读取权限不足。", "forbidden");
+  else if (["stale-selection", "source-changed"].includes(detail.state))
+    body = help("构建或来源已变化，请刷新后重新选择。");
+  else if (detail.state === "upstream-error")
+    body = help("读取构建证据失败，请刷新重试。", "upstream-error");
   else if (part === "logs") {
     const log = detail.data;
-    body = detail.state === "ready" || detail.state === "partial"
-      ? `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span>${detail.state === "partial" ? '<span class="jk-console-tag">已截断</span>' : '<span class="jk-console-tag">真实阶段日志</span>'}<button type="button" class="jk-copy" data-action="jenkins-copy-log">复制</button></header><pre class="jk-console-body" tabindex="0">${e(log.text)}</pre></div>${detail.state === "partial" ? help("日志超过展示上限，已截断；完整内容请在 Jenkins 查看。") : ""}`
-      : `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span><span class="jk-console-tag">未采集</span></header><div>${icon("Terminal", 21)}<p>该阶段没有可读取的日志</p><small>阶段 ${e(stage?.name ?? "未提供")} 在 Jenkins 中没有可读取的控制台输出。</small></div></div>`;
-  }
-  else if (part === "report") {
+    body =
+      detail.state === "ready" || detail.state === "partial"
+        ? `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span>${detail.state === "partial" ? '<span class="jk-console-tag">已截断</span>' : '<span class="jk-console-tag">真实阶段日志</span>'}<button type="button" class="jk-copy" data-action="jenkins-copy-log">复制</button></header><pre class="jk-console-body" tabindex="0">${e(log.text)}</pre></div>${detail.state === "partial" ? help("日志超过展示上限，已截断；完整内容请在 Jenkins 查看。") : ""}`
+        : `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span><span class="jk-console-tag">未采集</span></header><div>${icon("Terminal", 21)}<p>该阶段没有可读取的日志</p><small>阶段 ${e(stage?.name ?? "未提供")} 在 Jenkins 中没有可读取的控制台输出。</small></div></div>`;
+  } else if (part === "report") {
     const counts = detail.data;
-    body = detail.state === "ready" && counts
-      ? `<section class="jk-report"><h4>构建级报告 · #${build.number}</h4><dl><div><dt>全部</dt><dd>${counts.totalCount}</dd></div><div><dt>失败</dt><dd>${counts.failCount}</dd></div><div><dt>跳过</dt><dd>${counts.skipCount}</dd></div></dl>${help("这些计数属于当前构建，不代表选中阶段独立测试结果。")}</section>`
-      : `<div class="jk-evidence-empty">${icon("FileCode2", 20)}<div><strong>该构建未发布测试报告</strong><p>Jenkins 没有为 #${build.number} 保存 JUnit 汇总；未跑测试不等于测试通过。</p></div></div>`;
+    body =
+      detail.state === "ready" && counts
+        ? `<section class="jk-report"><h4>构建级报告 · #${build.number}</h4><dl><div><dt>全部</dt><dd>${counts.totalCount}</dd></div><div><dt>失败</dt><dd>${counts.failCount}</dd></div><div><dt>跳过</dt><dd>${counts.skipCount}</dd></div></dl>${help("这些计数属于当前构建，不代表选中阶段独立测试结果。")}</section>`
+        : `<div class="jk-evidence-empty">${icon("FileCode2", 20)}<div><strong>该构建未发布测试报告</strong><p>Jenkins 没有为 #${build.number} 保存 JUnit 汇总；未跑测试不等于测试通过。</p></div></div>`;
   } else if (part === "artifacts") {
     const names = detail.data?.names ?? [];
-    body = detail.state === "ready" && names.length
-      ? `<section class="jk-artifacts"><h4>构建 #${build.number} 的归档产物</h4>${names.map((name) => `<p>${icon("PackageCheck", 14)}<code>${e(name)}</code></p>`).join("")}</section>`
-      : `<div class="jk-evidence-empty">${icon("PackageCheck", 20)}<div><strong>${detail.state === "no-data" ? "该构建没有归档产物" : "尚无可读取的归档产物证据"}</strong><p>Jenkins 没有为该构建归档文件；这不是构建失败原因。</p></div></div>`;
+    body =
+      detail.state === "ready" && names.length
+        ? `<section class="jk-artifacts"><h4>构建 #${build.number} 的归档产物</h4>${names.map((name) => `<p>${icon("PackageCheck", 14)}<code>${e(name)}</code></p>`).join("")}</section>`
+        : `<div class="jk-evidence-empty">${icon("PackageCheck", 20)}<div><strong>${detail.state === "no-data" ? "该构建没有归档产物" : "尚无可读取的归档产物证据"}</strong><p>Jenkins 没有为该构建归档文件；这不是构建失败原因。</p></div></div>`;
   } else {
     const metadata = detail.metadata ?? {};
     body = `<dl class="jk-parameters">${[
-      ["Job", metadata.jobName ?? "未核实"], ["Build", `#${build.number}`],
-      ["构建分支", metadata.branch ?? "未核实"], ["GIT_SHA", metadata.commitSha ?? "未核实"], ["凭据", "凭据不展示"],
-    ].map(([key, value]) => `<div><dt>${key}</dt><dd><code>${e(value)}</code></dd></div>`).join("")}</dl>`;
+      ["Job", metadata.jobName ?? "未核实"],
+      ["Build", `#${build.number}`],
+      ["构建分支", metadata.branch ?? "未核实"],
+      ["GIT_SHA", metadata.commitSha ?? "未核实"],
+      ["凭据", "凭据不展示"],
+    ]
+      .map(
+        ([key, value]) =>
+          `<div><dt>${key}</dt><dd><code>${e(value)}</code></dd></div>`,
+      )
+      .join("")}</dl>`;
   }
   return `<section class="jk-evidence"><div class="jk-section-heading"><h3>${e(stage?.name ?? "构建证据")}</h3>${stage ? pill(stageStatus(stage)) : ""}<small>${stage ? duration(stage.durationMs) : ""}</small></div>
     ${tabs(jenkinsParts, part, "jenkins-detail-tab", "jenkins-detail", "Jenkins 构建证据")}
@@ -101,78 +147,148 @@ function buildDetail(work, build) {
 function trend(items, work, stagesTotal = false) {
   const selected = work.selection;
   const ordered = [...items].reverse();
-  const values = ordered.map((build) => stagesTotal
-    ? build.stagesState === "ready" && build.stages.length && build.stages.every((s) => measuredDuration(s.durationMs))
-      ? build.stages.reduce((sum, s) => sum + s.durationMs, 0) : null
-    : build.durationMs);
+  const values = ordered.map((build) =>
+    stagesTotal
+      ? build.stagesState === "ready" &&
+        build.stages.length &&
+        build.stages.every((s) => measuredDuration(s.durationMs))
+        ? build.stages.reduce((sum, s) => sum + s.durationMs, 0)
+        : null
+      : build.durationMs,
+  );
   const max = Math.max(1, ...values.filter(measuredDuration));
   return `<section class="jk-trend"><div class="jk-section-heading"><h3>${stagesTotal ? "阶段耗时趋势" : "构建耗时趋势"}</h3>${uiButton({ label: "阶段历史", action: "jenkins-workspace-tab", icon: "Activity", attrs: 'data-tab="history"', variant: "ghost" })}</div>
-    <div class="jk-trend-plot" role="group" aria-label="${stagesTotal ? "阶段耗时合计" : "构建耗时"}">${ordered.map((build, i) => {
-      const value = values[i], status = buildStatus(build);
-      const desc = `#${build.number} · ${status.label} · ${duration(value)}${build.building ? "（运行中，临时值）" : ""}`;
-      return `<button type="button" class="jk-trend-point ${sameBuild(build, selected) ? "is-selected" : ""}" data-action="jenkins-select-build" ${attr(build)} aria-label="${e(desc)}">
-        <span class="jk-tooltip" role="tooltip">${e(desc)}</span><span class="jk-trend-well"><i class="jk-bar jk-${status.tone}" style="height:${measuredDuration(value) ? (value / max * 100).toFixed(3) : 0}%"></i>${!measuredDuration(value) ? '<small>—</small>' : ""}</span><small>#${build.number}</small></button>`;
-    }).join("")}</div><p class="jk-caption">${stagesTotal ? "已记录阶段耗时合计，不是构建墙钟时间。" : "Jenkins 构建总耗时。"}运行中为临时值。</p>
+    <div class="jk-trend-plot" role="group" aria-label="${stagesTotal ? "阶段耗时合计" : "构建耗时"}">${ordered
+      .map((build, i) => {
+        const value = values[i],
+          status = buildStatus(build);
+        const desc = `#${build.number} · ${status.label} · ${duration(value)}${build.building ? "（运行中，临时值）" : ""}`;
+        return `<button type="button" class="jk-trend-point ${sameBuild(build, selected) ? "is-selected" : ""}" data-action="jenkins-select-build" ${attr(build)} aria-label="${e(desc)}">
+        <span class="jk-tooltip" role="tooltip">${e(desc)}</span><span class="jk-trend-well"><i class="jk-bar jk-${status.tone}" style="height:${measuredDuration(value) ? ((value / max) * 100).toFixed(3) : 0}%"></i>${!measuredDuration(value) ? "<small>—</small>" : ""}</span><small>#${build.number}</small></button>`;
+      })
+      .join(
+        "",
+      )}</div><p class="jk-caption">${stagesTotal ? "已记录阶段耗时合计，不是构建墙钟时间。" : "Jenkins 构建总耗时。"}运行中为临时值。</p>
     <details class="jk-chart-table"><summary>查看耗时数据表</summary><table><caption class="sr-only">构建耗时数据</caption><thead><tr><th>构建</th><th>状态</th><th>耗时</th></tr></thead><tbody>${ordered.map((build, i) => `<tr><th>#${build.number}</th><td>${buildStatus(build).label}</td><td>${duration(values[i])}</td></tr>`).join("")}</tbody></table></details></section>`;
 }
 function averages(items) {
-  const rows = jenkinsAverages(items), max = Math.max(1, ...rows.map((row) => row.durationMs));
-  return `<section class="jk-averages"><h3>成功构建的阶段均值</h3>${rows.length ? rows.map((row) => `<div class="jk-average"><span title="${e(row.name)}">${e(row.name)}</span><i><em style="width:${(row.durationMs / max * 100).toFixed(2)}%"></em></i><span>${duration(row.durationMs)}</span><small class="jk-avg-sample">${row.samples} 样本</small></div>`).join("") : help("当前窗口没有成功样本，不推算阶段均值。")}</section>`;
+  const rows = jenkinsAverages(items),
+    max = Math.max(1, ...rows.map((row) => row.durationMs));
+  return `<section class="jk-averages"><h3>成功构建的阶段均值</h3>${rows.length ? rows.map((row) => `<div class="jk-average"><span title="${e(row.name)}">${e(row.name)}</span><i><em style="width:${((row.durationMs / max) * 100).toFixed(2)}%"></em></i><span>${duration(row.durationMs)}</span><small class="jk-avg-sample">${row.samples} 样本</small></div>`).join("") : help("当前窗口没有成功样本，不推算阶段均值。")}</section>`;
 }
 function history(work, items) {
   const { columns, rows } = jenkinsMatrix(items);
-  return `<section class="jk-history"><div class="jk-section-heading"><h3>构建阶段历史</h3><small>${items.length} 条 · 点击查看阶段</small></div><div class="jk-matrix-wrap"><table class="jk-matrix"><caption class="sr-only">构建与阶段矩阵</caption><thead><tr><th scope="col">Build / 时间</th>${columns.map((col) => `<th scope="col">${e(col.label)}</th>`).join("")}</tr></thead><tbody>${rows.map(({ build, cells }) => `<tr><th scope="row"><strong>#${build.number}</strong> ${pill(buildStatus(build))}<time>${clock(build.timestampMs)}</time></th>${cells.map((stage) => {
-    if (!stage) return '<td><span class="jk-missing">— <span class="sr-only">无阶段证据</span></span></td>';
-    const status = stageStatus(stage);
-    return `<td><button class="jk-cell jk-${status.tone} ${sameBuild(build, work.selection) && work.selection.stageId === stage.id ? "is-selected" : ""}" type="button" data-action="jenkins-history-cell" ${attr(build, stage)} aria-label="#${build.number} · ${e(stage.name)} · ${status.label} · ${duration(stage.durationMs)}">${statusIcon(status.icon, 14)}<span>${duration(stage.durationMs)}</span><span class="jk-tooltip">${e(stage.name)} · ${status.label}</span></button></td>`;
-  }).join("")}</tr>`).join("")}</tbody></table></div>
+  return `<section class="jk-history"><div class="jk-section-heading"><h3>构建阶段历史</h3><small>${items.length} 条 · 点击查看阶段</small></div><div class="jk-matrix-wrap"><table class="jk-matrix"><caption class="sr-only">构建与阶段矩阵</caption><thead><tr><th scope="col">Build / 时间</th>${columns.map((col) => `<th scope="col">${e(col.label)}</th>`).join("")}</tr></thead><tbody>${rows
+    .map(
+      ({ build, cells }) =>
+        `<tr><th scope="row"><strong>#${build.number}</strong> ${pill(buildStatus(build))}<time>${clock(build.timestampMs)}</time></th>${cells
+          .map((stage) => {
+            if (!stage)
+              return '<td><span class="jk-missing">— <span class="sr-only">无阶段证据</span></span></td>';
+            const status = stageStatus(stage);
+            return `<td><button class="jk-cell jk-${status.tone} ${sameBuild(build, work.selection) && work.selection.stageId === stage.id ? "is-selected" : ""}" type="button" data-action="jenkins-history-cell" ${attr(build, stage)} aria-label="#${build.number} · ${e(stage.name)} · ${status.label} · ${duration(stage.durationMs)}">${statusIcon(status.icon, 14)}<span>${duration(stage.durationMs)}</span><span class="jk-tooltip">${e(stage.name)} · ${status.label}</span></button></td>`;
+          })
+          .join("")}</tr>`,
+    )
+    .join("")}</tbody></table></div>
     <div class="jk-analytics">${trend(items, work, true)}<section><h3>选中构建</h3>${help(work.selection ? `#${work.selection.buildNumber} · 点选阶段单元格查看详情。` : "请选择一个构建和阶段。")}${uiButton({ label: "查看流水线", action: "jenkins-workspace-tab", icon: "Terminal", attrs: 'data-tab="overview"' })}</section></div></section>`;
 }
 function runtimeNotice(view, value) {
-  if (value?.state === "loading" || !value) return help("正在读取 Jenkins 运行状态…");
+  if (value?.state === "loading" || !value)
+    return help("正在读取 Jenkins 运行状态…");
   if (value.state === "source-changed") return help(messages["source-changed"]);
   return help(`${view}读取失败，请刷新后重试。`);
 }
 function queuePane(work) {
-  const response = work.runtime?.queue, queue = response?.queue;
+  const response = work.runtime?.queue,
+    queue = response?.queue;
   if (!queue) return runtimeNotice("队列", response);
   if (queue.state === "forbidden") return help("队列读取权限不足。");
   if (queue.state === "unconfigured") return help("队列来源未配置。");
-  if (queue.state === "upstream-error") return help("读取队列失败，请刷新后重试。");
-  const kinds = { blocked: "阻塞", stuck: "长时间等待", waiting: "可调度／等待执行", unknown: "原因未提供" };
-  const rows = queue.items ?? [], now = Date.parse(response.observedAt);
-  const waiting = (item) => item.enteredAtMs !== null && Number.isFinite(now) && now >= item.enteredAtMs ? duration(now - item.enteredAtMs) : "—";
+  if (queue.state === "upstream-error")
+    return help("读取队列失败，请刷新后重试。");
+  const kinds = {
+    blocked: "阻塞",
+    stuck: "长时间等待",
+    waiting: "可调度／等待执行",
+    unknown: "原因未提供",
+  };
+  const rows = queue.items ?? [],
+    now = Date.parse(response.observedAt);
+  const waiting = (item) =>
+    item.enteredAtMs !== null && Number.isFinite(now) && now >= item.enteredAtMs
+      ? duration(now - item.enteredAtMs)
+      : "—";
   return `<section class="jk-split jk-runtime"><aside class="jk-rail"><header><strong>等待状态</strong></header>${rows.length ? rows.map((item) => `<div class="jk-queue-item">${pill({ label: kinds[item.kind] ?? kinds.unknown, tone: "warning", icon: "Clock3" })}<small>队列 #${item.id} · ${waiting(item)}</small></div>`).join("") : help(queue.state === "partial" ? "队列读取不完整，不能判定为空。" : "当前 Job 队列为空。")}</aside><section class="jk-read"><h3>构建队列</h3>${queue.state === "partial" ? help("队列读取不完整，只显示确认属于当前 Job 的记录。") : ""}
     ${rows.length ? `<table class="jk-runtime-table"><thead><tr><th>Job / 队列</th><th>排队时长</th><th>状态</th></tr></thead><tbody>${rows.map((item) => `<tr><th>${e(work.builds?.jobName ?? "当前 Job")} / #${item.id}</th><td>${waiting(item)}</td><td>${e(kinds[item.kind] ?? kinds.unknown)}</td></tr>`).join("")}</tbody></table>` : help(queue.state === "no-data" ? "当前 Job 队列为空。" : "尚无完整队列证据。")}
     ${uiButton({ label: "查看节点与执行器", icon: "Cpu", action: "jenkins-workspace-tab", attrs: 'data-tab="nodes"' })}${help("只覆盖当前配置 Job，不代表整个 Jenkins 集群。")}</section></section>`;
 }
 function nodesPane(work) {
-  const response = work.runtime?.nodes, nodes = response?.nodes;
+  const response = work.runtime?.nodes,
+    nodes = response?.nodes;
   if (!nodes) return runtimeNotice("节点", response);
-  if (nodes.state === "unconfigured") return help("节点容量读取未启用。需要服务端明确授权只读容量。", "unconfigured");
+  if (nodes.state === "unconfigured")
+    return help(
+      "节点容量读取未启用。需要服务端明确授权只读容量。",
+      "unconfigured",
+    );
   if (nodes.state === "forbidden") return help("节点与执行器读取权限不足。");
-  if (nodes.state === "upstream-error") return help("读取节点与执行器失败，请刷新后重试。");
-  const states = { online: ["在线", "success"], offline: ["离线", "neutral"], "not-accepting": ["不接收任务", "warning"], unknown: ["状态未知", "neutral"] };
-  return `<section class="jk-node-surface"><div class="jk-section-heading"><h3>节点与执行器</h3><small>当前 Jenkins 读取身份可见</small></div>${nodes.state === "partial" ? help("节点读取不完整，总容量未知。") : ""}${(nodes.items ?? []).map((node) => {
-    const [label, tone] = states[node.state] ?? states.unknown;
-    return `<div class="jk-node-row"><strong>${icon("Cpu", 15)}${e(node.label)}</strong>${pill({ label, tone, icon: node.state === "online" ? "CircleCheck" : "Circle" })}<div class="jk-slots">${node.slots.map((slot) => `<span class="jk-slot ${slot.state === "idle" ? "is-idle" : ""}">${slot.state === "busy" ? Number.isSafeInteger(slot.buildNumber) ? `Build #${slot.buildNumber}` : "忙碌 · 其他任务" : slot.state === "idle" ? "空闲" : slot.state === "unavailable" ? "不可调度" : "未知"}</span>`).join("")}</div><small>${node.slots.filter((s) => s.state === "busy").length} / ${node.slots.length}</small></div>`;
-  }).join("") || help(nodes.state === "no-data" ? "没有可见的执行节点。" : "尚无可核对的节点记录。")}${help("离线及不接收任务的节点不计可调度容量。节点名称已匿名。")}</section>`;
+  if (nodes.state === "upstream-error")
+    return help("读取节点与执行器失败，请刷新后重试。");
+  const states = {
+    online: ["在线", "success"],
+    offline: ["离线", "neutral"],
+    "not-accepting": ["不接收任务", "warning"],
+    unknown: ["状态未知", "neutral"],
+  };
+  return `<section class="jk-node-surface"><div class="jk-section-heading"><h3>节点与执行器</h3><small>当前 Jenkins 读取身份可见</small></div>${nodes.state === "partial" ? help("节点读取不完整，总容量未知。") : ""}${
+    (nodes.items ?? [])
+      .map((node) => {
+        const [label, tone] = states[node.state] ?? states.unknown;
+        return `<div class="jk-node-row"><strong>${icon("Cpu", 15)}${e(node.label)}</strong>${pill({ label, tone, icon: node.state === "online" ? "CircleCheck" : "Circle" })}<div class="jk-slots">${node.slots.map((slot) => `<span class="jk-slot ${slot.state === "idle" ? "is-idle" : ""}">${slot.state === "busy" ? (Number.isSafeInteger(slot.buildNumber) ? `Build #${slot.buildNumber}` : "忙碌 · 其他任务") : slot.state === "idle" ? "空闲" : slot.state === "unavailable" ? "不可调度" : "未知"}</span>`).join("")}</div><small>${node.slots.filter((s) => s.state === "busy").length} / ${node.slots.length}</small></div>`;
+      })
+      .join("") ||
+    help(
+      nodes.state === "no-data"
+        ? "没有可见的执行节点。"
+        : "尚无可核对的节点记录。",
+    )
+  }${help("离线及不接收任务的节点不计可调度容量。节点名称已匿名。")}</section>`;
 }
 export function renderJenkinsBuildWorkspace(state) {
-  const work = state.jenkinsWorkspace ?? { tab: "overview", part: "logs", builds: null, runtime: {} };
-  const feed = work.builds, items = visibleBuilds(feed?.items, work.ciBuildFilters);
+  const work = state.jenkinsWorkspace ?? {
+    tab: "overview",
+    part: "logs",
+    builds: null,
+    runtime: {},
+  };
+  const feed = work.builds,
+    items = visibleBuilds(feed?.items, work.ciBuildFilters);
   const selected = items.find((build) => sameBuild(build, work.selection));
   const source = state.snapshot?.integrations?.jenkins;
   const summary = work.runtime?.summary;
-  const waiting = Number.isSafeInteger(summary?.queue?.count) ? summary.queue.count : "未知";
-  const slots = Number.isSafeInteger(summary?.nodes?.busy) && Number.isSafeInteger(summary?.nodes?.total) ? `${summary.nodes.busy} / ${summary.nodes.total}` : "未采集";
+  const waiting = Number.isSafeInteger(summary?.queue?.count)
+    ? summary.queue.count
+    : "未知";
+  const slots =
+    Number.isSafeInteger(summary?.nodes?.busy) &&
+    Number.isSafeInteger(summary?.nodes?.total)
+      ? `${summary.nodes.busy} / ${summary.nodes.total}`
+      : "未采集";
   const connected = ["ready", "partial", "no-data"].includes(feed?.state);
   let body;
   if (work.tab === "queue") body = queuePane(work);
   else if (work.tab === "nodes") body = nodesPane(work);
-  else if (!items.length) body = help(items.length === 0 && feed?.items?.length ? "没有匹配的构建。调整搜索或状态筛选。" : messages[feed?.state] ?? "正在读取构建记录中…", feed?.state);
+  else if (!items.length)
+    body = help(
+      items.length === 0 && feed?.items?.length
+        ? "没有匹配的构建。调整搜索或状态筛选。"
+        : (messages[feed?.state] ?? "正在读取构建记录中…"),
+      feed?.state,
+    );
   else if (work.tab === "history") body = history(work, items);
-  else body = `<div class="jk-split">${buildRail(items, work.selection, source?.branch)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
+  else
+    body = `<div class="jk-split">${buildRail(items, work.selection, source?.branch)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
   return `<section class="jk-prototype" aria-label="Jenkins 构建工作区">
     <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading: feed?.state === "loading" })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
     ${tabs(jenkinsTabs, work.tab, "jenkins-workspace-tab", "jenkins-workspace", "Jenkins 视图")}
@@ -181,4 +297,6 @@ export function renderJenkinsBuildWorkspace(state) {
     ${feed?.state === "stale" || feed?.state === "partial" ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}
     <div id="jenkins-workspace-panel" role="tabpanel" aria-labelledby="jenkins-workspace-${work.tab}">${body}</div></section>`;
 }
-function isBuildView(tab) { return tab === "overview" || tab === "history"; }
+function isBuildView(tab) {
+  return tab === "overview" || tab === "history";
+}

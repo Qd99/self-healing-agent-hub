@@ -237,24 +237,59 @@ test("PR creation and six independent verification states are distinct and butto
 
 function flowItems(html, label) {
   const list = html.match(
-    new RegExp(`<ol\\b[^>]*role="list"[^>]*aria-label="${label}"[^>]*>([\\s\\S]*?)</ol>`),
+    new RegExp(
+      `<ol\\b[^>]*role="list"[^>]*aria-label="${label}"[^>]*>([\\s\\S]*?)</ol>`,
+    ),
   )?.[1];
   return list?.match(/<li\b[^>]*role="listitem"[^>]*>[\s\S]*?<\/li>/g) ?? [];
 }
 
 const windowFor = (stages, stagesState = "ready") => ({
-  state: "ready", jobName: "app/main", observedAt: "2026-11-29T01:00:00Z",
-  items: [{ number: 24, timestampMs: 1000, building: false, result: "NOT_BUILT", durationMs: 240, stagesState, stages }],
+  state: "ready",
+  jobName: "app/main",
+  observedAt: "2026-11-29T01:00:00Z",
+  items: [
+    {
+      number: 24,
+      timestampMs: 1000,
+      building: false,
+      result: "NOT_BUILT",
+      durationMs: 240,
+      stagesState,
+      stages,
+    },
+  ],
 });
 
 test("the four-tab workspace reads Job builds and renders their stages independently from imported tasks", () => {
   const { item, state } = fixture();
-  item.task.payload.context.source.stages = [{ name: "Wrong older task stage", status: "SUCCESS" }];
-  state.jenkinsWorkspace = { tab: "overview", part: "logs", selection: { buildNumber: 24, timestampMs: 1000, stageId: "7" },
+  item.task.payload.context.source.stages = [
+    { name: "Wrong older task stage", status: "SUCCESS" },
+  ];
+  state.jenkinsWorkspace = {
+    tab: "overview",
+    part: "logs",
+    selection: { buildNumber: 24, timestampMs: 1000, stageId: "7" },
     builds: windowFor([
-      { id: "5", name: "Compile <frontend>", status: "SUCCESS", durationMs: 240 },
+      {
+        id: "5",
+        name: "Compile <frontend>",
+        status: "SUCCESS",
+        durationMs: 240,
+      },
       { id: "7", name: "Package", status: "FAILED", durationMs: 0 },
-    ]), detail: { state: "ready", part: "logs", stageId: "7", data: { text: "[Shell Script]\nhello from stage", truncated: false, bytes: 26 } }, importsOpen: true,
+    ]),
+    detail: {
+      state: "ready",
+      part: "logs",
+      stageId: "7",
+      data: {
+        text: "[Shell Script]\nhello from stage",
+        truncated: false,
+        bytes: 26,
+      },
+    },
+    importsOpen: true,
   };
   const html = renderJenkinsWorkspace(state);
   assert.match(html, /总览[\s\S]*构建历史[\s\S]*队列[\s\S]*节点与执行器/);
@@ -274,7 +309,10 @@ test("the four-tab workspace reads Job builds and renders their stages independe
   state.jenkinsWorkspace.tab = "history";
   const matrix = renderJenkinsWorkspace(state);
   assert.match(matrix, /构建阶段历史/);
-  assert.match(matrix, /data-action="jenkins-history-cell"[^>]*data-number="24"[^>]*data-stage="7"/);
+  assert.match(
+    matrix,
+    /data-action="jenkins-history-cell"[^>]*data-number="24"[^>]*data-stage="7"/,
+  );
 });
 
 test("build and evidence reads distinguish unknown and empty without placeholder stages", () => {
@@ -292,9 +330,15 @@ test("build and evidence reads distinguish unknown and empty without placeholder
     assert.match(html, copy);
     assert.doesNotMatch(html, /Checkout|Install|Lint|Publish/);
   }
-  state.jenkinsWorkspace = { tab: "overview", part: "parameters", builds: windowFor([], "no-data"),
+  state.jenkinsWorkspace = {
+    tab: "overview",
+    part: "parameters",
+    builds: windowFor([], "no-data"),
     selection: { buildNumber: 24, timestampMs: 1000, stageId: null },
-    detail: { state: "ready", metadata: { jobName: "app/main", branch: null, commitSha: null } },
+    detail: {
+      state: "ready",
+      metadata: { jobName: "app/main", branch: null, commitSha: null },
+    },
   };
   const html = renderJenkinsWorkspace(state);
   assert.match(html, /该构建没有阶段记录/);
@@ -304,13 +348,30 @@ test("build and evidence reads distinguish unknown and empty without placeholder
 
 test("tailored runtime views do not conflate no entries, partial data and a disabled capacity projection", () => {
   const { state } = fixture();
-  state.jenkinsWorkspace = { tab: "queue", runtime: { queue: { queue: { state: "no-data", count: 0, items: [] }, nodes: null } } };
+  state.jenkinsWorkspace = {
+    tab: "queue",
+    runtime: {
+      queue: { queue: { state: "no-data", count: 0, items: [] }, nodes: null },
+    },
+  };
   assert.match(renderJenkinsWorkspace(state), /当前 Job 队列为空/);
-  state.jenkinsWorkspace.runtime.queue.queue = { state: "partial", count: null, items: [] };
+  state.jenkinsWorkspace.runtime.queue.queue = {
+    state: "partial",
+    count: null,
+    items: [],
+  };
   const partial = renderJenkinsWorkspace(state);
   assert.match(partial, /队列读取不完整/);
   assert.doesNotMatch(partial, /当前 Job 队列为空/);
-  state.jenkinsWorkspace = { tab: "nodes", runtime: { nodes: { queue: null, nodes: { state: "unconfigured", busy: null, total: null, items: [] } } } };
+  state.jenkinsWorkspace = {
+    tab: "nodes",
+    runtime: {
+      nodes: {
+        queue: null,
+        nodes: { state: "unconfigured", busy: null, total: null, items: [] },
+      },
+    },
+  };
   const unsupported = renderJenkinsWorkspace(state);
   assert.match(unsupported, /节点容量读取未启用/);
   assert.doesNotMatch(unsupported, /0\s*\/\s*0/);
@@ -324,7 +385,11 @@ test("task flow uses the imported build, latest worker observation and current t
   item.execution = { phase: "diagnose" };
   item.observation = {
     events: [
-      { stage: "base-check", state: "returned", observedAt: "2026-11-28T01:02:03Z" },
+      {
+        stage: "base-check",
+        state: "returned",
+        observedAt: "2026-11-28T01:02:03Z",
+      },
       { stage: "worker", state: "start", observedAt: "2026-11-28T01:00:00Z" },
     ],
   };
@@ -343,17 +408,29 @@ test("task flow uses the imported build, latest worker observation and current t
   assert.equal(flowItems(html, "Jenkins 阶段").length, 0);
 
   item.status.status = "failed";
-  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /诊断失败/);
+  assert.match(
+    flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1),
+    /诊断失败/,
+  );
 
   item.execution.phase = "done";
-  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /执行失败/);
+  assert.match(
+    flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1),
+    /执行失败/,
+  );
   item.observation.events[0].phase = "diagnose";
-  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /诊断失败/);
+  assert.match(
+    flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1),
+    /诊断失败/,
+  );
 
   item.status.status = "running";
   item.execution.phase = "review";
   item.reviewState = "pending";
-  assert.match(flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1), /等待审批/);
+  assert.match(
+    flowItems(renderJenkinsWorkspace(state), "任务处理流程").at(-1),
+    /等待审批/,
+  );
 
   delete source.buildNumber;
   delete source.result;

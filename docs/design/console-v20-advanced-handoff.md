@@ -68,6 +68,7 @@ HTTP JSON POST `/api/healing/advanced/otlp/v1/traces`，Authorization Bearer = �
 V20 新增页签：全链路「持久 Trace / DAG」；测试「独立执行 / 质量门禁 / 禅道回写」；监控「服务性能 / 告警历史」；知识「独立评估」；雷达「自动调研」。服务采样显示 Hub 累计请求/CPU/RSS/P95，Worker 有实际任务时的资源，Jenkins 配置 Job 的队列/最近构建；非全 Jenkins 节点监控，历史为 Hub 观察到的转换，并非完整 Alertmanager 历史。
 
 验收顺序：
+
 1. 保持全部开关关闭，运行 npm ci、npm test、npm run typecheck、npm run lint、npm run build；旧接口/登录/审批/任务/PR #2 闭环回归。
 2. 单独运行 node --test tests/advanced-workbench.test.mjs，验证持久化、重新打开、跨项目、重复事件、租约、证据、取消与回写预约。
 3. 独立 QA 主机运行真实 pytest/JUnit/Playwright 正常、断言失败、skip、异常、重试、超时；检查容器清理与重启，核验 SHA/Tree/测试源指纹。

@@ -78,13 +78,25 @@ export function createModelClient(config) {
       }
       const envelope = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const content = JSON.parse(envelope.choices?.[0]?.message?.content);
-      const usage={};
-      for(const [key,value] of Object.entries({input:envelope.usage?.prompt_tokens,output:envelope.usage?.completion_tokens,cached:envelope.usage?.prompt_tokens_details?.cached_tokens,total:envelope.usage?.total_tokens})){
-        if(Number.isSafeInteger(value)&&value>=0&&value<=1e9)usage[key]=value;
+      const usage = {};
+      for (const [key, value] of Object.entries({
+        input: envelope.usage?.prompt_tokens,
+        output: envelope.usage?.completion_tokens,
+        cached: envelope.usage?.prompt_tokens_details?.cached_tokens,
+        total: envelope.usage?.total_tokens,
+      })) {
+        if (Number.isSafeInteger(value) && value >= 0 && value <= 1e9)
+          usage[key] = value;
       }
       // Report gateway usage before candidate validation so a refused response
       // still records what the call cost.
-      if(Object.keys(usage).length){try{onObserve?.("model-usage","observed",{usage});}catch{/* best effort */}}
+      if (Object.keys(usage).length) {
+        try {
+          onObserve?.("model-usage", "observed", { usage });
+        } catch {
+          /* best effort */
+        }
+      }
       return validateGeneration(content);
     } catch (error) {
       if (controller.signal.aborted)

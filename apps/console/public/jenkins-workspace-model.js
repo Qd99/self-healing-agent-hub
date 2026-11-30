@@ -1,6 +1,16 @@
 /** Pure projections for Jenkins builds. Task status is a separate data source. */
-export const jenkinsTabs = Object.freeze({ overview: "总览", history: "构建历史", queue: "队列", nodes: "节点与执行器" });
-export const jenkinsParts = Object.freeze({ logs: "日志", report: "测试报告", artifacts: "产物", parameters: "参数" });
+export const jenkinsTabs = Object.freeze({
+  overview: "总览",
+  history: "构建历史",
+  queue: "队列",
+  nodes: "节点与执行器",
+});
+export const jenkinsParts = Object.freeze({
+  logs: "日志",
+  report: "测试报告",
+  artifacts: "产物",
+  parameters: "参数",
+});
 export const buildStates = Object.freeze({
   running: ["运行中", "info", "Activity"],
   SUCCESS: ["成功", "success", "CircleCheck"],
@@ -31,16 +41,30 @@ export function buildStatus(build) {
 }
 export function stageStatus(stage) {
   const key = stage?.status ?? "unknown";
-  return status(key, known(stageStates, key) ? stageStates[key] : buildStates.unknown);
+  return status(
+    key,
+    known(stageStates, key) ? stageStates[key] : buildStates.unknown,
+  );
 }
-export const measuredDuration = (value) => Number.isSafeInteger(value) && value >= 0;
-export const sameBuild = (build, selection) => Boolean(build && selection &&
-  build.number === selection.buildNumber && build.timestampMs === selection.timestampMs);
+export const measuredDuration = (value) =>
+  Number.isSafeInteger(value) && value >= 0;
+export const sameBuild = (build, selection) =>
+  Boolean(
+    build &&
+    selection &&
+    build.number === selection.buildNumber &&
+    build.timestampMs === selection.timestampMs,
+  );
 export function visibleBuilds(items, filters = {}) {
-  const query = String(filters.query ?? "").trim().replace(/^#/, "");
-  return (items ?? []).filter((item) =>
-    (!query || String(item.number).includes(query)) &&
-    (!filters.status || filters.status === "all" || filters.status === buildStatus(item).key),
+  const query = String(filters.query ?? "")
+    .trim()
+    .replace(/^#/, "");
+  return (items ?? []).filter(
+    (item) =>
+      (!query || String(item.number).includes(query)) &&
+      (!filters.status ||
+        filters.status === "all" ||
+        filters.status === buildStatus(item).key),
   );
 }
 export function chooseBuild(items, selection) {
@@ -48,10 +72,16 @@ export function chooseBuild(items, selection) {
   const build = previous ?? items[0];
   if (!build) return null;
   const stages = build.stages ?? [];
-  const selected = (previous && stages.find((stage) => stage.id === selection.stageId)) ??
+  const selected =
+    (previous && stages.find((stage) => stage.id === selection.stageId)) ??
     stages.find((stage) => stage.status === "IN_PROGRESS") ??
-    stages.find((stage) => stageStatus(stage).tone === "error") ?? stages[0];
-  return { buildNumber: build.number, timestampMs: build.timestampMs, stageId: selected?.id ?? null };
+    stages.find((stage) => stageStatus(stage).tone === "error") ??
+    stages[0];
+  return {
+    buildNumber: build.number,
+    timestampMs: build.timestampMs,
+    stageId: selected?.id ?? null,
+  };
 }
 function ambiguousNames(items) {
   const ambiguous = new Set();
@@ -65,30 +95,61 @@ function ambiguousNames(items) {
   return ambiguous;
 }
 export function jenkinsMatrix(items) {
-  const ambiguous = ambiguousNames(items), headings = new Map();
-  const rowMaps = items.map((build) => new Map((build.stages ?? []).map((stage, index) => {
-    const unique = !ambiguous.has(stage.name);
-    const key = JSON.stringify(unique ? [stage.name] : [stage.name, build.number, stage.id]);
-    if (!headings.has(key)) {
-      const label = unique ? stage.name : `${stage.name} · #${build.number} / ${index + 1}`;
-      headings.set(key, { key, label });
-    }
-    return [key, stage];
-  })));
+  const ambiguous = ambiguousNames(items),
+    headings = new Map();
+  const rowMaps = items.map(
+    (build) =>
+      new Map(
+        (build.stages ?? []).map((stage, index) => {
+          const unique = !ambiguous.has(stage.name);
+          const key = JSON.stringify(
+            unique ? [stage.name] : [stage.name, build.number, stage.id],
+          );
+          if (!headings.has(key)) {
+            const label = unique
+              ? stage.name
+              : `${stage.name} · #${build.number} / ${index + 1}`;
+            headings.set(key, { key, label });
+          }
+          return [key, stage];
+        }),
+      ),
+  );
   const columns = [...headings.values()];
-  return { columns, rows: items.map((build, i) => ({ build, cells: columns.map(({ key }) => rowMaps[i].get(key) ?? null) })) };
+  return {
+    columns,
+    rows: items.map((build, i) => ({
+      build,
+      cells: columns.map(({ key }) => rowMaps[i].get(key) ?? null),
+    })),
+  };
 }
 export function jenkinsAverages(items) {
-  const ambiguous = ambiguousNames(items), samples = new Map();
+  const ambiguous = ambiguousNames(items),
+    samples = new Map();
   for (const build of items) {
-    if (build.building || build.result !== "SUCCESS" || (build.stagesState && build.stagesState !== "ready")) continue;
+    if (
+      build.building ||
+      build.result !== "SUCCESS" ||
+      (build.stagesState && build.stagesState !== "ready")
+    )
+      continue;
     for (const { name, status, durationMs } of build.stages ?? []) {
-      if (status !== "SUCCESS" || ambiguous.has(name) || !measuredDuration(durationMs)) continue;
+      if (
+        status !== "SUCCESS" ||
+        ambiguous.has(name) ||
+        !measuredDuration(durationMs)
+      )
+        continue;
       const entry = samples.get(name) ?? { sum: 0, count: 0 };
       entry.sum += durationMs;
       entry.count += 1;
       samples.set(name, entry);
     }
   }
-  return [...samples].map(([name, { sum, count }]) => ({ name, durationMs: Math.round(sum / count), samples: count }));
+  return [...samples].map(([name, { sum, count }]) => ({
+    name,
+    durationMs: Math.round(sum / count),
+    samples: count,
+  }));
 }

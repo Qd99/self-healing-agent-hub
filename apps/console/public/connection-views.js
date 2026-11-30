@@ -115,14 +115,14 @@ export function renderConnectionSettings(s) {
       <div class="cs-service">
         <span class="cs-service-icon" aria-hidden="true">${icon("Workflow", 21)}</span>
         <div class="cs-service-copy"><h3>Jenkins</h3><p>${e(snapshot?.integrations?.jenkins?.jobName || "失败构建导入 · 服务端配置")}</p></div>
-        <div class="cs-service-status">${uiStatus({label:snapshot?.integrations?.jenkins?.configured?"已配置":"未配置"})}<small>配置不代表在线</small></div>
-        ${uiButton({label:"打开",icon:"ArrowUpRight",action:"navigate",attrs:'data-view="jenkins"',variant:"ghost"})}
+        <div class="cs-service-status">${uiStatus({ label: snapshot?.integrations?.jenkins?.configured ? "已配置" : "未配置" })}<small>配置不代表在线</small></div>
+        ${uiButton({ label: "打开", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="jenkins"', variant: "ghost" })}
       </div>
       <div class="cs-service">
         <span class="cs-service-icon" aria-hidden="true">${icon("ShieldCheck", 21)}</span>
         <div class="cs-service-copy"><h3>GitHub CI 核验</h3><p>只读 PR / Commit Status 证据</p></div>
-        <div class="cs-service-status">${uiStatus({label:snapshot?.integrations?.verification?.configured?"已配置":"未配置"})}<small>按任务核验</small></div>
-        ${uiButton({label:"打开",icon:"ArrowUpRight",action:"navigate",attrs:'data-view="jenkins"',variant:"ghost"})}
+        <div class="cs-service-status">${uiStatus({ label: snapshot?.integrations?.verification?.configured ? "已配置" : "未配置" })}<small>按任务核验</small></div>
+        ${uiButton({ label: "打开", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="jenkins"', variant: "ghost" })}
       </div>
       <div class="cs-scope-row"><div>${icon("Boxes", 15)}<span>监控命名空间</span></div><p>${configured ? monitoring.namespaces.map((value) => `<span class="cs-namespace">${e(value)}</span>`).join("") : "尚未设置"}</p>${uiButton({ label: "设置范围", action: "monitoring-configure", variant: "ghost", attrs: 'data-field="monitor-namespaces"', className: "cs-scope-action" })}</div>
     </section>
@@ -141,7 +141,10 @@ export function renderConnectionSettings(s) {
         <p class="cs-contract-note">这些页面已从侧边栏移至设置，原有链接仍可用。</p>
         <nav class="token-list" aria-labelledby="management-links-title">
           ${Object.entries(managementPages)
-            .map(([id, page]) => `<a class="ui-button ui-button-ghost" href="#${id}">${icon(page.icon, 15)}<span>${e(page.title)}</span></a>`)
+            .map(
+              ([id, page]) =>
+                `<a class="ui-button ui-button-ghost" href="#${id}">${icon(page.icon, 15)}<span>${e(page.title)}</span></a>`,
+            )
             .join("")}
         </nav>
       </div>

@@ -23,10 +23,7 @@ function browser(hub) {
 }
 
 test("the Autoloop read operation is a declared management contract entry", () => {
-  assert.equal(
-    existingPath("autoloopRead"),
-    "/api/healing/workbench/autoloop",
-  );
+  assert.equal(existingPath("autoloopRead"), "/api/healing/workbench/autoloop");
   assert.throws(() => existingPath("autoloopRead", "x"), TypeError);
 });
 
@@ -64,7 +61,13 @@ test("a configured Autoloop connector serves the live projection through the bro
     now: "2026-11-28T02:44:16.515Z",
     timezone: "Asia/Shanghai",
     spending: { today: {}, week: {} },
-    totals: { done: 14249, doneToday: 529, attention: 1, running: 0, queued: 0 },
+    totals: {
+      done: 14249,
+      doneToday: 529,
+      attention: 1,
+      running: 0,
+      queued: 0,
+    },
     cards: [
       {
         id: 1,
@@ -89,7 +92,14 @@ test("a configured Autoloop connector serves the live projection through the bro
         totals: { done: 3 },
       },
     ],
-    channels: [{ id: "feishu", name: "飞书私聊", online: true, seenAt: "2026-11-28T02:44:54.778Z" }],
+    channels: [
+      {
+        id: "feishu",
+        name: "飞书私聊",
+        online: true,
+        seenAt: "2026-11-28T02:44:54.778Z",
+      },
+    ],
     lines: [],
     pauses: [],
     runs: [
@@ -101,7 +111,15 @@ test("a configured Autoloop connector serves the live projection through the bro
         createdAt: "2026-11-28T02:37:00.000Z",
         finishedAt: "2026-11-28T02:37:06.199Z",
         summary: "最近构建 #1353 FAILURE",
-        events: [{ source: "schedule", type: "schedule.tick", subject: "", summary: "", link: "" }],
+        events: [
+          {
+            source: "schedule",
+            type: "schedule.tick",
+            subject: "",
+            summary: "",
+            link: "",
+          },
+        ],
       },
     ],
     hasMore: false,

@@ -1,5 +1,8 @@
 import { isV20 } from "./workspace-model.js";
-import { renderWorkspaceAttention, renderWorkspaceExecutionInline } from "./workspace-views.js";
+import {
+  renderWorkspaceAttention,
+  renderWorkspaceExecutionInline,
+} from "./workspace-views.js";
 import { icon } from "./icons.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { getDashboardAnalytics } from "./analytics-model.js";
@@ -333,8 +336,10 @@ export function renderStudioDashboard(state) {
       <div class="home-stat">${uiMetric({ label: state.mode === "demo" ? "平均修复耗时" : "平均任务耗时", value: formatDuration(metrics.averageDurationMs), icon: "Clock3", detail: metrics.averageDurationMs === null ? "暂无有效耗时" : "已结束任务的有效均值", className: "home-metric" })}</div>
       <div class="home-stat">${uiMetric({ label: "待审批", value: statusCount("review"), unit: "项", icon: "GitPullRequestArrow", tone: "warning", detail: statusCount("review") ? "等待人工确认" : "无需处理", className: "home-metric" })}${uiButton({ label: "去审批", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="approvals"', variant: "ghost", className: "home-stat-action" })}</div>
     </section>
-    ${isV20(state)
-      ? `<div class="v20-overview-grid"><div class="v20-overview-main">${volumeChart(analytics)}${recentTasks(analytics, state)}</div><aside class="v20-overview-side">${renderWorkspaceAttention(analytics.tasks, state)}${statusChart(analytics)}</aside></div><div class="v20-overview-analysis">${typesChart(analytics)}${enginesChart(analytics, state.mode)}</div>`
-      : `<div class="home-report-main">${volumeChart(analytics)}${statusChart(analytics)}</div><div class="home-report-bottom">${typesChart(analytics)}${enginesChart(analytics, state.mode)}${recentTasks(analytics, state)}</div>`}
+    ${
+      isV20(state)
+        ? `<div class="v20-overview-grid"><div class="v20-overview-main">${volumeChart(analytics)}${recentTasks(analytics, state)}</div><aside class="v20-overview-side">${renderWorkspaceAttention(analytics.tasks, state)}${statusChart(analytics)}</aside></div><div class="v20-overview-analysis">${typesChart(analytics)}${enginesChart(analytics, state.mode)}</div>`
+        : `<div class="home-report-main">${volumeChart(analytics)}${statusChart(analytics)}</div><div class="home-report-bottom">${typesChart(analytics)}${enginesChart(analytics, state.mode)}${recentTasks(analytics, state)}</div>`
+    }
   </div>`;
 }

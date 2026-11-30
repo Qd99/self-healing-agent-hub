@@ -11,7 +11,13 @@ test("isLoopbackHostname matches URL loopback hostnames case-insensitively", () 
   for (const host of ["localhost", "LOCALHOST", "127.0.0.1", "[::1]"]) {
     assert.equal(isLoopbackHostname(host), true, host);
   }
-  for (const host of ["::1", "::ffff:127.0.0.1", "0.0.0.0", "example.com", ""]) {
+  for (const host of [
+    "::1",
+    "::ffff:127.0.0.1",
+    "0.0.0.0",
+    "example.com",
+    "",
+  ]) {
     assert.equal(isLoopbackHostname(host), false, host);
   }
 });

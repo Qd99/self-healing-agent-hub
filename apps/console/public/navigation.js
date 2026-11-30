@@ -16,7 +16,9 @@ export function renderSidebar(s, pages) {
     return `<a href="#${id}" class="nav-item ${s.view === id ? "active" : ""}" aria-label="${e(page.title)}" title="${e(page.title)}" ${s.view === id ? 'aria-current="page"' : ""} data-nav="${id}">${icon(page.icon, 18)}<span class="nav-copy">${e(page.title)}</span><span class="nav-tooltip" aria-hidden="true">${e(page.title)}</span></a>`;
   };
   const project = s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
-  const initial = (s.snapshot?.project?.id || project).slice(0, 1).toUpperCase();
+  const initial = (s.snapshot?.project?.id || project)
+    .slice(0, 1)
+    .toUpperCase();
   const groups = NAV_GROUPS.map(
     ([label, ids]) =>
       `<div class="nav-group-label">${e(label)}</div><nav class="nav-list" aria-label="${e(label)}">${ids.map(navItem).join("")}</nav>`,

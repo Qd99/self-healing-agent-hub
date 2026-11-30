@@ -24,6 +24,7 @@ git diff --check
 ## 2. 隔离环境配置
 
 参照 [Worker 运行指南](../healing-worker-guide.md)、[API 契约](../console-api.md) 和 [Agent 协议](../agent-worker-api.md)。
+
 - 在新测试工作树复制并编辑 healing-config.example.json、healing-rules.worker.example.json（按指南选择）、healing-integrations.example.json、healing-worker.example.json。使用专用测试仓库、普通分支 Jenkins Job 和隔离数据目录。
 - 管理令牌 CONSOLE_API_TOKEN 与 HEALING_WORKER_TOKEN 必须不同；Jenkins 读取、GitHub 核验与发布凭据分离，通过环境注入，不提交 Git、不写浏览器。
 - 先保持 publish.enabled=false；Jenkins 和 GitHub 集成按需明确启用。核验使用准确 requiredStatusContexts 与 trustedStatusCreators，固定 Docker 镜像 digest。
@@ -40,26 +41,28 @@ npm start
 
 ## 3. 验收矩阵
 
-| 编号 | 实际动作 | 通过标准 |
-|---|---|---|
-| UI-01 | 新旧入口登录、刷新、退出；浅深色与 1280/1440/1920 | 同源接口、错误码、会话、键盘焦点正确，界面不遮挡操作 |
-| UI-02 | 创建、搜索、组合筛选、分页、跨页选择、取消/重试 | 真实持久状态一致；无重复创建；批量部分成功如实显示 |
-| UI-03 | 打开审批流程、拒绝与重新提交、两级审批 | 未授权不能执行；过期 revision/轮次拒绝 |
-| UI-04 | 规则保存、监控配置、连接检查、审计导出 | 旧契约可用；配置与连通性区分；导出覆盖全筛选结果 |
-| CI-01 | 配置 Jenkins 来源并导入真实非生产失败构建 | 固定失败提交，重复导入不创建新任务；正常/不支持构建不误入队 |
-| CI-02 | Worker 配置检查及一次诊断 | 仅隔离环境；检查固定镜像、候选内容和实际证据；publish=false 不创建 PR |
-| CI-03 | 两级审批后由部署者启用专用测试发布器 | 同一批准 patch/tree，基线变化拒绝；只允许授权测试仓库 Draft PR |
-| CI-04 | 独立核验实际 PR 和 Jenkins Commit Status | head/父提交/tree/files/可信 context 均匹配才通过；pending/失败/不一致/陈旧不是成功 |
-| CI-05 | 取消、失联、重复回执、重启、Docker 清理失败 | 阻止盲目重试/发布；cleanup-pending/candidate-blocked/待核对可追踪 |
-| UI-05 | Jenkins 导入记录、图表筛选、搜索分页、任务详情 | 核验分布只统计已导入记录；任务完成不等于 CI 通过；断线保留快照 |
-| SAFE-01 | 错误 CSRF、非法来源、Worker/管理员凭据交叉、只读存储 | 拒绝未授权操作；凭据不泄露；保留已有数据 |
-| ROLLBACK-01 | 返回旧入口并验证已有任务，重启隔离服务 | 业务与状态一致；真实状态格式兼容在备份副本上验证 |
+| 编号        | 实际动作                                             | 通过标准                                                                           |
+| ----------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| UI-01       | 新旧入口登录、刷新、退出；浅深色与 1280/1440/1920    | 同源接口、错误码、会话、键盘焦点正确，界面不遮挡操作                               |
+| UI-02       | 创建、搜索、组合筛选、分页、跨页选择、取消/重试      | 真实持久状态一致；无重复创建；批量部分成功如实显示                                 |
+| UI-03       | 打开审批流程、拒绝与重新提交、两级审批               | 未授权不能执行；过期 revision/轮次拒绝                                             |
+| UI-04       | 规则保存、监控配置、连接检查、审计导出               | 旧契约可用；配置与连通性区分；导出覆盖全筛选结果                                   |
+| CI-01       | 配置 Jenkins 来源并导入真实非生产失败构建            | 固定失败提交，重复导入不创建新任务；正常/不支持构建不误入队                        |
+| CI-02       | Worker 配置检查及一次诊断                            | 仅隔离环境；检查固定镜像、候选内容和实际证据；publish=false 不创建 PR              |
+| CI-03       | 两级审批后由部署者启用专用测试发布器                 | 同一批准 patch/tree，基线变化拒绝；只允许授权测试仓库 Draft PR                     |
+| CI-04       | 独立核验实际 PR 和 Jenkins Commit Status             | head/父提交/tree/files/可信 context 均匹配才通过；pending/失败/不一致/陈旧不是成功 |
+| CI-05       | 取消、失联、重复回执、重启、Docker 清理失败          | 阻止盲目重试/发布；cleanup-pending/candidate-blocked/待核对可追踪                  |
+| UI-05       | Jenkins 导入记录、图表筛选、搜索分页、任务详情       | 核验分布只统计已导入记录；任务完成不等于 CI 通过；断线保留快照                     |
+| SAFE-01     | 错误 CSRF、非法来源、Worker/管理员凭据交叉、只读存储 | 拒绝未授权操作；凭据不泄露；保留已有数据                                           |
+| ROLLBACK-01 | 返回旧入口并验证已有任务，重启隔离服务               | 业务与状态一致；真实状态格式兼容在备份副本上验证                                   |
 
 Worker 先运行：
+
 ```bash
 npm run worker -- --config configs/healing-worker.json --check-config
 npm run worker -- --config configs/healing-worker.json --once
 ```
+
 真实环境启用发布前必须另行确认授权与测试仓库。配置检查不代表真实远端可达。当前仅支持一个普通分支 Jenkins Git-plugin Job，按构建号读取失败，不会调用 build/dispatch/retry API。不得借本次验收启动生产部署。
 
 ## 4. 记录并决定发布

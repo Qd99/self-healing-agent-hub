@@ -1,0 +1,8 @@
+overrides:
+  # The V20 scope test reads selector lines and the contract generator reads an
+  # exact import prefix. Keep both checks intact while formatting these files.
+  - files:
+      - apps/console/public/v20-compatible.css
+      - packages/contract/src/validate.mjs
+    options:
+      printWidth: 110

@@ -3,7 +3,10 @@ import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
 import { isV20, workspaceExecution } from "./workspace-model.js";
 import { table } from "./workbench-view-kit.js";
 import { renderDeliveryPage } from "./delivery-views.js";
-import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
+import {
+  renderWorkspaceEngines,
+  renderWorkspaceExecutionDetail,
+} from "./workspace-views.js";
 import { icon } from "./icons.js";
 import { renderStudioDashboard } from "./dashboard.js";
 import {
@@ -35,14 +38,14 @@ export const pages = {
   overview: { title: "工作台", icon: "LayoutDashboard" },
   tasks: { title: "任务", icon: "ListChecks" },
   jenkins: { title: "Jenkins", icon: "Workflow" },
-  requirements: {title:"需求与审批",icon:"GitPullRequestArrow"},
-  trace: {title:"全链路",icon:"GitBranch"},
-  tests: {title:"测试",icon:"FlaskConical"},
+  requirements: { title: "需求与审批", icon: "GitPullRequestArrow" },
+  trace: { title: "全链路", icon: "GitBranch" },
+  tests: { title: "测试", icon: "FlaskConical" },
   delivery: { title: "交付", icon: "PackageCheck" },
-  metrics: {title:"性能监控",icon:"Activity"},
+  metrics: { title: "性能监控", icon: "Activity" },
   healing: { title: "自愈", icon: "ShieldCheck" },
-  knowledge: {title:"知识与评估",icon:"BookOpen"},
-  radar: {title:"技术雷达",icon:"Radar"},
+  knowledge: { title: "知识与评估", icon: "BookOpen" },
+  radar: { title: "技术雷达", icon: "Radar" },
   engines: { title: "执行器", icon: "Cpu" },
   activity: { title: "操作记录", icon: "History" },
   settings: { title: "连接设置", icon: "Settings2" },
@@ -141,14 +144,14 @@ function renderPage(s) {
     overview: renderStudioDashboard,
     approvals: renderApprovalPage,
     jenkins: renderJenkinsWorkspace,
-    requirements:renderWorkbenchPage,
+    requirements: renderWorkbenchPage,
     trace: renderTracePage,
-    tests:renderWorkbenchPage,
+    tests: renderWorkbenchPage,
     delivery: renderDeliveryPage,
-    metrics:renderWorkbenchPage,
+    metrics: renderWorkbenchPage,
     healing: renderHealingPage,
-    knowledge:renderWorkbenchPage,
-    radar:renderWorkbenchPage,
+    knowledge: renderWorkbenchPage,
+    radar: renderWorkbenchPage,
     tasks: renderTaskPage,
     engines,
     rules: renderRulesPage,

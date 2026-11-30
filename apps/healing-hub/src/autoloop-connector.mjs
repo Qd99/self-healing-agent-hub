@@ -143,7 +143,9 @@ function line(row) {
     types: cap(row.types, 100).map((type) => str(type, 120)),
     every: str(row.every, 120),
     next: iso(row.next),
-    paused: row.paused ? { since: iso(row.paused.since), until: iso(row.paused.until) } : null,
+    paused: row.paused
+      ? { since: iso(row.paused.since), until: iso(row.paused.until) }
+      : null,
     totals: totals(row.totals),
   };
 }
@@ -252,13 +254,21 @@ export function createAutoloopConnector({
           signal: controller.signal,
         });
         if (!response.ok || response.redirected)
-          fail(502, "UPSTREAM_UNAVAILABLE", "Autoloop 状态读取失败，请检查服务状态。");
+          fail(
+            502,
+            "UPSTREAM_UNAVAILABLE",
+            "Autoloop 状态读取失败，请检查服务状态。",
+          );
         const state = await response.json();
         const projected = projectAutoloopState(state);
         return { ...projected, digest: digest(projected) };
       } catch (error) {
         if (error instanceof HealingError) throw error;
-        fail(502, "UPSTREAM_UNAVAILABLE", "Autoloop 状态读取失败，请检查服务状态。");
+        fail(
+          502,
+          "UPSTREAM_UNAVAILABLE",
+          "Autoloop 状态读取失败，请检查服务状态。",
+        );
       } finally {
         clearTimeout(timer);
       }

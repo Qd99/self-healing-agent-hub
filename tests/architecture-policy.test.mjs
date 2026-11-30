@@ -321,12 +321,9 @@ test("repo-boundaries ESLint rule rejects cross-layer violations, bypass attempt
     ],
     [
       "apps/healing-hub/src/console-domain.mjs",
-      'export const load = () => import(`./console-service.mjs`);',
+      "export const load = () => import(`./console-service.mjs`);",
     ],
-    [
-      "apps/console/public/model.js",
-      'export const load = (p) => import(p);',
-    ],
+    ["apps/console/public/model.js", "export const load = (p) => import(p);"],
     [
       "apps/healing-hub/src/console-domain.mjs",
       'import x from "file:///etc/passwd"; export { x };',

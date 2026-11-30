@@ -1,4 +1,9 @@
-import { existingOperations, existingPath, operations, validateExisting } from "./v20/api/contract.generated.js";
+import {
+  existingOperations,
+  existingPath,
+  operations,
+  validateExisting,
+} from "./v20/api/contract.generated.js";
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
@@ -38,8 +43,13 @@ export function createApiClient({
     sessionGeneration += 1;
     uncertainRequests.clear();
   }
-  function invalidateReads() { sessionGeneration += 1; }
-  async function request(path, { method = "GET", body, token, signal, acceptSnapshot, operationId } = {}) {
+  function invalidateReads() {
+    sessionGeneration += 1;
+  }
+  async function request(
+    path,
+    { method = "GET", body, token, signal, acceptSnapshot, operationId } = {},
+  ) {
     if (method !== "GET" && token === undefined && !csrfToken)
       throw new ConsoleApiError("请先连接管理服务，再执行此操作。", {
         code: "CSRF_REQUIRED",
@@ -98,7 +108,10 @@ export function createApiClient({
           code: "INVALID_RESPONSE",
         });
       validateResponse({ method, path, data, operationId });
-      if (generation === sessionGeneration && (!acceptSnapshot || acceptSnapshot(data.snapshot || data))) {
+      if (
+        generation === sessionGeneration &&
+        (!acceptSnapshot || acceptSnapshot(data.snapshot || data))
+      ) {
         setSnapshot(data.snapshot || data);
       }
       return data;
@@ -145,7 +158,15 @@ export function createApiClient({
       return result;
     } catch (error) {
       if (generation === sessionGeneration) {
-        if (["NETWORK_ERROR", "TIMEOUT", "INVALID_RESPONSE", "STALE_RESPONSE"].includes(error.code) || error.status >= 500)
+        if (
+          [
+            "NETWORK_ERROR",
+            "TIMEOUT",
+            "INVALID_RESPONSE",
+            "STALE_RESPONSE",
+          ].includes(error.code) ||
+          error.status >= 500
+        )
           uncertainRequests.set(signature, requestId);
         else uncertainRequests.delete(signature);
       }
@@ -155,52 +176,141 @@ export function createApiClient({
   const taskPath = (id) => `/api/healing/tasks/${encodeURIComponent(id)}`;
   async function jenkinsRead(operationId, query, options = {}) {
     const { path } = existingOperations[operationId];
-    const params = new URLSearchParams(Object.entries(query ?? {}).filter(([, value]) => value !== null && value !== undefined));
-    const value = await request(path + (params.size ? "?" + params : ""), { ...options, operationId });
+    const params = new URLSearchParams(
+      Object.entries(query ?? {}).filter(
+        ([, value]) => value !== null && value !== undefined,
+      ),
+    );
+    const value = await request(path + (params.size ? "?" + params : ""), {
+      ...options,
+      operationId,
+    });
     return validateExisting(operationId, value);
   }
   return {
     setSnapshot,
     clearSession,
     invalidateReads,
-    async callExisting(action, { id, query, body, signal, acceptSnapshot } = {}) {
+    async callExisting(
+      action,
+      { id, query, body, signal, acceptSnapshot } = {},
+    ) {
       if (!Object.hasOwn(existingOperations, action))
-        throw new ConsoleApiError("不支持的管理操作。", { code: "INVALID_ACTION" });
+        throw new ConsoleApiError("不支持的管理操作。", {
+          code: "INVALID_ACTION",
+        });
       let path;
       try {
         path = existingPath(action, id);
       } catch {
-        throw new ConsoleApiError("管理操作的目标无效。", { code: "INVALID_ACTION" });
+        throw new ConsoleApiError("管理操作的目标无效。", {
+          code: "INVALID_ACTION",
+        });
       }
       const op = existingOperations[action];
       if (query && op.method !== "GET")
-        throw new ConsoleApiError("不支持的写入参数。", { code: "INVALID_ACTION" });
-      const params = new URLSearchParams(Object.entries(query ?? {}).filter(([, value]) => ["string", "number"].includes(typeof value)));
+        throw new ConsoleApiError("不支持的写入参数。", {
+          code: "INVALID_ACTION",
+        });
+      const params = new URLSearchParams(
+        Object.entries(query ?? {}).filter(([, value]) =>
+          ["string", "number"].includes(typeof value),
+        ),
+      );
       if (params.size) path += "?" + params;
       const options = { signal, acceptSnapshot, operationId: action };
       return op.idempotent
         ? idempotentRequest(path, body ?? {}, options)
-        : request(path, { ...options, method: op.method, ...(op.method === "GET" ? {} : { body: body ?? {} }) });
+        : request(path, {
+            ...options,
+            method: op.method,
+            ...(op.method === "GET" ? {} : { body: body ?? {} }),
+          });
     },
-    getSnapshot: (options = {}) => request(operations.snapshotRead.path, options),
-    readWorkbench(kind, params={}, options={}) {
-      if(!["github-issues","github-prs","github-issue","github-pr","zentao","metrics","alerts","records"].includes(kind))
-        return Promise.reject(new ConsoleApiError("不支持的工作区查询。",{code:"INVALID_ACTION"}));
-      const query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)]));
-      return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);
+    getSnapshot: (options = {}) =>
+      request(operations.snapshotRead.path, options),
+    readWorkbench(kind, params = {}, options = {}) {
+      if (
+        ![
+          "github-issues",
+          "github-prs",
+          "github-issue",
+          "github-pr",
+          "zentao",
+          "metrics",
+          "alerts",
+          "records",
+        ].includes(kind)
+      )
+        return Promise.reject(
+          new ConsoleApiError("不支持的工作区查询。", {
+            code: "INVALID_ACTION",
+          }),
+        );
+      const query = new URLSearchParams(
+        Object.entries(params)
+          .filter(([, v]) => v !== undefined && v !== null)
+          .map(([k, v]) => [k, String(v)]),
+      );
+      return request(
+        "/api/healing/workbench/" + kind + "?" + query.toString(),
+        options,
+      );
     },
-    saveWorkbenchRecord: body=>request("/api/healing/workbench/records",{method:"POST",body}),
-    readAdvanced(kind,params={},options={}){
-      if(!["profiles","trace","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
-      return request("/api/healing/advanced/"+kind+"?"+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString(),options);
+    saveWorkbenchRecord: (body) =>
+      request("/api/healing/workbench/records", { method: "POST", body }),
+    readAdvanced(kind, params = {}, options = {}) {
+      if (
+        ![
+          "profiles",
+          "trace",
+          "jobs",
+          "job",
+          "evidence",
+          "effects",
+          "samples",
+          "alerts",
+        ].includes(kind)
+      )
+        return Promise.reject(
+          new ConsoleApiError("不支持的高级查询。", { code: "INVALID_ACTION" }),
+        );
+      return request(
+        "/api/healing/advanced/" +
+          kind +
+          "?" +
+          new URLSearchParams(
+            Object.entries(params)
+              .filter(([, v]) => v !== undefined && v !== null)
+              .map(([k, v]) => [k, String(v)]),
+          ).toString(),
+        options,
+      );
     },
-    writeAdvanced(kind,body){
-      if(!["enqueue","zentao-sync","zentao-bug","zentao-retest","radar-register","reconcile-job","cancel-job","reconcile-effect"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级操作。",{code:"INVALID_ACTION"}));
-      return request("/api/healing/advanced/"+kind,{method:"POST",body});
+    writeAdvanced(kind, body) {
+      if (
+        ![
+          "enqueue",
+          "zentao-sync",
+          "zentao-bug",
+          "zentao-retest",
+          "radar-register",
+          "reconcile-job",
+          "cancel-job",
+          "reconcile-effect",
+        ].includes(kind)
+      )
+        return Promise.reject(
+          new ConsoleApiError("不支持的高级操作。", { code: "INVALID_ACTION" }),
+        );
+      return request("/api/healing/advanced/" + kind, { method: "POST", body });
     },
     async createSession(token) {
       clearSession();
-      return request(operations.sessionCreate.path, { method: operations.sessionCreate.method, token });
+      return request(operations.sessionCreate.path, {
+        method: operations.sessionCreate.method,
+        token,
+      });
     },
     async deleteSession() {
       const result = await request(operations.sessionDelete.path, {
@@ -215,11 +325,17 @@ export function createApiClient({
     async readJenkinsStages({ signal } = {}) {
       const id = "jenkinsStagesRead";
       const { path, method } = existingOperations[id];
-      return validateExisting(id, await request(path, { method, signal, operationId: id }));
+      return validateExisting(
+        id,
+        await request(path, { method, signal, operationId: id }),
+      );
     },
-    getJenkinsBuilds: (options = {}) => jenkinsRead("jenkinsBuildsRead", {}, options),
-    getJenkinsBuildDetail: (query, options = {}) => jenkinsRead("jenkinsBuildDetailRead", query, options),
-    getJenkinsRuntime: (view, options = {}) => jenkinsRead("jenkinsRuntimeRead", { view }, options),
+    getJenkinsBuilds: (options = {}) =>
+      jenkinsRead("jenkinsBuildsRead", {}, options),
+    getJenkinsBuildDetail: (query, options = {}) =>
+      jenkinsRead("jenkinsBuildDetailRead", query, options),
+    getJenkinsRuntime: (view, options = {}) =>
+      jenkinsRead("jenkinsRuntimeRead", { view }, options),
     verifyTask: (id, body) =>
       request(`${taskPath(id)}/verification`, { method: "POST", body }),
     taskAction(id, action, body) {
