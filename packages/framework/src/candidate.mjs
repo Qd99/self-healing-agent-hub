@@ -220,3 +220,30 @@ export function repairBranchFor(taskId) {
     throw new TypeError("A complete task UUID is required.");
   return `heal/${taskId.toLowerCase()}`;
 }
+
+function globExpression(pattern) {
+  let result = "";
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index];
+    if (character === "*" && pattern[index + 1] === "*") {
+      result += ".*";
+      index += 1;
+    } else if (character === "*") result += "[^/]*";
+    else if (character === "?") result += "[^/]";
+    else result += character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${result}$`);
+}
+
+/** Canonical Hub + Worker protected-path glob matcher. */
+export function matchesProtectedPath(path, patterns = []) {
+  return patterns.some((pattern) => {
+    if (pattern.endsWith("/")) return path.startsWith(pattern);
+    const expression = globExpression(pattern);
+    return (
+      expression.test(path) ||
+      (!pattern.includes("/") &&
+        path.split("/").some((part) => expression.test(part)))
+    );
+  });
+}

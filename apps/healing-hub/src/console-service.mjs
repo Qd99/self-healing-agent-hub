@@ -11,6 +11,7 @@ import {
 } from "./workbench-records.mjs";
 import {
   hashCandidateV2,
+  matchesProtectedPath,
   normalizeCandidateV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
@@ -238,30 +239,6 @@ function validateProposal(entry) {
     diagnosticEvidence(entry.evidence);
   }
 }
-function globExpression(pattern) {
-  let result = "";
-  for (let index = 0; index < pattern.length; index += 1) {
-    const character = pattern[index];
-    if (character === "*" && pattern[index + 1] === "*") {
-      result += ".*";
-      index += 1;
-    } else if (character === "*") result += "[^/]*";
-    else if (character === "?") result += "[^/]";
-    else result += character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${result}$`);
-}
-function protectedPath(path, patterns) {
-  return patterns.some((pattern) => {
-    if (pattern.endsWith("/")) return path.startsWith(pattern);
-    const expression = globExpression(pattern);
-    return (
-      expression.test(path) ||
-      (!pattern.includes("/") &&
-        path.split("/").some((part) => expression.test(part)))
-    );
-  });
-}
 function validatePaths(paths, safety) {
   const maximum = safety.maxFilesPerFix ?? 5;
   if (
@@ -270,7 +247,11 @@ function validatePaths(paths, safety) {
     new Set(paths).size !== paths.length
   )
     fail(422, "UNSAFE_CHANGE", "候选方案的文件为空、重复或超过允许数量。");
-  if (paths.some((path) => protectedPath(path, safety.protectedPaths ?? [])))
+  if (
+    paths.some((path) =>
+      matchesProtectedPath(path, safety.protectedPaths ?? []),
+    )
+  )
     fail(422, "PROTECTED_PATH", "候选方案涉及受保护的路径。");
 }
 function readDiff(value, safety) {

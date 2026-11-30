@@ -16,7 +16,10 @@ import {
 } from "./process-runner.mjs";
 import { createModelClient, validateGeneration } from "./model-client.mjs";
 import { createCheckRunner } from "./check-runner.mjs";
-import { validateCandidatePathV2 } from "../../../packages/framework/src/candidate.mjs";
+import {
+  matchesProtectedPath,
+  validateCandidatePathV2,
+} from "../../../packages/framework/src/candidate.mjs";
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const MAX_PATCH = 512 * 1024;
 // Mandatory, case-insensitive path exclusions apply to every path component.
@@ -94,25 +97,6 @@ function textFile(buffer) {
     throw new Error("File must be valid UTF-8");
   }
 }
-function protectedPath(path, patterns) {
-  return patterns.some((pattern) => {
-    if (pattern.endsWith("/")) return path.startsWith(pattern);
-    let regex = "";
-    for (let i = 0; i < pattern.length; i++) {
-      if (pattern[i] === "*" && pattern[i + 1] === "*") {
-        regex += ".*";
-        i++;
-      } else if (pattern[i] === "*") regex += "[^/]*";
-      else if (pattern[i] === "?") regex += "[^/]";
-      else regex += pattern[i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
-    const re = new RegExp(`^${regex}$`);
-    return (
-      re.test(path) ||
-      (!pattern.includes("/") && path.split("/").some((p) => re.test(p)))
-    );
-  });
-}
 function safePath(path, safety = {}) {
   try {
     validateCandidatePathV2(path);
@@ -121,12 +105,12 @@ function safePath(path, safety = {}) {
   }
   const lowerPath = path.toLowerCase();
   if (
-    protectedPath(lowerPath, CREDENTIAL_PATHS) ||
+    matchesProtectedPath(lowerPath, CREDENTIAL_PATHS) ||
     /(^|\/)\.config\/gcloud(\/|$)/.test(lowerPath)
   )
     throw new Error("Protected credential file path");
   if (
-    protectedPath(path, [
+    matchesProtectedPath(path, [
       ".gitmodules",
       ".gitattributes",
       ".github/workflows/",
