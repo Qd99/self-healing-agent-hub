@@ -1,5 +1,6 @@
 /** Bounded server-configured, read-only integrations. Remote content is data, never authorization. */
 import { createHash } from "node:crypto";
+import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
 import { createJsonReader } from "./bounded-json.mjs";
 import { HealingError } from "./console-store.mjs";
 import { normalizeMonitoringConfig } from "../../console/public/monitoring-model.js";
@@ -17,7 +18,7 @@ const pos=(v,max=1000000000)=>{if(!/^[1-9][0-9]*$/.test(String(v))||!Number.isSa
 function list(v){if(!Array.isArray(v))fail(502,"UPSTREAM_FORMAT","上游返回格式无效。");return v;}
 function baseUrl(raw){
   let u;try{u=new URL(raw);}catch{unavailable();}
-  if(u.username||u.password||u.search||u.hash||!(u.protocol==="https:"||(u.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(u.hostname))))unavailable();
+  if(u.username||u.password||u.search||u.hash||!isHttpsOrLoopbackHttp(u))unavailable();
   return u.href.replace(/\/$/,"");
 }
 const endpoint=(base,path)=>new URL(base.replace(/\/$/,"")+path);
