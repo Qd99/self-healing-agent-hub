@@ -136,10 +136,9 @@ export function createAdministrationController({
       if (typeof document !== "undefined") {
         const current = document.getElementById(button.id);
         if (current?.disabled)
-          document
-            .querySelector(
-              '.adm-pagination [data-action="activity-page"]:not(:disabled)',
-            )
+          current
+            .closest("nav")
+            ?.querySelector('[data-action="activity-page"]:not(:disabled)')
             ?.focus({ preventScroll: true });
       }
     } else if (action === "rule-detail") {

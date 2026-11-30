@@ -342,21 +342,39 @@ function activityControllerHarness(overrides = {}) {
   return { state, controller, opened, messages, renders };
 }
 
-test("the classic activity size control updates the visible page without losing navigation", () => {
+test("classic activity groups the compact size control and numbered navigation in the task-list footer", () => {
   const { state, controller } = activityControllerHarness({
     presentation: "legacy",
   });
   const initial = administrationViews.renderActivityPage(state);
-  const choices = initial.match(
-    /<select\b[^>]*\bid="activity-page-size"[^>]*>([\s\S]*?)<\/select>/,
+  // These classes attach the existing task-list CSS, including its narrow layout.
+  const pager = initial.match(
+    /<footer class="tl-pagination">([\s\S]*?)<\/footer>/,
   )?.[1];
-  assert.ok(choices, "the classic activity footer exposes a page-size select");
+  assert.ok(pager, "the activity footer uses the task-list pagination layout");
+  const [summary, controls] = pager.split(
+    '<div class="tl-pagination-controls">',
+  );
+  assert.match(summary, /role="status"[^>]*aria-live="polite"/);
+  assert.match(summary, /<strong>16–30<\/strong> \/ 31 条/);
+  assert.ok(
+    controls,
+    "the page-size select and navigation share a compact group",
+  );
+  const choices = controls.match(
+    /<label class="tl-page-size"[^>]*>[\s\S]*?<select\b[^>]*\bid="activity-page-size"[^>]*>([\s\S]*?)<\/select>/,
+  )?.[1];
+  assert.ok(choices, "the select inherits the task-list page-size styling");
   assert.deepEqual(
     Array.from(choices.matchAll(/<option value="(\d+)"/g), (m) => m[1]),
     ["10", "15", "20", "50"],
   );
   assert.match(choices, /value="15"\s+selected/);
-  assert.match(initial, /显示 16–30 条，共 31 条/);
+  assert.match(
+    controls,
+    /<nav class="tl-page-buttons" aria-label="操作记录分页">/,
+  );
+  assert.match(controls, /id="activity-page-2"[^>]*aria-current="page"/);
 
   assert.equal(
     controller.handleChange({
@@ -366,11 +384,35 @@ test("the classic activity size control updates the visible page without losing 
   );
   const resized = administrationViews.renderActivityPage(state);
   assert.match(resized, /value="20"\s+selected/);
-  assert.match(resized, /显示 1–20 条，共 31 条/);
+  assert.match(resized, /<strong>1–20<\/strong> \/ 31 条/);
   assert.match(resized, /data-id="record-20"/);
   assert.doesNotMatch(resized, /data-id="record-21"/);
-  assert.match(resized, /id="activity-page-prev"/);
-  assert.match(resized, /id="activity-page-next"/);
+  assert.match(
+    resized,
+    /id="activity-page-prev"[^>]*aria-label="上一页"[^>]*disabled/,
+  );
+  assert.match(resized, /id="activity-page-next"[^>]*aria-label="下一页"/);
+  assert.match(resized, /id="activity-page-1"[^>]*aria-current="page"/);
+  assert.match(
+    resized,
+    /id="activity-page-2"[^>]*data-action="activity-page"[^>]*data-page="2"/,
+  );
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        id: "activity-page-2",
+        dataset: { action: "activity-page", page: "2" },
+      },
+    ),
+    true,
+  );
+  const last = administrationViews.renderActivityPage(state);
+  assert.match(last, /<strong>21–31<\/strong> \/ 31 条/);
+  assert.match(
+    last,
+    /id="activity-page-next"[^>]*aria-label="下一页"[^>]*disabled/,
+  );
 });
 
 test("changing an activity filter returns to page one, including composed search input", () => {
@@ -419,6 +461,40 @@ test("activity controller bounds page navigation and reconciles when refreshed r
     { dataset: { action: "activity-page", page: "NaN" } },
   );
   assert.equal(h.state.activityPage, 1);
+});
+
+test("when a pagination arrow becomes disabled, focus stays in the same pager", (t) => {
+  const { controller, state } = activityControllerHarness();
+  const previousDocument = globalThis.document;
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  const focused = [];
+  const activeArrow = { focus: () => focused.push("previous in this pager") };
+  const next = {
+    disabled: true,
+    focus() {},
+    closest: (selector) =>
+      selector === "nav" ? { querySelector: () => activeArrow } : null,
+  };
+  globalThis.document = {
+    activeElement: null,
+    getElementById: (id) => (id === "activity-page-next" ? next : null),
+    querySelector: () => null,
+  };
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        id: "activity-page-next",
+        dataset: { action: "activity-page", page: "3" },
+      },
+    ),
+    true,
+  );
+  assert.equal(state.activityPage, 3);
+  assert.deepEqual(focused, ["previous in this pager"]);
 });
 
 test("activity detail opening rejects stale records and places return focus on the row action", () => {

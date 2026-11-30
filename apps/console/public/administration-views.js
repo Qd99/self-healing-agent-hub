@@ -1,4 +1,4 @@
-import { ACTIVITY_PAGE_SIZES, isV20 } from "./workspace-model.js";
+import { isV20 } from "./workspace-model.js";
 import {
   renderWorkspacePager,
   renderWorkspaceSearch,
@@ -88,19 +88,6 @@ function renderOperation(entry) {
   </tr>`;
 }
 
-function renderClassicActivityPager(page) {
-  const size = uiSelect({
-    id: "activity-page-size",
-    label: "每页条数",
-    value: page.pageSize,
-    options: ACTIVITY_PAGE_SIZES.map((value) => ({
-      value,
-      label: `${value} 条/页`,
-    })),
-  });
-  return `<div class="adm-pagination"><span>显示 ${page.start}–${page.end} 条，共 ${page.total} 条</span>${size}<nav aria-label="操作记录分页">${uiButton({ label: "上一页", icon: "ChevronLeft", action: "activity-page", variant: "ghost", disabled: page.page <= 1, attrs: `id="activity-page-prev" data-page="${page.page - 1}"` })}<span aria-live="polite">${page.page} / ${page.pageCount}</span>${uiButton({ label: "下一页", icon: "ChevronRight", action: "activity-page", variant: "ghost", disabled: page.page >= page.pageCount, attrs: `id="activity-page-next" data-page="${page.page + 1}"` })}</nav></div>`;
-}
-
 export function renderActivityPage(s) {
   if (!s.snapshot)
     return `<section class="ui-card adm-workspace adm-activity" aria-label="操作记录">${uiEmpty({ icon: "History", title: "尚未读取操作记录", description: "管理服务连接后，任务操作、审批与规则变更的记录会显示在这里。", action: uiButton({ label: "连接设置", icon: "Plug", action: "navigate", attrs: 'data-view="settings"' }) })}</section>`;
@@ -152,7 +139,7 @@ export function renderActivityPage(s) {
               action: resetButton("activity-reset"),
             })
           : `<div class="adm-activity-table-wrap"><table class="ui-table adm-activity-table"><caption class="sr-only">操作记录，最新记录在前</caption><thead><tr><th scope="col">操作</th><th scope="col">关联对象</th><th scope="col">操作者</th><th scope="col">时间</th><th scope="col">记录级别</th></tr></thead><tbody>${page.items.map(renderOperation).join("")}</tbody></table></div>
-          ${isV20(s) ? renderWorkspacePager(page, "activity") : renderClassicActivityPager(page)}`
+          ${renderWorkspacePager(page, "activity", { classic: !isV20(s) })}`
     }
   </section>`;
 }

@@ -58,25 +58,40 @@ export function renderWorkspaceExecutionDetail(entry, state) {
   </section>`;
 }
 
-export function renderWorkspacePager(list, prefix) {
+export function renderWorkspacePager(list, prefix, { classic = false } = {}) {
   if (!["task", "activity", "jenkins"].includes(prefix)) return "";
   const task = prefix === "task";
   const { page, pageCount, pageSize, start, end, total } = list;
   const sizeId = `${prefix}-page-size`;
   const action = `${prefix}-page`;
   const sizes = prefix === "activity" ? ACTIVITY_PAGE_SIZES : [10, 20, 50];
+  const unit = task ? "项" : "条";
+  const label = task
+    ? "任务"
+    : prefix === "jenkins"
+      ? "Jenkins 导入记录"
+      : "操作记录";
+  const options = sizes
+    .map(
+      (size) =>
+        `<option value="${size}" ${size === pageSize ? "selected" : ""}>${size}${classic ? ` ${unit}` : ""}</option>`,
+    )
+    .join("");
+  const select = `<select class="ui-select-input" id="${sizeId}" name="${sizeId}">${options}</select>`;
   const edge = (prev) =>
-    `<button type="button" id="${prefix}-page-${prev ? "prev" : "next"}" class="ui-icon-button tl-icon-button" data-action="${action}" data-page="${prev ? Math.max(1, page - 1) : Math.min(pageCount, page + 1)}" aria-label="${prev ? "上一页" : "下一页"}" ${(prev ? page <= 1 : page >= pageCount) ? "disabled" : ""}>${icon(prev ? "ChevronLeft" : "ChevronRight", 15)}</button>`;
-  return `<footer class="v20-pager ${task ? "tl-pagination" : "adm-pagination"}"><div role="status" aria-live="polite">显示 ${start}–${end} 条，共 ${total} 条</div><div class="v20-pager-controls"><label class="v20-page-size" for="${sizeId}">每页 <select class="ui-select-input" id="${sizeId}" name="${sizeId}">${sizes.map((size) => `<option value="${size}" ${size === pageSize ? "selected" : ""}>${size}</option>`).join("")}</select></label><nav aria-label="${task ? "任务" : prefix === "jenkins" ? "Jenkins 导入记录" : "操作记录"}分页">${edge(true)}${workspacePageNumbers(
-    page,
-    pageCount,
-  )
+    `<button type="button" id="${prefix}-page-${prev ? "prev" : "next"}" class="ui-icon-button tl-icon-button" data-action="${action}" data-page="${prev ? Math.max(1, page - 1) : Math.min(pageCount, page + 1)}" aria-label="${prev ? "上一页" : "下一页"}" ${(prev ? page <= 1 : page >= pageCount) ? "disabled" : ""}>${prev && classic ? icon("ArrowLeft", 13) : icon(prev ? "ChevronLeft" : "ChevronRight", 15)}</button>`;
+  const pageButtons = workspacePageNumbers(page, pageCount)
     .map((number) =>
       number === "gap"
-        ? '<span aria-hidden="true">…</span>'
+        ? `<span${classic ? ' class="tl-page-gap"' : ""} aria-hidden="true">…</span>`
         : `<button type="button" id="${prefix}-page-${number}" class="ui-icon-button tl-page-button ${number === page ? "is-current" : ""}" data-action="${action}" data-page="${number}" aria-label="第 ${number} 页" ${number === page ? 'aria-current="page"' : ""}>${number}</button>`,
     )
-    .join("")}${edge(false)}</nav></div></footer>`;
+    .join("");
+  const nav = `<nav${classic ? ' class="tl-page-buttons"' : ""} aria-label="${label}分页">${edge(true)}${pageButtons}${edge(false)}</nav>`;
+  if (classic) {
+    return `<footer class="tl-pagination"><div class="tl-pagination-summary" role="status" aria-live="polite"><span><strong>${start}–${end}</strong> / ${total} ${unit}</span></div><div class="tl-pagination-controls"><label class="tl-page-size" for="${sizeId}"><span>每页</span>${select}</label>${nav}</div></footer>`;
+  }
+  return `<footer class="v20-pager ${task ? "tl-pagination" : "adm-pagination"}"><div role="status" aria-live="polite">显示 ${start}–${end} 条，共 ${total} 条</div><div class="v20-pager-controls"><label class="v20-page-size" for="${sizeId}">每页 ${select}</label>${nav}</div></footer>`;
 }
 
 export function renderWorkspaceAttention(tasks, state) {
