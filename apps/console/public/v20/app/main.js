@@ -183,11 +183,20 @@ export function mountConsole({
           s.monitoring?.namespaces,
         );
       case "healing":
-        return renderHealing(s, { ...context, autoloop: ws.autoloop, views: autoloopViews });
+        return renderHealing(s, {
+          ...context,
+          autoloop: ws.autoloop,
+          views: autoloopViews,
+        });
       case "workers":
         return renderWorkers(s, ws, autoloopViews);
       case "audit":
-        return renderAudit(s, { ...context, auditQuery, autoloop: ws.autoloop, views: autoloopViews });
+        return renderAudit(s, {
+          ...context,
+          auditQuery,
+          autoloop: ws.autoloop,
+          views: autoloopViews,
+        });
       case "knowledge":
         return renderKnowledge(ws);
       case "radar":

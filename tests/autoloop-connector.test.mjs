@@ -46,11 +46,20 @@ const state = () => ({
       worker: "mac",
       online: true,
       seenAt: "2026-11-28T02:37:00.483Z",
-      totals: { done: 3, doneToday: 0, usage: { input: 1, output: 2, cost: 0.3 } },
+      totals: {
+        done: 3,
+        doneToday: 0,
+        usage: { input: 1, output: 2, cost: 0.3 },
+      },
     },
   ],
   channels: [
-    { id: "feishu", name: "飞书私聊", online: true, seenAt: "2026-11-28T02:44:54.778Z" },
+    {
+      id: "feishu",
+      name: "飞书私聊",
+      online: true,
+      seenAt: "2026-11-28T02:44:54.778Z",
+    },
   ],
   lines: [
     {
@@ -78,7 +87,15 @@ const state = () => ({
       summary: "最近构建 #1353 FAILURE",
       error: "",
       link: "",
-      events: [{ source: "schedule", type: "schedule.tick", subject: "", summary: "", link: "" }],
+      events: [
+        {
+          source: "schedule",
+          type: "schedule.tick",
+          subject: "",
+          summary: "",
+          link: "",
+        },
+      ],
     },
   ],
   hasMore: true,
@@ -103,7 +120,10 @@ test("projects the live Autoloop ledger into bounded console shapes", () => {
 
 test("rejects an upstream snapshot that is not the Autoloop shape", () => {
   assert.throws(() => projectAutoloopState(null), /Autoloop 快照格式无效/);
-  assert.throws(() => projectAutoloopState({ seq: 1 }), /Autoloop 快照格式无效/);
+  assert.throws(
+    () => projectAutoloopState({ seq: 1 }),
+    /Autoloop 快照格式无效/,
+  );
   assert.throws(
     () => projectAutoloopState({ seq: "x", agents: [], channels: [] }),
     /Autoloop 快照格式无效/,
@@ -112,10 +132,22 @@ test("rejects an upstream snapshot that is not the Autoloop shape", () => {
 
 test("caps every list so one snapshot cannot blow up the browser payload", () => {
   const huge = state();
-  huge.runs = Array.from({ length: 500 }, (x, i) => ({ ...huge.runs[0], id: i }));
-  huge.cards = Array.from({ length: 900 }, (x, i) => ({ ...huge.cards[0], id: i }));
-  huge.agents = Array.from({ length: 200 }, (x, i) => ({ ...huge.agents[0], id: `a${i}` }));
-  huge.lines = Array.from({ length: 200 }, (x, i) => ({ ...huge.lines[0], id: `l${i}` }));
+  huge.runs = Array.from({ length: 500 }, (x, i) => ({
+    ...huge.runs[0],
+    id: i,
+  }));
+  huge.cards = Array.from({ length: 900 }, (x, i) => ({
+    ...huge.cards[0],
+    id: i,
+  }));
+  huge.agents = Array.from({ length: 200 }, (x, i) => ({
+    ...huge.agents[0],
+    id: `a${i}`,
+  }));
+  huge.lines = Array.from({ length: 200 }, (x, i) => ({
+    ...huge.lines[0],
+    id: `l${i}`,
+  }));
   const projected = projectAutoloopState(huge);
   assert.equal(projected.runs.length, 120);
   assert.equal(projected.cards.length, 200);

@@ -136,9 +136,15 @@ test("the workbench trend counts only real task creation days", () => {
   const now = Date.parse("2026-11-28T04:00:00.000Z");
   const snapshot = {
     tasks: [
-      { task: { id: "a", metadata: { createdAt: "2026-11-28T01:00:00.000Z" } } },
-      { task: { id: "b", metadata: { createdAt: "2026-11-28T02:00:00.000Z" } } },
-      { task: { id: "c", metadata: { createdAt: "2026-11-26T02:00:00.000Z" } } },
+      {
+        task: { id: "a", metadata: { createdAt: "2026-11-28T01:00:00.000Z" } },
+      },
+      {
+        task: { id: "b", metadata: { createdAt: "2026-11-28T02:00:00.000Z" } },
+      },
+      {
+        task: { id: "c", metadata: { createdAt: "2026-11-26T02:00:00.000Z" } },
+      },
       { task: { id: "d", metadata: {} } },
     ],
   };
@@ -146,7 +152,10 @@ test("the workbench trend counts only real task creation days", () => {
   assert.equal(trend.length, 7);
   assert.equal(trend.at(-1).count, 2);
   assert.equal(trend.at(-3).count, 1);
-  assert.equal(trend.reduce((n, d) => n + d.count, 0), 3);
+  assert.equal(
+    trend.reduce((n, d) => n + d.count, 0),
+    3,
+  );
 });
 
 test("an empty week renders an honest empty state instead of a flat line", () => {

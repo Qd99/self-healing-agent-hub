@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as autoloopViews from "../public/v20/domains/autoloop/index.js";
-import { renderAudit, renderHealing, renderWorkers } from "../public/v20/domains/operations/index.js";
+import {
+  renderAudit,
+  renderHealing,
+  renderWorkers,
+} from "../public/v20/domains/operations/index.js";
 import { renderTrace } from "../public/v20/domains/observability/index.js";
 
 const ready = (value) => ({ state: "ready", value });
@@ -77,7 +81,12 @@ const autoloop = {
     },
   ],
   channels: [
-    { id: "feishu", name: "飞书私聊", online: true, seenAt: "2026-11-28T02:59:00.000Z" },
+    {
+      id: "feishu",
+      name: "飞书私聊",
+      online: true,
+      seenAt: "2026-11-28T02:59:00.000Z",
+    },
   ],
   pauses: [],
 };
@@ -93,9 +102,29 @@ test("every page that renders Autoloop data actually injects the view it calls",
   // the injected key and the real export silently blanked whole panels before.
   for (const [name, render] of [
     ["workers", () => renderWorkers(snapshot, workspace(), autoloopViews)],
-    ["audit", () => renderAudit(snapshot, { taskHref: (id) => `#tasks?task=${id}`, auditQuery: "", autoloop: workspace().autoloop, views: autoloopViews })],
-    ["healing", () => renderHealing(snapshot, { taskHref: (id) => `#tasks?task=${id}`, autoloop: workspace().autoloop, views: autoloopViews })],
-    ["trace", () => renderTrace(workspace(), { record: null, views: autoloopViews })],
+    [
+      "audit",
+      () =>
+        renderAudit(snapshot, {
+          taskHref: (id) => `#tasks?task=${id}`,
+          auditQuery: "",
+          autoloop: workspace().autoloop,
+          views: autoloopViews,
+        }),
+    ],
+    [
+      "healing",
+      () =>
+        renderHealing(snapshot, {
+          taskHref: (id) => `#tasks?task=${id}`,
+          autoloop: workspace().autoloop,
+          views: autoloopViews,
+        }),
+    ],
+    [
+      "trace",
+      () => renderTrace(workspace(), { record: null, views: autoloopViews }),
+    ],
   ]) {
     const html = render();
     assert.equal(typeof html, "string", `${name} must render a string`);
@@ -142,8 +171,17 @@ test("an unconfigured Autoloop source renders a real state, never a blank panel"
   const unset = { autoloop: { state: "unconfigured" } };
   for (const html of [
     renderWorkers(snapshot, unset, autoloopViews),
-    renderAudit(snapshot, { taskHref: (id) => `#tasks?task=${id}`, auditQuery: "", autoloop: unset.autoloop, views: autoloopViews }),
-    renderHealing(snapshot, { taskHref: (id) => `#tasks?task=${id}`, autoloop: unset.autoloop, views: autoloopViews }),
+    renderAudit(snapshot, {
+      taskHref: (id) => `#tasks?task=${id}`,
+      auditQuery: "",
+      autoloop: unset.autoloop,
+      views: autoloopViews,
+    }),
+    renderHealing(snapshot, {
+      taskHref: (id) => `#tasks?task=${id}`,
+      autoloop: unset.autoloop,
+      views: autoloopViews,
+    }),
     renderTrace(unset, { record: null, views: autoloopViews }),
   ]) {
     assert.match(html, /尚未配置/);

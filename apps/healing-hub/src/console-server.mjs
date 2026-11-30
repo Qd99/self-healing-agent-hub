@@ -1,4 +1,8 @@
-import { API_PREFIX, existingOperations, operations } from "../../../packages/contract/src/console-p1.mjs";
+import {
+  API_PREFIX,
+  existingOperations,
+  operations,
+} from "../../../packages/contract/src/console-p1.mjs";
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
@@ -23,8 +27,9 @@ import {
 } from "./http-transport.mjs";
 
 const jenkinsWorkspaceOperations = new Map(
-  ["jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
-    .map((action) => [existingOperations[action].route, action]),
+  ["jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"].map(
+    (action) => [existingOperations[action].route, action],
+  ),
 );
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -66,15 +71,44 @@ export function createConsoleServer({
     secureCookies,
     clock,
   });
-  const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
-  const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
-  const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
-  const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
+  const workbench = createWorkbenchConnectors({
+    env: integrationsEnv,
+    fetchImpl: integrationsFetch,
+    grafanaFetch,
+    grafanaAllowedOrigins,
+    grafanaToken,
+    clock,
+  });
+  const autoloop = createAutoloopConnector({
+    env: integrationsEnv,
+    fetchImpl: integrationsFetch,
+    clock,
+  });
+  const advancedRoutes = createAdvancedRoutes({
+    service,
+    env: integrationsEnv,
+    consoleToken,
+    workerToken,
+    auth,
+    readBody,
+    requireMethod,
+    json,
+    fetchImpl: integrationsFetch,
+    clock,
+  });
+  const advancedMetrics = createAdvancedMetrics({
+    service,
+    env: integrationsEnv,
+    rootDir: resolve(rootDir),
+    integrationsConfig,
+    fetchImpl: integrationsFetch,
+    clock,
+  });
   let shutdownPromise;
   let closingService;
   const closeService = () => (closingService ||= service.close());
   const server = createServer((request, response) => {
-    advancedMetrics.record(request,response);
+    advancedMetrics.record(request, response);
     void (async () => {
       const path = pathname(request);
       const [canonicalAssets, canonicalStorage] = await Promise.all([
@@ -90,20 +124,35 @@ export function createConsoleServer({
       if (path !== "/api" && !path.startsWith("/api/")) {
         if (path === "/v20") {
           requireMethod(request, ["GET", "HEAD"]);
-          const query = new URL(request.url, "http://localhost").searchParams.toString();
-          response.writeHead(307, { Location: `v20/${query ? `?${query}` : ""}`, "Cache-Control": "no-store" });
+          const query = new URL(
+            request.url,
+            "http://localhost",
+          ).searchParams.toString();
+          response.writeHead(307, {
+            Location: `v20/${query ? `?${query}` : ""}`,
+            "Cache-Control": "no-store",
+          });
           response.end();
           return;
         }
-        await staticFile(request, response, assetRoot, path === "/v20/" ? "/v20/index.html" : path, canonicalStorage);
+        await staticFile(
+          request,
+          response,
+          assetRoot,
+          path === "/v20/" ? "/v20/index.html" : path,
+          canonicalStorage,
+        );
         return;
       }
       if (!path.startsWith(API_PREFIX + "/"))
         throw new ConsoleError(404, "NOT_FOUND", "API route not found.");
       const route = path.slice(API_PREFIX.length);
-      if(await advancedRoutes.machine(route,request,response))return;
+      if (await advancedRoutes.machine(route, request, response)) return;
       if (route === operations.sessionCreate.route) {
-        requireMethod(request, [operations.sessionCreate.method, operations.sessionDelete.method]);
+        requireMethod(request, [
+          operations.sessionCreate.method,
+          operations.sessionDelete.method,
+        ]);
         request.resume();
         if (request.method === operations.sessionDelete.method) {
           const cookie = auth.logout(request);
@@ -159,63 +208,123 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
-      if(await advancedRoutes.manager(route,request,response,identity))return;
+      if (await advancedRoutes.manager(route, request, response, identity))
+        return;
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);
         request.resume();
         json(response, 200, auth.decorate(await service.snapshot(), identity));
         return;
       }
-      if(route==="/workbench/records"){
-        requireMethod(request,["GET","POST"]);
-        if(request.method==="GET"){
+      if (route === "/workbench/records") {
+        requireMethod(request, ["GET", "POST"]);
+        if (request.method === "GET") {
           request.resume();
-          const p=new URL(request.url,"http://localhost").searchParams;
-          json(response,200,await service.workbenchRecords({kind:p.get("kind"),key:p.get("key")||undefined,page:Number(p.get("page")||1),pageSize:Number(p.get("pageSize")||20),history:p.get("history")==="1",issueNumber:p.has("issueNumber")?Number(p.get("issueNumber")):undefined,contractHash:p.get("contractHash")||undefined,baselineSha:p.get("baselineSha")||undefined}));
+          const p = new URL(request.url, "http://localhost").searchParams;
+          json(
+            response,
+            200,
+            await service.workbenchRecords({
+              kind: p.get("kind"),
+              key: p.get("key") || undefined,
+              page: Number(p.get("page") || 1),
+              pageSize: Number(p.get("pageSize") || 20),
+              history: p.get("history") === "1",
+              issueNumber: p.has("issueNumber")
+                ? Number(p.get("issueNumber"))
+                : undefined,
+              contractHash: p.get("contractHash") || undefined,
+              baselineSha: p.get("baselineSha") || undefined,
+            }),
+          );
           return;
         }
-        auth.assertWrite(request,identity);
-        const body=await readBody(request);
+        auth.assertWrite(request, identity);
+        const body = await readBody(request);
         let binding;
-        if(body.kind==="review"){
-          const snapshot=await service.snapshot();
-          const current=await workbench.issue(snapshot,body.payload?.issueNumber);
-          if(current.item.state!=="open"||current.item.bodyTruncated||current.item.bodyRedacted) throw new ConsoleError(409,"WORKBENCH_REVIEW_STALE","已关闭或未完整读取的需求不能追加当前评审。");
-          binding={projectId:snapshot.project.id,repo:snapshot.project.repo,issueNumber:current.item.number,contractHash:current.item.contractHash,baselineSha:current.item.baselineSha};
+        if (body.kind === "review") {
+          const snapshot = await service.snapshot();
+          const current = await workbench.issue(
+            snapshot,
+            body.payload?.issueNumber,
+          );
+          if (
+            current.item.state !== "open" ||
+            current.item.bodyTruncated ||
+            current.item.bodyRedacted
+          )
+            throw new ConsoleError(
+              409,
+              "WORKBENCH_REVIEW_STALE",
+              "已关闭或未完整读取的需求不能追加当前评审。",
+            );
+          binding = {
+            projectId: snapshot.project.id,
+            repo: snapshot.project.repo,
+            issueNumber: current.item.number,
+            contractHash: current.item.contractHash,
+            baselineSha: current.item.baselineSha,
+          };
         }
-        json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding));
+        json(
+          response,
+          200,
+          await service.saveWorkbenchRecord(body, identity.actor, binding),
+        );
         return;
       }
-      const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts)$/.exec(route);
-      if(workspaceRead){
-        requireMethod(request,"GET");
+      const workspaceRead =
+        /^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts)$/.exec(
+          route,
+        );
+      if (workspaceRead) {
+        requireMethod(request, "GET");
         request.resume();
-        const params=new URL(request.url,"http://localhost").searchParams;
-        json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(
+          response,
+          200,
+          await workbench.read(
+            workspaceRead[1],
+            await service.snapshot(),
+            params,
+          ),
+        );
         return;
       }
-      if(route==="/workbench/autoloop"){
-        requireMethod(request,"GET");
+      if (route === "/workbench/autoloop") {
+        requireMethod(request, "GET");
         request.resume();
-        json(response,200,await autoloop.read());
+        json(response, 200, await autoloop.read());
         return;
       }
       if (route === existingOperations.jenkinsStagesRead.route) {
         requireMethod(request, existingOperations.jenkinsStagesRead.method);
         request.resume();
         if (new URL(request.url, "http://localhost").searchParams.size)
-          throw new ConsoleError(400, "BAD_REQUEST", "Jenkins 阶段查询不接受参数。");
+          throw new ConsoleError(
+            400,
+            "BAD_REQUEST",
+            "Jenkins 阶段查询不接受参数。",
+          );
         json(response, 200, await service.readJenkinsStages());
         return;
       }
       const jenkinsWorkspaceAction = jenkinsWorkspaceOperations.get(route);
       if (jenkinsWorkspaceAction) {
-        requireMethod(request, existingOperations[jenkinsWorkspaceAction].method);
+        requireMethod(
+          request,
+          existingOperations[jenkinsWorkspaceAction].method,
+        );
         request.resume();
         const params = new URL(request.url, "http://localhost").searchParams;
-        const query = parseJenkinsWorkspaceQuery(jenkinsWorkspaceAction, params);
+        const query = parseJenkinsWorkspaceQuery(
+          jenkinsWorkspaceAction,
+          params,
+        );
         json(
-          response, 200,
+          response,
+          200,
           await service.readJenkinsWorkspace(jenkinsWorkspaceAction, query),
         );
         return;
@@ -315,8 +424,11 @@ export function createConsoleServer({
           error.status,
           error.code,
           error.message,
-          error.allow ? { Allow: error.allow } :
-            error.code === "JENKINS_WORKSPACE_BUSY" ? { "Retry-After": "1" } : undefined,
+          error.allow
+            ? { Allow: error.allow }
+            : error.code === "JENKINS_WORKSPACE_BUSY"
+              ? { "Retry-After": "1" }
+              : undefined,
         );
       else
         fail(
@@ -330,7 +442,12 @@ export function createConsoleServer({
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
   let sampleTimer;
-  if(service.advanced.enabled&&integrationsEnv.HUB_METRICS_SAMPLING==="1")server.on("listening",()=>{void advancedMetrics.sample();sampleTimer=setInterval(()=>void advancedMetrics.sample(),60000);sampleTimer.unref();});
+  if (service.advanced.enabled && integrationsEnv.HUB_METRICS_SAMPLING === "1")
+    server.on("listening", () => {
+      void advancedMetrics.sample();
+      sampleTimer = setInterval(() => void advancedMetrics.sample(), 60000);
+      sampleTimer.unref();
+    });
   server.on("close", () => {
     clearInterval(sampleTimer);
     void closeService().catch(() => {});

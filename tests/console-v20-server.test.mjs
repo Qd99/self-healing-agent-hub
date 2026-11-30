@@ -9,7 +9,9 @@ import { createConsoleServer } from "../apps/healing-hub/src/console-server.mjs"
 
 test("legacy and V20 assets share one authenticated, unchanged API v1", async (t) => {
   const rootDir = await mkdtemp(join(tmpdir(), "healing-v20-"));
-  const publicDir = fileURLToPath(new URL("../apps/console/public/", import.meta.url));
+  const publicDir = fileURLToPath(
+    new URL("../apps/console/public/", import.meta.url),
+  );
   const configDir = join(rootDir, "configs");
   const token = "v20-test-only-console-token";
   let server;
@@ -21,8 +23,14 @@ test("legacy and V20 assets share one authenticated, unchanged API v1", async (t
     }
   });
   await mkdir(configDir, { recursive: true });
-  for (const name of ["healing-config.example.json", "healing-rules.example.json"]) {
-    await copyFile(new URL(`../configs/${name}`, import.meta.url), join(configDir, name));
+  for (const name of [
+    "healing-config.example.json",
+    "healing-rules.example.json",
+  ]) {
+    await copyFile(
+      new URL(`../configs/${name}`, import.meta.url),
+      join(configDir, name),
+    );
   }
   server = createConsoleServer({ rootDir, publicDir, consoleToken: token });
   server.listen(0, "127.0.0.1");
@@ -51,7 +59,11 @@ test("legacy and V20 assets share one authenticated, unchanged API v1", async (t
   ]) {
     const response = await get(path);
     assert.equal(response.status, 200, path);
-    assert.equal(await response.text(), await readFile(join(publicDir, name), "utf8"), path);
+    assert.equal(
+      await response.text(),
+      await readFile(join(publicDir, name), "utf8"),
+      path,
+    );
   }
   // The same browser session must work from both entry URLs. Neither page
   // may bypass CSRF merely because the presentation variant changed.
@@ -84,12 +96,24 @@ test("legacy and V20 assets share one authenticated, unchanged API v1", async (t
         "Content-Type": "application/json",
         "X-Heal-CSRF": "incorrect-token",
       },
-      body: JSON.stringify({ title: "must not run", type: "ci-failure", priority: "high" }),
+      body: JSON.stringify({
+        title: "must not run",
+        type: "ci-failure",
+        priority: "high",
+      }),
     });
     assert.equal(blocked.status, 403);
   }
   const after = await snapshot();
-  for (const key of ["apiVersion", "mode", "revision", "capabilities", "project", "tasks", "activity"]) {
+  for (const key of [
+    "apiVersion",
+    "mode",
+    "revision",
+    "capabilities",
+    "project",
+    "tasks",
+    "activity",
+  ]) {
     assert.deepEqual(after[key], before[key], key);
   }
   const stillDenied = await get("/api/healing/snapshot");

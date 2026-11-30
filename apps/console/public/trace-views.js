@@ -1,8 +1,15 @@
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
-import { durationMs as taskDurationMs, getTaskDisplayStatus } from "./task-model.js";
+import {
+  durationMs as taskDurationMs,
+  getTaskDisplayStatus,
+} from "./task-model.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
-import { metricPlot, observationSpans, stageLabels } from "./workbench-model.js";
+import {
+  metricPlot,
+  observationSpans,
+  stageLabels,
+} from "./workbench-model.js";
 
 const tabs = [
   ["waterfall", "瀑布"],
@@ -12,7 +19,10 @@ const tabs = [
 const runLimit = 20;
 const eventLimit = 100;
 const timeOfDay = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hour12: false,
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
 });
 const states = {
   completed: { label: "已完成", tone: "success" },
@@ -30,11 +40,16 @@ const states = {
   warning: { label: "警告", tone: "warning" },
 };
 const statusOf = (state) =>
-  Object.hasOwn(states, state) ? states[state] : { label: "未知", tone: "neutral" };
+  Object.hasOwn(states, state)
+    ? states[state]
+    : { label: "未知", tone: "neutral" };
 const spanName = (span) =>
-  Object.hasOwn(stageLabels, span.stage) ? stageLabels[span.stage] : span.stage || "未命名阶段";
+  Object.hasOwn(stageLabels, span.stage)
+    ? stageLabels[span.stage]
+    : span.stage || "未命名阶段";
 const durationLabel = (ms) => (ms == null ? "未采集" : formatDuration(ms));
-const formatSpanTime = (ms) => (ms < 1000 || ms % 1000 === 0 ? formatDuration(ms) : `${ms / 1000}s`);
+const formatSpanTime = (ms) =>
+  ms < 1000 || ms % 1000 === 0 ? formatDuration(ms) : `${ms / 1000}s`;
 const jsonBlock = (value, id, label, open = false) =>
   `<details class="trace-json"${open ? " open" : ""}><summary>${e(label)}</summary><pre id="${e(id)}" data-trace-scroll tabindex="0"><code>${e(JSON.stringify(value, null, 2))}</code></pre></details>`;
 const ANOMALY = new Set(["error", "warning", "failed"]);
@@ -49,7 +64,9 @@ function renderResourceChart(title, samples, format) {
   if (!samples.length) return "";
   // A lone sample has no time span to scale, so it renders as a single point.
   const single = samples.length === 1;
-  const plot = single ? null : metricPlot(samples, samples[0][0], samples.at(-1)[0], 240, 48);
+  const plot = single
+    ? null
+    : metricPlot(samples, samples[0][0], samples.at(-1)[0], 240, 48);
   if (!single && !plot) return "";
   const coords = single ? [[120, 24]] : plot.segments.flat();
   const marks = single
@@ -69,7 +86,10 @@ function renderResourceChart(title, samples, format) {
     })
     .join("");
   const rows = samples
-    .map(([t, v]) => `<tr><td>${e(formatDuration(t))}</td><td class="mono">${e(format(v))}</td></tr>`)
+    .map(
+      ([t, v]) =>
+        `<tr><td>${e(formatDuration(t))}</td><td class="mono">${e(format(v))}</td></tr>`,
+    )
     .join("");
   return `<figure class="trace-resource-chart"><figcaption><span>${e(title)}</span><span>${samples.length} 个采样点</span></figcaption><svg viewBox="0 0 240 48" role="img" aria-label="${e(`${title}，${samples.length} 个采样点`)}"><line class="trace-resource-axis" x1="0" y1="45" x2="240" y2="45"/>${marks}${points}</svg><details class="trace-resource-table"><summary>采样表</summary><table><tbody>${rows}</tbody></table></details></figure>`;
 }
@@ -83,8 +103,18 @@ const runStatusKey = (item) => {
   return "other";
 };
 const runMatches = (item, query, status) => {
-  const matchesQuery = !query || [item.title, item.task.id, item.task.payload?.repo, item.task.payload?.branch]
-    .map((v) => String(v ?? "")).join(" ").toLowerCase().includes(query.toLowerCase());
+  const matchesQuery =
+    !query ||
+    [
+      item.title,
+      item.task.id,
+      item.task.payload?.repo,
+      item.task.payload?.branch,
+    ]
+      .map((v) => String(v ?? ""))
+      .join(" ")
+      .toLowerCase()
+      .includes(query.toLowerCase());
   return matchesQuery && (status === "all" || runStatusKey(item) === status);
 };
 
@@ -104,7 +134,10 @@ function renderRun(item, selected) {
 function renderTicks(total) {
   const fractions = total > 0 ? [0, 0.25, 0.5, 0.75, 1] : [0];
   return `<span class="trace-ticks">${fractions
-    .map((f) => `<span style="--trace-start: ${f * 100}%">${formatDuration(total * f)}</span>`)
+    .map(
+      (f) =>
+        `<span style="--trace-start: ${f * 100}%">${formatDuration(total * f)}</span>`,
+    )
     .join("")}</span>`;
 }
 
@@ -113,12 +146,18 @@ function renderSpan(span, total, taskId, selected) {
   const { label: status } = statusOf(span.state);
   const position = total > 0 ? (span.start / total) * 100 : 0;
   const width = total > 0 ? (span.duration / total) * 100 : 0;
-  const duration = span.durationSource === "reported"
-    ? formatSpanTime(span.reportedDurationMs)
-    : span.durationSource === "gap"
-      ? formatSpanTime(span.gapMs)
-      : "未采集";
-  const kind = span.durationSource === "reported" ? "自报" : span.durationSource === "gap" ? "间隔" : "—";
+  const duration =
+    span.durationSource === "reported"
+      ? formatSpanTime(span.reportedDurationMs)
+      : span.durationSource === "gap"
+        ? formatSpanTime(span.gapMs)
+        : "未采集";
+  const kind =
+    span.durationSource === "reported"
+      ? "自报"
+      : span.durationSource === "gap"
+        ? "间隔"
+        : "—";
   return `<button type="button" class="trace-span trace-tone-${statusOf(span.state).tone}" id="trace-span-${e(taskId)}-${e(span.id)}" data-action="trace-span" data-id="${e(span.id)}" aria-pressed="${selected}" title="${e(`${label} · ${status} · 偏移 ${formatSpanTime(span.start)} · ${kind} ${duration}`)}">
     <span class="trace-span-name"><i class="trace-status-dot" aria-hidden="true"></i><span>${e(label)}</span><small>${status}</small></span>
     <span class="trace-track" aria-hidden="true"><span class="trace-mark${span.durationSource === "none" ? " trace-mark-point" : ""}" style="--trace-start: ${position}%; --trace-width: ${Math.max(0, width)}%"></span></span>
@@ -131,21 +170,28 @@ function renderWaterfall(spans, total, taskId, selected, state) {
   const query = state.traceSpanQuery ?? "";
   const onlyAnomaly = state.traceOnlyAnomaly === true;
   const visible = spans.filter((span) => {
-      const haystack = `${spanName(span)} ${span.stage} ${span.state} ${span.workerId ?? ""} ${span.attempt ?? ""}`.toLowerCase();
-    return (!query || haystack.includes(query.toLowerCase())) && (!onlyAnomaly || ANOMALY.has(span.state));
+    const haystack =
+      `${spanName(span)} ${span.stage} ${span.state} ${span.workerId ?? ""} ${span.attempt ?? ""}`.toLowerCase();
+    return (
+      (!query || haystack.includes(query.toLowerCase())) &&
+      (!onlyAnomaly || ANOMALY.has(span.state))
+    );
   });
   const groups = [];
   for (const span of visible) {
     const key = span.attempt ?? "";
     let group = groups.find((g) => g.key === key);
-    if (!group) groups.push((group = { key, workerId: span.workerId, spans: [] }));
+    if (!group)
+      groups.push((group = { key, workerId: span.workerId, spans: [] }));
     group.spans.push(span);
   }
   return `<div class="trace-waterfall" data-trace-scroll tabindex="0" aria-label="阶段观测时间轴" role="group">
     <div class="trace-axis"><span>Span / 阶段（按 attempt 分组）</span>${renderTicks(total)}<span class="trace-elapsed">时长 / 口径</span></div>
-    ${groups.map((group) => {
-      const collapsed = state.traceCollapsed?.[group.key] === true;
-      return `<div class="trace-group">
+    ${
+      groups
+        .map((group) => {
+          const collapsed = state.traceCollapsed?.[group.key] === true;
+          return `<div class="trace-group">
         <button type="button" class="trace-group-head" data-action="trace-group" data-id="${e(group.key)}" aria-expanded="${!collapsed}">
           ${icon(collapsed ? "ChevronRight" : "ChevronDown", 13)}
           <strong>${group.key ? `attempt ${e(group.key.slice(0, 8))}` : "默认 attempt"}</strong>
@@ -153,14 +199,18 @@ function renderWaterfall(spans, total, taskId, selected, state) {
         </button>
         ${collapsed ? "" : group.spans.map((span) => renderSpan(span, total, taskId, selected === span)).join("")}
       </div>`;
-    }).join("") || uiEmpty({ title: "没有匹配的 Span" })}
+        })
+        .join("") || uiEmpty({ title: "没有匹配的 Span" })
+    }
   </div>`;
 }
 
 function renderInspector(span, taskId, spans = []) {
   const name = e(spanName(span));
   const attempt = span.attempt ?? null;
-  const sameAttempt = spans.filter((other) => (other.attempt ?? null) === attempt);
+  const sameAttempt = spans.filter(
+    (other) => (other.attempt ?? null) === attempt,
+  );
   const usageCalls = sameAttempt.filter(
     (other) => other.usage && typeof other.usage === "object",
   );
@@ -180,7 +230,10 @@ function renderInspector(span, taskId, spans = []) {
       )
     : null;
   const resourceSamples = sameAttempt.filter(
-    (other) => other.stage === "worker-resource" && other.resource && typeof other.resource === "object",
+    (other) =>
+      other.stage === "worker-resource" &&
+      other.resource &&
+      typeof other.resource === "object",
   );
   const series = (key) =>
     resourceSamples
@@ -194,9 +247,22 @@ function renderInspector(span, taskId, spans = []) {
     ["Worker", span.workerId ? e(span.workerId) : "未提供"],
     ["Attempt", span.attempt ? e(span.attempt) : "未提供"],
     ["Sequence", span.sequence == null ? "未提供" : String(span.sequence)],
-    ["观测时刻", e(new Date(span.at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }))],
+    [
+      "观测时刻",
+      e(
+        new Date(span.at).toLocaleString("zh-CN", {
+          timeZone: "Asia/Shanghai",
+          hour12: false,
+        }),
+      ),
+    ],
     ["起始偏移", formatSpanTime(span.start)],
-    ["自报耗时", span.reportedDurationMs == null ? "未采集" : formatSpanTime(span.reportedDurationMs)],
+    [
+      "自报耗时",
+      span.reportedDurationMs == null
+        ? "未采集"
+        : formatSpanTime(span.reportedDurationMs),
+    ],
     ["观测间隔", span.gapMs == null ? "未采集" : formatSpanTime(span.gapMs)],
   ];
   return `<aside class="trace-inspector" aria-labelledby="trace-inspector-heading">
@@ -204,9 +270,22 @@ function renderInspector(span, taskId, spans = []) {
       <button type="button" class="ui-icon-button icon-button" data-action="trace-span" data-id="${e(span.id)}" aria-label="关闭 Span 详情">${icon("X", 15)}</button></header>
     <div class="trace-inspect-body">
       <dl class="trace-props">${fields.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
-      ${usage ? `<section><h3>模型用量（本次尝试 ${usageCalls.length} 次调用累计）</h3><dl class="trace-props">${[
-        ["输入", usage.input], ["输出", usage.output], ["缓存", usage.cached], ["合计", usage.total],
-      ].filter(([, v]) => v != null).map(([k, v]) => `<div><dt>${k} Token</dt><dd class="mono">${e(String(v))}</dd></div>`).join("")}</dl></section>` : ""}
+      ${
+        usage
+          ? `<section><h3>模型用量（本次尝试 ${usageCalls.length} 次调用累计）</h3><dl class="trace-props">${[
+              ["输入", usage.input],
+              ["输出", usage.output],
+              ["缓存", usage.cached],
+              ["合计", usage.total],
+            ]
+              .filter(([, v]) => v != null)
+              .map(
+                ([k, v]) =>
+                  `<div><dt>${k} Token</dt><dd class="mono">${e(String(v))}</dd></div>`,
+              )
+              .join("")}</dl></section>`
+          : ""
+      }
       ${rss.length || cpu.length ? `<section><h3>Worker 资源（本次尝试）</h3>${renderResourceChart("RSS 内存", rss, formatMib)}${renderResourceChart("CPU 累计时间", cpu, formatMs)}</section>` : ""}
       ${jsonBlock(span.event, `trace-inspector-json-${taskId}-${span.id}`, "原始事件 JSON")}
     </div>
@@ -223,7 +302,11 @@ function renderEvents(trace = []) {
 
 function renderRaw(item, mode) {
   const events = item.observation?.events ?? [];
-  const raw = { id: item.task.id, status: item.status ?? null, observation: { events: events.slice(0, eventLimit) } };
+  const raw = {
+    id: item.task.id,
+    status: item.status ?? null,
+    observation: { events: events.slice(0, eventLimit) },
+  };
   return `<div class="trace-raw"><p>${mode === "demo" ? "来自演示快照" : "来自服务端快照"} · ${events.length > eventLimit ? `显示前 ${eventLimit} / ${events.length} 条观测事件` : `${events.length} 条观测事件`}</p>${jsonBlock(raw, `trace-raw-json-${item.task.id}`, "任务快照 JSON", true)}</div>`;
 }
 
@@ -234,14 +317,34 @@ export function renderTracePage(state) {
   const runs = tasks.slice(0, runLimit);
   if (selected && !runs.includes(selected)) runs[runLimit - 1] = selected;
   const query = state.traceQuery ?? "";
-  const status = ["all", "running", "failed", "completed", "review", "other"].includes(state.traceStatus) ? state.traceStatus : "all";
+  const status = [
+    "all",
+    "running",
+    "failed",
+    "completed",
+    "review",
+    "other",
+  ].includes(state.traceStatus)
+    ? state.traceStatus
+    : "all";
   const filteredRuns = runs.filter((run) => runMatches(run, query, status));
   const rail = `<aside class="trace-rail" aria-labelledby="trace-runs-heading">
     <header><h2 id="trace-runs-heading">运行记录</h2><span>${filteredRuns.length} / ${runs.length}</span></header>
-    <div class="trace-rail-tools">${uiSearch({ id: "trace-run-search", value: query, label: "搜索运行", placeholder: "搜索运行" })}${uiSelect({ id: "trace-run-status", label: "运行状态", value: status, options: [
-      { value: "all", label: "全部" }, { value: "running", label: "运行中" }, { value: "failed", label: "失败" },
-      { value: "completed", label: "完成" }, { value: "review", label: "待审批" }, { value: "other", label: "其他" },
-    ] })}</div>
+    <div class="trace-rail-tools">${uiSearch({ id: "trace-run-search", value: query, label: "搜索运行", placeholder: "搜索运行" })}${uiSelect(
+      {
+        id: "trace-run-status",
+        label: "运行状态",
+        value: status,
+        options: [
+          { value: "all", label: "全部" },
+          { value: "running", label: "运行中" },
+          { value: "failed", label: "失败" },
+          { value: "completed", label: "完成" },
+          { value: "review", label: "待审批" },
+          { value: "other", label: "其他" },
+        ],
+      },
+    )}</div>
     <div id="trace-runs" data-trace-scroll>${filteredRuns.map((run) => renderRun(run, run === item)).join("") || uiEmpty({ title: "没有匹配的运行记录" })}</div>
   </aside>`;
   if (!item)
@@ -250,19 +353,24 @@ export function renderTracePage(state) {
       <div class="trace-layout">${rail}${uiEmpty({ title: "暂无运行记录" })}</div>
     </section>`;
 
-  const tab = tabs.some(([id]) => id === state.traceTab) ? state.traceTab : "waterfall";
+  const tab = tabs.some(([id]) => id === state.traceTab)
+    ? state.traceTab
+    : "waterfall";
   const { spans, total, groups } = observationSpans(item);
-  const selectedSpan = tab === "waterfall" ? spans.find(({ id }) => id === state.traceSpan) : null;
+  const selectedSpan =
+    tab === "waterfall" ? spans.find(({ id }) => id === state.traceSpan) : null;
   const commit = item.task.payload?.context?.commitSha;
-  const sha = typeof commit === "string" && commit ? commit.slice(0, 12) : "未提供";
+  const sha =
+    typeof commit === "string" && commit ? commit.slice(0, 12) : "未提供";
   const dropped = item.observation?.dropped ?? 0;
   const coverage = item.observation?.completeness ?? "partial";
   const spanCount = spans.length;
-  const body = tab === "events"
-    ? renderEvents(item.trace)
-    : tab === "raw"
-      ? renderRaw(item, state.mode)
-      : renderWaterfall(spans, total, item.task.id, selectedSpan, state);
+  const body =
+    tab === "events"
+      ? renderEvents(item.trace)
+      : tab === "raw"
+        ? renderRaw(item, state.mode)
+        : renderWaterfall(spans, total, item.task.id, selectedSpan, state);
 
   return `<section class="trace-page" aria-labelledby="trace-title">
     <header class="trace-header">

@@ -4,14 +4,14 @@
 
 ## 页面与配置
 
-| 页面 hash | 功能 | 数据源 |
-|---|---|---|
-| #requirements | Issue/PR 正文及评论、按正文与默认分支 SHA 绑定三角色评审 | GitHub GET + 本地版本账本 |
-| #trace | 任务、Worker 阶段、模型 usage、既有日志与审计 | 真实快照、内存观测缓冲 |
-| #tests | 禅道用例、版本映射、测试计划、报告 | 禅道 GET + 本地版本账本 |
-| #metrics | CPU / 内存 / 累计重启数、活动告警 | Grafana Prometheus datasource proxy |
-| #knowledge | 知识候选及人工审核、成对评估样本 | 本地版本账本 |
-| #radar | 来源、基线、适配决定、关联 Issue | 本地版本账本 |
+| 页面 hash     | 功能                                                     | 数据源                              |
+| ------------- | -------------------------------------------------------- | ----------------------------------- |
+| #requirements | Issue/PR 正文及评论、按正文与默认分支 SHA 绑定三角色评审 | GitHub GET + 本地版本账本           |
+| #trace        | 任务、Worker 阶段、模型 usage、既有日志与审计            | 真实快照、内存观测缓冲              |
+| #tests        | 禅道用例、版本映射、测试计划、报告                       | 禅道 GET + 本地版本账本             |
+| #metrics      | CPU / 内存 / 累计重启数、活动告警                        | Grafana Prometheus datasource proxy |
+| #knowledge    | 知识候选及人工审核、成对评估样本                         | 本地版本账本                        |
+| #radar        | 来源、基线、适配决定、关联 Issue                         | 本地版本账本                        |
 
 基于隔离测试 worktree，Node 22 LTS：
 
@@ -27,21 +27,22 @@
 
 打开 http://127.0.0.1:8787/console-v20.html#requirements 等入口。外部集成默认不启用。凭据只由服务器运行环境注入，不写入 Git、前端、日志或导入 JSON。GitHub 只读 Token 使用 Issues、Pull requests、Contents 的 Read 权限；对公开仓库也可无 Token 查询，受限于上游速率。
 
-| 环境变量 | 说明 |
-|---|---|
-| HUB_GITHUB_READ_ENABLED=1 | 启用当前项目仓库只读查询 |
-| HUB_GITHUB_READ_TOKEN | 可选 GitHub 只读凭据 |
-| HUB_ZENTAO_ENABLED=1 | 启用禅道只读查询 |
-| HUB_ZENTAO_BASE_URL | 实际 HTTPS 禅道根 URL；仅回环支持 HTTP |
-| HUB_ZENTAO_PRODUCT_ID | 固定产品正整数 ID |
-| HUB_ZENTAO_TOKEN | 禅道 Token（不是用户名密码） |
-| HUB_ZENTAO_API_VERSION | v1（默认）或 v2；按实际禅道版本验收 |
-| GRAFANA_ALLOWED_ORIGINS | 复用现有 Grafana 允许来源配置 |
-| GRAFANA_SERVICE_ACCOUNT_TOKEN | 复用现有 Grafana Token 配置 |
+| 环境变量                      | 说明                                   |
+| ----------------------------- | -------------------------------------- |
+| HUB_GITHUB_READ_ENABLED=1     | 启用当前项目仓库只读查询               |
+| HUB_GITHUB_READ_TOKEN         | 可选 GitHub 只读凭据                   |
+| HUB_ZENTAO_ENABLED=1          | 启用禅道只读查询                       |
+| HUB_ZENTAO_BASE_URL           | 实际 HTTPS 禅道根 URL；仅回环支持 HTTP |
+| HUB_ZENTAO_PRODUCT_ID         | 固定产品正整数 ID                      |
+| HUB_ZENTAO_TOKEN              | 禅道 Token（不是用户名密码）           |
+| HUB_ZENTAO_API_VERSION        | v1（默认）或 v2；按实际禅道版本验收    |
+| GRAFANA_ALLOWED_ORIGINS       | 复用现有 Grafana 允许来源配置          |
+| GRAFANA_SERVICE_ACCOUNT_TOKEN | 复用现有 Grafana Token 配置            |
 
 Grafana 的 URL、数据源 UID、名称、orgId、namespace 沿用现有监控配置；只查询已配置命名空间，预设时间窗 15m、1h、6h，拒绝任意 PromQL 和任意上游地址。告警是 Prometheus 当前活动告警，不推断告警已恢复。未采集、查询失败、无数据均不等于零。GitHub/禅道分页以实际接口响应为准，搜索限定当前已载入页；GitHub issue 页过滤 PR 后可能为空，不伪造全量总数。评论轮询约30秒；不是 webhook 推送。
 
 上游接口参考：
+
 - https://docs.github.com/en/rest/issues
 - https://docs.github.com/en/rest/pulls/pulls
 - https://prometheus.io/docs/prometheus/latest/querying/api/
@@ -67,15 +68,15 @@ GET /api/healing/workbench/records?kind=...&page=1&pageSize=20
 
 以下是 schema 字段说明，不是已执行证据。具体严格枚举、大小及类型检查见 apps/healing-hub/src/workbench-records.mjs。SHA 为 40 小写十六进制，摘要为 64 小写十六进制；调用者须从真实基线/证据取得值，禁止随意编造。
 
-| kind | 自然键 / 字段 |
-|---|---|
-| review | issueNumber + contractHash + baselineSha + role；verdict, note。保存前重新读取上游原文、开放状态及默认分支 SHA。截断或脱敏禁止提交当前评审 |
-| case-map | productId + caseId + caseVersion；automatedId, requirementRef, note |
-| test-plan | 操作者 key；name, environment, commitSha, cases [{productId,caseId,caseVersion,automatedId}], note |
-| test-run | runId；framework, commitSha, environment, exitCode, dirty, startedAt, finishedAt, results [{id,name,result,durationMs,attempt,error}], planRef |
-| knowledge | 操作者 key；title, statement, category, sourceRefs, baselineSha, status, reviewNote。先 candidate 后审核，禁止更改审核中的正文/来源/基线 |
+| kind       | 自然键 / 字段                                                                                                                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| review     | issueNumber + contractHash + baselineSha + role；verdict, note。保存前重新读取上游原文、开放状态及默认分支 SHA。截断或脱敏禁止提交当前评审                              |
+| case-map   | productId + caseId + caseVersion；automatedId, requirementRef, note                                                                                                     |
+| test-plan  | 操作者 key；name, environment, commitSha, cases [{productId,caseId,caseVersion,automatedId}], note                                                                      |
+| test-run   | runId；framework, commitSha, environment, exitCode, dirty, startedAt, finishedAt, results [{id,name,result,durationMs,attempt,error}], planRef                          |
+| knowledge  | 操作者 key；title, statement, category, sourceRefs, baselineSha, status, reviewNote。先 candidate 后审核，禁止更改审核中的正文/来源/基线                                |
 | evaluation | 操作者 key；title, datasetDigest, policyDigest, baselineConfig, candidateConfig, samples [{caseId,trial,baseline,candidate,baselineLatencyMs,candidateLatencyMs}], note |
-| radar | sourceUrl + sourceVersion；title, baselineSha, summary, decision, reason, issueNumber |
+| radar      | sourceUrl + sourceVersion；title, baselineSha, summary, decision, reason, issueNumber                                                                                   |
 
 test-run 允许 node:test / junit / pytest / playwright；结果枚举 pass / fail / skip / error / timeout / cancelled / unknown。evaluation 导入成对结果，不执行模型实验、不自动晋升；知识审核不自动注入 Agent；雷达不自动创建或修改 Issue。记录的项目隔离为 project.id + repo，人工角色并不证明三位独立审查人。单管理身份沿用既有权限。旧版状态无 workbenchRecords 时可读取，新字段通过既有原子存储保存；先备份后验收，旧版写回新状态的兼容性须单独测试。限 1000 条历史记录、4 MiB，且保留任务存储容量；达到上限拒绝写入。
 

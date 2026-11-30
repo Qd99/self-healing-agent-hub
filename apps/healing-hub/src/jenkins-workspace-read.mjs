@@ -210,7 +210,11 @@ const stripTags = (value) =>
     .replace(/<span class="timestamp">[\s\S]*?<\/span>/g, "")
     .replace(/<span style="display: none">[\s\S]*?<\/span>/g, "")
     .replace(/<[^>]*>/g, "")
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
     .replace(/\r\n?/g, "\n");
 function stageNodeId(stage) {
   const href = stage?._links?.self?.href;
@@ -228,7 +232,8 @@ async function projectLogs(reader, jobUrl, buildUrl, query, stage) {
       `${jobUrl}${query.number}/execution/node/${stageId}/wfapi/describe`,
     );
   } catch (error) {
-    if (error.upstreamStatus === 404) return detailResult(query, "not-collected");
+    if (error.upstreamStatus === 404)
+      return detailResult(query, "not-collected");
     throw error;
   }
   const flows = Array.isArray(describe?.stageFlowNodes)

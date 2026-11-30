@@ -79,16 +79,16 @@ export function renderAutoloopCards(source, { limit = 20 } = {}) {
     const open = (data.cards ?? []).filter((card) => card.state === "open");
     const rows = (open.length ? open : (data.cards ?? [])).slice(0, limit);
     if (!rows.length)
-      return empty(
-        "没有待处理卡片",
-        "Autoloop 当前没有等待人工决策的卡片。",
-      );
+      return empty("没有待处理卡片", "Autoloop 当前没有等待人工决策的卡片。");
     const table = listTable(
       ["卡片", "来源规则", "状态", "创建时间", "详情"],
       rows.map((card) => [
         `<strong>${e(card.title)}</strong>`,
         text(card.rule),
-        status(cardStateLabels[card.state] ?? card.state, card.state === "open" ? "warning" : "success"),
+        status(
+          cardStateLabels[card.state] ?? card.state,
+          card.state === "open" ? "warning" : "success",
+        ),
         when(card.createdAt),
         card.text
           ? `<details><summary>展开</summary><p>${e(card.text)}</p>${card.link ? `<p class="v-note">${e(card.link)}</p>` : ""}</details>`
@@ -151,10 +151,7 @@ export function renderAutoloopChannels(source) {
       ]),
       "没有登记规则线",
     );
-    return (
-      panel("通知通道", channelTable) +
-      panel("巡检规则线", lineTable)
-    );
+    return panel("通知通道", channelTable) + panel("巡检规则线", lineTable);
   });
 }
 
@@ -174,8 +171,13 @@ export function renderAutoloopOverview(source) {
               `<article class="v-feed-row"><div><strong>${e(run.rule)}</strong><p class="v-current">${e(run.summary || "无摘要")}</p></div><div>${status(label(run.state), tone(run.state))}<small>${e(run.agent)}</small></div><div><small>${when(runTime(run))}</small></div></article>`,
           )
           .join("")}</div>`
-      : empty("还没有运行记录", "Autoloop 快照已读取，但当前没有已登记的执行记录。");
-    const attention = (data.cards ?? []).filter((card) => card.state === "open");
+      : empty(
+          "还没有运行记录",
+          "Autoloop 快照已读取，但当前没有已登记的执行记录。",
+        );
+    const attention = (data.cards ?? []).filter(
+      (card) => card.state === "open",
+    );
     const attentionList = attention.length
       ? attention
           .slice(0, 5)

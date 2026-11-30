@@ -31,7 +31,9 @@ export function createAdministrationController({
       ...DEFAULT_ACTIVITY_FILTERS,
       ...state.activityFilters,
     };
-    state.activityPageSize = isV20(state) ? activityPageSize(state.activityPageSize) : 15;
+    state.activityPageSize = isV20(state)
+      ? activityPageSize(state.activityPageSize)
+      : 15;
     state.activityPage = getActivityPage(state.snapshot?.activity, {
       filters: state.activityFilters,
       page: state.activityPage,

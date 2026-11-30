@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { jenkinsBuildResults, maxJenkinsStages } from "../../../packages/contract/src/console-p1.mjs";
+import {
+  jenkinsBuildResults,
+  maxJenkinsStages,
+} from "../../../packages/contract/src/console-p1.mjs";
 import { validateExisting } from "../../../packages/contract/src/validate.mjs";
 import { HealingError } from "./console-store.mjs";
 import { createJsonReader, upstreamError } from "./bounded-json.mjs";
@@ -31,7 +34,11 @@ function verifiedGitCommit(build, config, buildNumber) {
   if (revision?.buildNumber !== buildNumber) bad();
   const commit = revision.revision?.SHA1;
   if (!sha(commit)) bad();
-  for (const candidate of [revision.revision, revision.marked, action.lastBuiltRevision])
+  for (const candidate of [
+    revision.revision,
+    revision.marked,
+    action.lastBuiltRevision,
+  ])
     if (
       !candidate ||
       candidate.SHA1 !== commit ||
@@ -102,41 +109,76 @@ export function createJenkinsSource(
   } = {},
 ) {
   const config = validateJenkinsConfig(raw);
-  const jobUrl = config && config.baseUrl + config.jobSegments
-    .map((segment) => `job/${encodeURIComponent(segment)}/`).join("");
+  const jobUrl =
+    config &&
+    config.baseUrl +
+      config.jobSegments
+        .map((segment) => `job/${encodeURIComponent(segment)}/`)
+        .join("");
   const jobName = config && config.jobSegments.join("/");
   // Shared with the management snapshot; no credential or secret reference is included.
-  const sourceFingerprint = config && createHash("sha256").update(JSON.stringify([
-    config.sourceId, config.generation, config.repo, config.branch, jobUrl,
-  ])).digest("hex");
-  const matchesProject = (project) => config.repo === project.repo && config.branch === project.defaultBranch;
-  const readScope = (project, headers) => createHash("sha256").update(JSON.stringify([
-    project.id, sourceFingerprint, headers.Authorization ?? null,
-  ])).digest("hex");
+  const sourceFingerprint =
+    config &&
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          config.sourceId,
+          config.generation,
+          config.repo,
+          config.branch,
+          jobUrl,
+        ]),
+      )
+      .digest("hex");
+  const matchesProject = (project) =>
+    config.repo === project.repo && config.branch === project.defaultBranch;
+  const readScope = (project, headers) =>
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          project.id,
+          sourceFingerprint,
+          headers.Authorization ?? null,
+        ]),
+      )
+      .digest("hex");
   function requestHeaders() {
     const headers = { Accept: "application/json" };
     if (config.usernameEnv || config.tokenEnv) {
-      const user = readSecret(env, config.usernameEnv), token = readSecret(env, config.tokenEnv);
+      const user = readSecret(env, config.usernameEnv),
+        token = readSecret(env, config.tokenEnv);
       if (!user || !token) return null;
-      headers.Authorization = "Basic " + Buffer.from(`${user}:${token}`).toString("base64");
+      headers.Authorization =
+        "Basic " + Buffer.from(`${user}:${token}`).toString("base64");
     }
     return headers;
   }
-  const readerFor = (headers, budget = timeoutMs, classifyHttpStatus = false) => createJsonReader({
-    fetchImpl, origin: new URL(jobUrl).origin, headers, timeoutMs: budget, classifyHttpStatus,
-  });
+  const readerFor = (headers, budget = timeoutMs, classifyHttpStatus = false) =>
+    createJsonReader({
+      fetchImpl,
+      origin: new URL(jobUrl).origin,
+      headers,
+      timeoutMs: budget,
+      classifyHttpStatus,
+    });
   return {
     sourceFingerprint,
     workspaceConnection(project) {
       const binding = { projectId: project.id, sourceFingerprint };
-      if (!config || !matchesProject(project)) return { binding, jobName: null };
+      if (!config || !matchesProject(project))
+        return { binding, jobName: null };
       const headers = requestHeaders();
       if (!headers) return { binding, jobName };
       return {
-        binding, jobName, jobUrl, baseUrl: config.baseUrl,
+        binding,
+        jobName,
+        jobUrl,
+        baseUrl: config.baseUrl,
         scope: readScope(project, headers),
         capacityApproved: config.runtimeProjection === "capacity",
-        scmScope: createHash("sha256").update(JSON.stringify([config.scmBranch, config.scmRemoteUrls])).digest("hex"),
+        scmScope: createHash("sha256")
+          .update(JSON.stringify([config.scmBranch, config.scmRemoteUrls]))
+          .digest("hex"),
         openReader: () => readerFor(headers, 5000, true),
         verifiedScm(build, number) {
           try {
@@ -151,30 +193,51 @@ export function createJenkinsSource(
     async readLatestStages(project, runRead = (_key, read) => read()) {
       const binding = { projectId: project.id, sourceFingerprint };
       if (!config) return { ...binding, state: "unconfigured" };
-      if (!matchesProject(project)) return { ...binding, state: "configuration-mismatch" };
+      if (!matchesProject(project))
+        return { ...binding, state: "configuration-mismatch" };
       const headers = requestHeaders();
       if (!headers) return { ...binding, state: "unconfigured" };
       // A credential rotation or configuration change cannot join an older read.
       return runRead(readScope(project, headers), async () => {
         const reader = readerFor(headers, timeoutMs ?? 5000);
         try {
-          const tree = encodeURIComponent("lastCompletedBuild[number,building,result]");
-          const { data: summary } = await reader.get(`${jobUrl}api/json?tree=${tree}`);
+          const tree = encodeURIComponent(
+            "lastCompletedBuild[number,building,result]",
+          );
+          const { data: summary } = await reader.get(
+            `${jobUrl}api/json?tree=${tree}`,
+          );
           const build = summary?.lastCompletedBuild;
           if (build === null) return { ...binding, state: "no-build", jobName };
-          if (build?.building !== false || !Number.isSafeInteger(build.number) ||
-            build.number < 1 || !jenkinsBuildResults.includes(build.result))
+          if (
+            build?.building !== false ||
+            !Number.isSafeInteger(build.number) ||
+            build.number < 1 ||
+            !jenkinsBuildResults.includes(build.result)
+          )
             throw upstreamError();
-          const { data: run } = await reader.get(`${jobUrl}${build.number}/wfapi/describe`);
-          if ((run?.id !== build.number && run?.id !== String(build.number)) ||
-            !Array.isArray(run.stages) || run.stages.length > maxJenkinsStages)
+          const { data: run } = await reader.get(
+            `${jobUrl}${build.number}/wfapi/describe`,
+          );
+          if (
+            (run?.id !== build.number && run?.id !== String(build.number)) ||
+            !Array.isArray(run.stages) ||
+            run.stages.length > maxJenkinsStages
+          )
             throw upstreamError();
           const stages = run.stages.map((stage) => ({
-            name: stage?.name, status: stage?.status, durationMs: stage?.durationMillis,
+            name: stage?.name,
+            status: stage?.status,
+            durationMs: stage?.durationMillis,
           }));
           try {
             return validateExisting("jenkinsStagesRead", {
-              ...binding, state: "observed", jobName, buildNumber: build.number, result: build.result, stages,
+              ...binding,
+              state: "observed",
+              jobName,
+              buildNumber: build.number,
+              result: build.result,
+              stages,
             });
           } catch {
             throw upstreamError();
@@ -200,7 +263,11 @@ export function createJenkinsSource(
       const buildUrl = `${jobUrl}${buildNumber}/`;
       const headers = requestHeaders();
       if (!headers)
-        throw new HealingError(422, "SOURCE_UNAVAILABLE", "Jenkins 读取凭据未配置。");
+        throw new HealingError(
+          422,
+          "SOURCE_UNAVAILABLE",
+          "Jenkins 读取凭据未配置。",
+        );
       const reader = readerFor(headers);
       try {
         const { data: b } = await reader.get(buildUrl + "api/json");

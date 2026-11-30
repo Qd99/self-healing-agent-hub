@@ -43,13 +43,22 @@ const readSidebar = () => {
     return false;
   }
 };
-const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
-  traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
+const initialTrace = {
+  traceSelected: "",
+  traceTab: "waterfall",
+  traceSpan: "",
+  traceQuery: "",
+  traceSpanQuery: "",
+  traceStatus: "all",
+  traceOnlyAnomaly: false,
+  traceCollapsed: {},
+};
 const state = {
   ...initialTrace,
   view: pages[location.hash.slice(1)] ? location.hash.slice(1) : "overview",
   mode: requestedMode === "demo" ? "demo" : "live",
-  presentation: document.documentElement?.dataset?.consoleUi === "v20" ? "v20" : "legacy",
+  presentation:
+    document.documentElement?.dataset?.consoleUi === "v20" ? "v20" : "legacy",
   theme: readTheme() === "dark" ? "dark" : "light",
   snapshot: null,
   error: "",
@@ -128,10 +137,20 @@ const ciController = createCiController({
   refreshWorkspace,
 });
 const jenkinsController = createJenkinsWorkspaceController({
-  state, api, render: () => render(), requireAuthentication,
+  state,
+  api,
+  render: () => render(),
+  requireAuthentication,
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
-const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
+const workbenchController = createWorkbenchController({
+  state,
+  api,
+  render,
+  runMutation,
+  requireAuthentication,
+  refreshSnapshot: () => loadData(),
+});
 const flowResizeObserver = new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
 });
@@ -204,11 +223,11 @@ function render() {
     }
   }
   if (focusId && !active?.isConnected) {
-    const replacement = document.getElementById(focusId) ?? (
-      traceFocus
+    const replacement =
+      document.getElementById(focusId) ??
+      (traceFocus
         ? document.querySelector('.trace-tabs [aria-pressed="true"]')
-        : null
-    );
+        : null);
     replacement?.focus({ preventScroll: true });
     if (selection && replacement?.setSelectionRange)
       try {
@@ -317,7 +336,9 @@ function closeCreate() {
   if (createDialog.open) createDialog.close();
 }
 function restoreFocus() {
-  const replacement = lastFocus?.id ? document.getElementById(lastFocus.id) : null;
+  const replacement = lastFocus?.id
+    ? document.getElementById(lastFocus.id)
+    : null;
   if (lastFocus?.isConnected) lastFocus.focus();
   else if (replacement) replacement.focus({ preventScroll: true });
   else document.querySelector("#main-content")?.focus({ preventScroll: true });
@@ -527,7 +548,9 @@ function setSnapshot(next) {
     state.authError = "";
   } else demoSnapshot = next;
   const projectChanged =
-    state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
+    state.snapshot &&
+    (state.snapshot.project.id !== next.project.id ||
+      state.snapshot.project.repo !== next.project.repo);
   if (projectChanged) {
     taskController.reset(true);
     administrationController.reset();
@@ -704,7 +727,7 @@ document.addEventListener("click", (event) => {
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (!button || button.disabled) return;
-  if(workbenchController.handleClick(event,button))return;
+  if (workbenchController.handleClick(event, button)) return;
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
   if (action === "sidebar-toggle") {
@@ -832,7 +855,15 @@ document.addEventListener("click", (event) => {
     go("trace");
   } else if (
     state.view === "trace" &&
-    ["trace-select", "trace-tab", "trace-span", "trace-group", "trace-anomaly", "trace-reset", "copy-trace-id"].includes(action)
+    [
+      "trace-select",
+      "trace-tab",
+      "trace-span",
+      "trace-group",
+      "trace-anomaly",
+      "trace-reset",
+      "copy-trace-id",
+    ].includes(action)
   ) {
     if (action === "trace-select" && state.traceSelected !== id) {
       resetTrace();
@@ -843,7 +874,10 @@ document.addEventListener("click", (event) => {
     } else if (action === "trace-span") {
       state.traceSpan = state.traceSpan === id ? "" : id;
     } else if (action === "trace-group") {
-      state.traceCollapsed = { ...state.traceCollapsed, [id]: !state.traceCollapsed[id] };
+      state.traceCollapsed = {
+        ...state.traceCollapsed,
+        [id]: !state.traceCollapsed[id],
+      };
     } else if (action === "trace-anomaly") {
       state.traceOnlyAnomaly = !state.traceOnlyAnomaly;
     } else if (action === "trace-reset") {
@@ -870,7 +904,9 @@ document.addEventListener("click", (event) => {
   else if (state.view === "jenkins" && action === "jenkins-page") {
     state.jenkinsPage = Math.max(1, Number(button.dataset.page) || 1);
     render();
-    document.querySelector('.jenkins-records [aria-current="page"]')?.focus({ preventScroll: true });
+    document
+      .querySelector('.jenkins-records [aria-current="page"]')
+      ?.focus({ preventScroll: true });
   } else if (state.view === "jenkins" && action === "jenkins-status-filter") {
     state.jenkinsStatus = button.dataset.value;
     state.jenkinsPage = 1;
@@ -882,8 +918,7 @@ document.addEventListener("click", (event) => {
     state.jenkinsPage = 1;
     render();
     document.getElementById("jenkins-search")?.focus({ preventScroll: true });
-  }
-  else if (action === "ci-open-task") {
+  } else if (action === "ci-open-task") {
     go("tasks");
     openTask(id);
   } else if (action === "close-create") closeCreate();
@@ -916,7 +951,7 @@ document.addEventListener("click", (event) => {
         state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
-    jenkinsController.reset();
+        jenkinsController.reset();
         workbenchController.reset();
         resetTrace();
         closeDetail();
@@ -1004,7 +1039,7 @@ document.addEventListener("input", (event) => {
     return;
   }
   if (jenkinsController.handleInput(event)) return;
-  if(workbenchController.handleInput(event))return;
+  if (workbenchController.handleInput(event)) return;
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
   if (event.target.closest?.("#create-form") && event.target.name) {
@@ -1028,14 +1063,19 @@ document.addEventListener("input", (event) => {
   taskController.handleInput(event);
 });
 document.addEventListener("compositionend", (event) => {
-  if (state.view === "trace" && ["trace-run-search", "trace-span-search"].includes(event.target.id)) {
-    if (event.target.id === "trace-run-search") state.traceQuery = String(event.target.value ?? "").slice(0, 120);
+  if (
+    state.view === "trace" &&
+    ["trace-run-search", "trace-span-search"].includes(event.target.id)
+  ) {
+    if (event.target.id === "trace-run-search")
+      state.traceQuery = String(event.target.value ?? "").slice(0, 120);
     else state.traceSpanQuery = String(event.target.value ?? "").slice(0, 120);
     render();
     return;
   }
   if (jenkinsController.handleInput(event)) return;
-  if(event.target.id==="wb-search"&&workbenchController.handleInput(event))return;
+  if (event.target.id === "wb-search" && workbenchController.handleInput(event))
+    return;
   if (state.view === "jenkins" && event.target.id === "jenkins-search") {
     state.jenkinsQuery = event.target.value.slice(0, 200);
     state.jenkinsPage = 1;
@@ -1052,7 +1092,7 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (jenkinsController.handleChange(event)) return;
-  if(workbenchController.handleChange(event))return;
+  if (workbenchController.handleChange(event)) return;
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
   if (event.target.closest?.("#create-form") && event.target.name) {
@@ -1061,9 +1101,16 @@ document.addEventListener("change", (event) => {
     state.createDraft[event.target.name] = event.target.value;
     return;
   }
-  if (state.view === "jenkins" && ["jenkins-status", "jenkins-page-size"].includes(event.target.id)) {
-    if (event.target.id === "jenkins-status") state.jenkinsStatus = event.target.value;
-    else state.jenkinsPageSize = [10, 20, 50].includes(Number(event.target.value)) ? Number(event.target.value) : 10;
+  if (
+    state.view === "jenkins" &&
+    ["jenkins-status", "jenkins-page-size"].includes(event.target.id)
+  ) {
+    if (event.target.id === "jenkins-status")
+      state.jenkinsStatus = event.target.value;
+    else
+      state.jenkinsPageSize = [10, 20, 50].includes(Number(event.target.value))
+        ? Number(event.target.value)
+        : 10;
     state.jenkinsPage = 1;
     render();
     return;
@@ -1081,7 +1128,7 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
-  if(workbenchController.handleSubmit(event))return;
+  if (workbenchController.handleSubmit(event)) return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();
     ciController.importBuild(Object.fromEntries(new FormData(event.target)));

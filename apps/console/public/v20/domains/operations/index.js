@@ -126,7 +126,10 @@ export function renderWorkers(s, r, views = {}) {
     )
   );
 }
-export function renderAudit(s, { taskHref, auditQuery = "", autoloop, views = {} } = {}) {
+export function renderAudit(
+  s,
+  { taskHref, auditQuery = "", autoloop, views = {} } = {},
+) {
   const q = auditQuery.trim().toLocaleLowerCase();
   const filtered = s.activity.filter(
     (row) =>

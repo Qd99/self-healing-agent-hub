@@ -200,11 +200,13 @@ test("v2 normalization rejects unknown identity data rather than dropping it", a
 });
 
 test("matchesProtectedPath enforces directory prefix, glob, and bare segment rules", async () => {
-  const { matchesProtectedPath } = await import(
-    "../packages/framework/src/candidate.mjs"
-  );
+  const { matchesProtectedPath } =
+    await import("../packages/framework/src/candidate.mjs");
   assert.equal(matchesProtectedPath("deploy/prod.yaml", ["deploy/"]), true);
-  assert.equal(matchesProtectedPath("src/deploy/prod.yaml", ["deploy/"]), false);
+  assert.equal(
+    matchesProtectedPath("src/deploy/prod.yaml", ["deploy/"]),
+    false,
+  );
   assert.equal(matchesProtectedPath("config/.env.local", [".env.*"]), true);
   assert.equal(matchesProtectedPath("app/secret.env", ["*.env"]), true);
   assert.equal(

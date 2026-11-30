@@ -39,7 +39,11 @@ const dashboardRead = (path, response) =>
   Object.freeze({ method: "GET", path, response, auth: "dashboard-basic" });
 
 export const jenkinsBuildResults = Object.freeze([
-  "SUCCESS", "FAILURE", "UNSTABLE", "ABORTED", "NOT_BUILT",
+  "SUCCESS",
+  "FAILURE",
+  "UNSTABLE",
+  "ABORTED",
+  "NOT_BUILT",
 ]);
 export const maxJenkinsStages = 100;
 
@@ -111,7 +115,10 @@ export const existingOperations = Object.freeze({
   autoloopRead: read("/workbench/autoloop", "autoloop"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
-  jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
+  jenkinsBuildDetailRead: read(
+    "/workbench/jenkins-build-detail",
+    "jenkins-build-detail",
+  ),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
 });
 
