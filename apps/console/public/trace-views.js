@@ -221,10 +221,20 @@ function renderEvents(trace = []) {
   </table>`;
 }
 
-function renderRaw(item, mode) {
-  const events = item.observation?.events ?? [];
+function durableObservation(trace, taskId) {
+  if (trace?.durable !== true || !Array.isArray(trace.items)) return null;
+  const events = trace.items
+    .filter((event) => event?.source === "worker" && event.task === taskId)
+    .map(({ agent, attempt, sequence, phase, stage, state, observedAt, durationMs, usage, resource }) =>
+      ({ workerId: agent, attempt, sequence, phase, stage, state, observedAt, durationMs, usage, resource }));
+  return { events, completeness: "partial", durable: true, hasMore: trace.hasMore === true };
+}
+
+function renderRaw(item, mode, observation) {
+  const events = observation?.events ?? [];
+  const source = observation?.durable ? "来自持久 Trace" : mode === "demo" ? "来自演示快照" : "来自服务端快照";
   const raw = { id: item.task.id, status: item.status ?? null, observation: { events: events.slice(0, eventLimit) } };
-  return `<div class="trace-raw"><p>${mode === "demo" ? "来自演示快照" : "来自服务端快照"} · ${events.length > eventLimit ? `显示前 ${eventLimit} / ${events.length} 条观测事件` : `${events.length} 条观测事件`}</p>${jsonBlock(raw, `trace-raw-json-${item.task.id}`, "任务快照 JSON", true)}</div>`;
+  return `<div class="trace-raw"><p>${source} · ${events.length > eventLimit ? `显示前 ${eventLimit} / ${events.length} 条观测事件` : `${events.length} 条观测事件`}</p>${jsonBlock(raw, `trace-raw-json-${item.task.id}`, "任务快照 JSON", true)}</div>`;
 }
 
 export function renderTracePage(state) {
@@ -251,18 +261,24 @@ export function renderTracePage(state) {
     </section>`;
 
   const tab = tabs.some(([id]) => id === state.traceTab) ? state.traceTab : "waterfall";
-  const { spans, total, groups } = observationSpans(item);
+  const workbench = state.workbench;
+  const history = workbench?.tab === "trace" && workbench.traceTaskId === item.task.id ? workbench : null;
+  const observation = item.observation?.events?.length
+    ? item.observation
+    : durableObservation(history?.data, item.task.id) ?? item.observation;
+  const { spans, total, groups } = observationSpans({ observation });
   const selectedSpan = tab === "waterfall" ? spans.find(({ id }) => id === state.traceSpan) : null;
   const commit = item.task.payload?.context?.commitSha;
   const sha = typeof commit === "string" && commit ? commit.slice(0, 12) : "未提供";
-  const dropped = item.observation?.dropped ?? 0;
-  const coverage = item.observation?.completeness ?? "partial";
+  const dropped = observation?.dropped ?? 0;
+  const coverage = observation?.completeness ?? "partial";
   const spanCount = spans.length;
-  const body = tab === "events"
-    ? renderEvents(item.trace)
-    : tab === "raw"
-      ? renderRaw(item, state.mode)
-      : renderWaterfall(spans, total, item.task.id, selectedSpan, state);
+  let body;
+  if (tab === "events") body = renderEvents(item.trace);
+  else if (!spans.length && history?.loading) body = uiEmpty({ title: "正在读取持久观测" });
+  else if (!spans.length && history?.error) body = uiEmpty({ title: "无法读取持久观测", description: history.error, action: uiButton({ label: "重新读取", action: "refresh" }) });
+  else if (tab === "raw") body = renderRaw(item, state.mode, observation);
+  else body = renderWaterfall(spans, total, item.task.id, selectedSpan, state);
 
   return `<section class="trace-page" aria-labelledby="trace-title">
     <header class="trace-header">
@@ -274,8 +290,9 @@ export function renderTracePage(state) {
         <span>任务耗时 <b class="mono">${durationLabel(taskDurationMs(item))}</b></span>
         <span>观测区间 <b class="mono">${spans.length ? formatSpanTime(total) : "未采集"}</b></span>
         <span>Span <b>${spanCount}</b></span>
-        <span>事件 <b>${item.observation?.events?.length ?? 0}</b>${dropped ? ` <em class="trace-dropped">已丢弃 ${dropped}</em>` : ""}</span>
-        <span>采集 <b>${coverage === "partial" ? "部分采集" : "已采集"}</b></span>
+        <span>事件 <b>${observation?.events?.length ?? 0}</b>${dropped ? ` <em class="trace-dropped">已丢弃 ${dropped}</em>` : ""}</span>
+        <span>采集 <b>${observation?.durable && spans.length ? "持久记录 · " : ""}${coverage === "partial" ? "部分采集" : "已采集"}</b></span>
+        ${observation?.hasMore ? "<span>当前显示首批持久事件</span>" : ""}
         <span>基线提交 <b class="mono">${e(sha)}</b></span>
       </div>
     </header>
