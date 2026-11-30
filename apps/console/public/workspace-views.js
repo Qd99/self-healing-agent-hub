@@ -2,7 +2,11 @@
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
 import { uiButton, uiEmpty, uiStatus, uiSearch } from "./ui.js";
-import { workspaceExecution, workspacePageNumbers } from "./workspace-model.js";
+import {
+  ACTIVITY_PAGE_SIZES,
+  workspaceExecution,
+  workspacePageNumbers,
+} from "./workspace-model.js";
 
 const time = (value) => {
   const date = new Date(value || "");
@@ -60,7 +64,7 @@ export function renderWorkspacePager(list, prefix) {
   const { page, pageCount, pageSize, start, end, total } = list;
   const sizeId = `${prefix}-page-size`;
   const action = `${prefix}-page`;
-  const sizes = prefix === "activity" ? [10, 15, 20, 50] : [10, 20, 50];
+  const sizes = prefix === "activity" ? ACTIVITY_PAGE_SIZES : [10, 20, 50];
   const edge = (prev) =>
     `<button type="button" id="${prefix}-page-${prev ? "prev" : "next"}" class="ui-icon-button tl-icon-button" data-action="${action}" data-page="${prev ? Math.max(1, page - 1) : Math.min(pageCount, page + 1)}" aria-label="${prev ? "上一页" : "下一页"}" ${(prev ? page <= 1 : page >= pageCount) ? "disabled" : ""}>${icon(prev ? "ChevronLeft" : "ChevronRight", 15)}</button>`;
   return `<footer class="v20-pager ${task ? "tl-pagination" : "adm-pagination"}"><div role="status" aria-live="polite">显示 ${start}–${end} 条，共 ${total} 条</div><div class="v20-pager-controls"><label class="v20-page-size" for="${sizeId}">每页 <select class="ui-select-input" id="${sizeId}" name="${sizeId}">${sizes.map((size) => `<option value="${size}" ${size === pageSize ? "selected" : ""}>${size}</option>`).join("")}</select></label><nav aria-label="${task ? "任务" : prefix === "jenkins" ? "Jenkins 导入记录" : "操作记录"}分页">${edge(true)}${workspacePageNumbers(

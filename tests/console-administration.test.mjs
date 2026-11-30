@@ -342,6 +342,37 @@ function activityControllerHarness(overrides = {}) {
   return { state, controller, opened, messages, renders };
 }
 
+test("the classic activity size control updates the visible page without losing navigation", () => {
+  const { state, controller } = activityControllerHarness({
+    presentation: "legacy",
+  });
+  const initial = administrationViews.renderActivityPage(state);
+  const choices = initial.match(
+    /<select\b[^>]*\bid="activity-page-size"[^>]*>([\s\S]*?)<\/select>/,
+  )?.[1];
+  assert.ok(choices, "the classic activity footer exposes a page-size select");
+  assert.deepEqual(
+    Array.from(choices.matchAll(/<option value="(\d+)"/g), (m) => m[1]),
+    ["10", "15", "20", "50"],
+  );
+  assert.match(choices, /value="15"\s+selected/);
+  assert.match(initial, /显示 16–30 条，共 31 条/);
+
+  assert.equal(
+    controller.handleChange({
+      target: { id: "activity-page-size", value: "20" },
+    }),
+    true,
+  );
+  const resized = administrationViews.renderActivityPage(state);
+  assert.match(resized, /value="20"\s+selected/);
+  assert.match(resized, /显示 1–20 条，共 31 条/);
+  assert.match(resized, /data-id="record-20"/);
+  assert.doesNotMatch(resized, /data-id="record-21"/);
+  assert.match(resized, /id="activity-page-prev"/);
+  assert.match(resized, /id="activity-page-next"/);
+});
+
 test("changing an activity filter returns to page one, including composed search input", () => {
   const h = activityControllerHarness();
   assert.equal(

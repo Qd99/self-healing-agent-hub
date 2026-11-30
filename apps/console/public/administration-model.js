@@ -29,7 +29,6 @@ export const ACTIVITY_LEVELS = Object.freeze([
   { value: "error", label: "错误" },
   { value: "unknown", label: "未知级别" },
 ]);
-const ACTIVITY_PAGE_SIZE = 15;
 
 const activityActions = {
   trigger: ["发起巡检", "tasks", "Plus"],
@@ -208,10 +207,10 @@ export function filterActivities(
     });
 }
 
-/** Keep the full filtered result separate from the 15 records currently displayed. */
+/** Keep the full filtered result separate from the visible page. */
 export function getActivityPage(
   entries = [],
-  { filters = {}, page = 1, pageSize = ACTIVITY_PAGE_SIZE, now = Date.now() } = {},
+  { filters = {}, page = 1, pageSize, now = Date.now() } = {},
 ) {
   const filtered = filterActivities(entries, { ...filters, now });
   const total = filtered.length;

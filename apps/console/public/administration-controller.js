@@ -1,4 +1,4 @@
-import { activityPageSize, isV20 } from "./workspace-model.js";
+import { activityPageSize } from "./workspace-model.js";
 import { applyDemoAction } from "./data.js";
 import {
   DEFAULT_ACTIVITY_FILTERS,
@@ -31,7 +31,7 @@ export function createAdministrationController({
       ...DEFAULT_ACTIVITY_FILTERS,
       ...state.activityFilters,
     };
-    state.activityPageSize = isV20(state) ? activityPageSize(state.activityPageSize) : 15;
+    state.activityPageSize = activityPageSize(state.activityPageSize);
     state.activityPage = getActivityPage(state.snapshot?.activity, {
       filters: state.activityFilters,
       page: state.activityPage,
@@ -75,7 +75,7 @@ export function createAdministrationController({
   function handleChange(event) {
     const id = event.target?.id,
       value = event.target?.value;
-    if (id === "activity-page-size" && isV20(state)) {
+    if (id === "activity-page-size") {
       state.activityPageSize = activityPageSize(value);
       state.activityPage = 1;
     } else if (id === "activity-category") {
@@ -233,7 +233,7 @@ export function createAdministrationController({
   }
 
   function reset() {
-    state.activityPageSize = 15;
+    state.activityPageSize = activityPageSize();
     state.activityFilters = { ...DEFAULT_ACTIVITY_FILTERS };
     state.activityPage = 1;
     state.ruleFilters = { ...DEFAULT_RULE_FILTERS };
