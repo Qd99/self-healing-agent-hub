@@ -49,7 +49,7 @@ export default [
       "packages/contract/src/**/*.mjs",
       "apps/healing-hub/src/**/*.{js,mjs,cjs}",
       "apps/healing-worker/src/**/*.{js,mjs,cjs}",
-      "apps/console/public/**/*.js",
+      "apps/console/public/**/*.{js,mjs}",
     ],
     plugins: {
       "repo-architecture": { rules: { boundaries: repoBoundaries } },

@@ -440,7 +440,7 @@ export function createHealingService({
   }
   async function mutate(actor, operation, includeSnapshot = true) {
     const identity = actorIdentity(actor);
-    const config = await loadConsoleConfiguration(root);
+    const config = await loadConfig();
     config.integrations = await integrations();
     const time = now();
     await expire(time);
@@ -688,11 +688,11 @@ export function createHealingService({
   return {
     advanced,
     async advancedProject() {
-      return (await loadConsoleConfiguration(root)).project;
+      return (await loadConfig()).project;
     },
     async enqueueAdvanced(body) {
       object(body);
-      const config = await loadConsoleConfiguration(root),
+      const config = await loadConfig(),
         p = advanced.profiles().find((x) => x.id === body.profile);
       if (!p) fail(422, "ADVANCED_PROFILE_UNAVAILABLE", "执行配置未启用。");
       let binding = null;
@@ -727,7 +727,7 @@ export function createHealingService({
         entry = activeLease(state, id, body, actorIdentity(actor), "execute");
       if (Date.parse(entry.lease.expiresAt) <= now().getTime())
         conflict("执行器租约已过期。");
-      const config = await loadConsoleConfiguration(root);
+      const config = await loadConfig();
       if (entry.task.payload.repo !== config.project.repo)
         conflict("任务仓库已变化。");
       return advanced.gate(config.project, entry);
@@ -756,7 +756,7 @@ export function createHealingService({
         let durable = false;
         if (advanced.enabled) {
           try {
-            const config = await loadConsoleConfiguration(root);
+            const config = await loadConfig();
             if (config.project.repo === entry.task.payload.repo) {
               await advanced.persistWorker(
                 config.project,
@@ -777,7 +777,7 @@ export function createHealingService({
       }
     },
     async workbenchRecords(query) {
-      const config = await loadConsoleConfiguration(root);
+      const config = await loadConfig();
       return listWorkbenchRecords(
         (await store.read()).workbenchRecords,
         config.project,
@@ -836,7 +836,7 @@ export function createHealingService({
     },
     ...ciVerification,
     async snapshot() {
-      const config = await loadConsoleConfiguration(root);
+      const config = await loadConfig();
       config.integrations = await integrations();
       const time = now();
       let outcome;

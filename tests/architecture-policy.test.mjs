@@ -4,7 +4,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Linter } from "eslint";
-import repoBoundaries from "../scripts/eslint/repo-boundaries.mjs";
+import repoBoundaries, {
+  HUB_LAYERS,
+  WORKER_LAYERS,
+} from "../scripts/eslint/repo-boundaries.mjs";
 import { observationStages } from "../apps/healing-hub/src/workbench-observation.mjs";
 import { stageLabels } from "../apps/console/public/workbench-model.js";
 
@@ -37,17 +40,51 @@ async function allProductionFiles() {
   return files;
 }
 
-function extractRelativeImports(source) {
+const astLinter = new Linter({ configType: "flat" });
+
+function extractRelativeImportsAst(source, filename) {
   const specs = [];
-  const stripped = source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "");
-  for (const match of stripped.matchAll(
-    /(?:^|[;\n])\s*(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["'](\.[^"']+)["']/gm,
-  ))
-    specs.push(match[1]);
-  for (const match of stripped.matchAll(/\bimport\(\s*["'](\.[^"']+)["']\s*\)/g))
-    specs.push(match[1]);
+  const collect = (node) => {
+    if (!node) return;
+    let value = null;
+    if (node.type === "Literal" && typeof node.value === "string")
+      value = node.value;
+    else if (
+      node.type === "TemplateLiteral" &&
+      node.expressions.length === 0 &&
+      node.quasis.length === 1
+    )
+      value = node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
+    if (value && value.startsWith("."))
+      specs.push(value.replace(/[?#][\s\S]*$/, ""));
+  };
+  astLinter.verify(
+    source,
+    [
+      {
+        files: ["**/*.{js,mjs,cjs}"],
+        languageOptions: { ecmaVersion: "latest", sourceType: "module" },
+        plugins: {
+          collector: {
+            rules: {
+              imports: {
+                create() {
+                  return {
+                    ImportDeclaration: (n) => collect(n.source),
+                    ExportNamedDeclaration: (n) => collect(n.source),
+                    ExportAllDeclaration: (n) => collect(n.source),
+                    ImportExpression: (n) => collect(n.source),
+                  };
+                },
+              },
+            },
+          },
+        },
+        rules: { "collector/imports": "error" },
+      },
+    ],
+    { filename },
+  );
   return specs;
 }
 
@@ -94,7 +131,7 @@ function findCycles(graph) {
   return cycles;
 }
 
-test("production module graph has zero circular dependencies", async () => {
+test("production module graph (AST-extracted) has zero circular dependencies", async () => {
   const files = await allProductionFiles();
   const known = new Set(files.map(toPosix));
   const graph = new Map();
@@ -102,7 +139,7 @@ test("production module graph has zero circular dependencies", async () => {
     const own = toPosix(file);
     const source = await readFile(file, "utf8");
     const edges = [];
-    for (const spec of extractRelativeImports(source)) {
+    for (const spec of extractRelativeImportsAst(source, file)) {
       const target = toPosix(resolve(dirname(file), spec));
       if (known.has(target)) edges.push(target);
     }
@@ -113,6 +150,35 @@ test("production module graph has zero circular dependencies", async () => {
     [],
     "Circular dependency detected in production modules",
   );
+});
+
+test("AST import extractor handles comments, /* in strings, query suffixes, and static template imports", () => {
+  const sample = `
+    const s = "/* not a comment";
+    import {
+      a, // don't break
+    } from "./one.mjs?v=2";
+    const t = "*/";
+    export * from "./two.mjs#hash";
+    const dyn = () => import(\`./three.mjs\`);
+    export { s, a, t, dyn };
+  `;
+  assert.deepEqual(extractRelativeImportsAst(sample, "sample.mjs"), [
+    "./one.mjs",
+    "./two.mjs",
+    "./three.mjs",
+  ]);
+});
+
+test("every Hub and Worker module is exhaustively classified in repo-boundaries.mjs", async () => {
+  const actualHub = (
+    await listJsFiles(join(repoRoot, "apps/healing-hub/src"))
+  ).map(toPosix);
+  const actualWorker = (
+    await listJsFiles(join(repoRoot, "apps/healing-worker/src"))
+  ).map(toPosix);
+  assert.deepEqual(Object.keys(HUB_LAYERS).sort(), actualHub);
+  assert.deepEqual(Object.keys(WORKER_LAYERS).sort(), actualWorker);
 });
 
 test("SSOT guards prevent re-introducing duplicated security matchers, loopback lists, or stage maps", async () => {
@@ -137,7 +203,10 @@ test("SSOT guards prevent re-introducing duplicated security matchers, loopback 
         `${rel} hand-rolls a loopback list; import from packages/framework/src/network.mjs`,
       );
     }
-    if (rel.startsWith("apps/console/public/") && rel !== "apps/console/public/workbench-model.js") {
+    if (
+      rel.startsWith("apps/console/public/") &&
+      rel !== "apps/console/public/workbench-model.js"
+    ) {
       assert.doesNotMatch(
         source,
         /\bconst\s+stages\s*=\s*\{\s*worker\s*:/,
@@ -169,7 +238,7 @@ test("core backend modules stay below God-module complexity thresholds", async (
   }
 });
 
-test("repo-boundaries ESLint rule rejects cross-layer violations and permits canonical dependencies", () => {
+test("repo-boundaries ESLint rule rejects cross-layer violations, bypass attempts, and permits canonical dependencies", () => {
   const linter = new Linter({ configType: "flat" });
   const lint = (relPath, code) =>
     linter.verify(
@@ -178,37 +247,131 @@ test("repo-boundaries ESLint rule rejects cross-layer violations and permits can
         {
           files: ["**/*.{js,mjs,cjs}"],
           languageOptions: { ecmaVersion: "latest", sourceType: "module" },
-          plugins: { "repo-architecture": { rules: { boundaries: repoBoundaries } } },
+          plugins: {
+            "repo-architecture": { rules: { boundaries: repoBoundaries } },
+          },
           rules: { "repo-architecture/boundaries": "error" },
         },
       ],
       { filename: join(repoRoot, relPath) },
     );
 
-  // Forbidden cases
+  // Forbidden cases (including layer inversions and bypass attempts)
   for (const [relPath, code] of [
-    ["packages/framework/src/candidate.mjs", 'import x from "../../../apps/healing-hub/src/console-store.mjs"; export { x };'],
-    ["apps/healing-hub/src/console-service.mjs", 'import x from "../../healing-worker/src/config.mjs"; export { x };'],
-    ["apps/healing-worker/src/runtime.mjs", 'import x from "../../healing-hub/src/console-service.mjs"; export { x };'],
-    ["apps/healing-hub/src/console-domain.mjs", 'import x from "./console-service.mjs"; export { x };'],
-    ["apps/healing-hub/src/worker-protocol.mjs", 'import x from "./console-server.mjs"; export { x };'],
-    ["apps/healing-worker/src/workspace-safety.mjs", 'import x from "./workspace.mjs"; export { x };'],
-    ["apps/console/public/model.js", 'import fs from "node:fs"; export { fs };'],
-    ["apps/console/public/model.js", 'import x from "../../../packages/framework/src/candidate.mjs"; export { x };'],
-    ["apps/healing-hub/src/console-server.mjs", 'import x from "../../console/public/app.js"; export { x };'],
+    [
+      "packages/framework/src/candidate.mjs",
+      'import x from "../../../apps/healing-hub/src/console-store.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-service.mjs",
+      'import x from "../../healing-worker/src/config.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-service.mjs",
+      'import x from "./http-transport.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import x from "./console-service.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import x from "./http-transport.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/github-verification.mjs",
+      'import x from "./console-server.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/worker-protocol.mjs",
+      'import x from "./console-server.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-worker/src/runtime.mjs",
+      'import x from "../../healing-hub/src/console-service.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-worker/src/github-publisher.mjs",
+      'import x from "./workspace.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-worker/src/workspace-safety.mjs",
+      'import x from "./workspace.mjs"; export { x };',
+    ],
+    [
+      "apps/console/public/monitoring-model.js",
+      'import x from "./app.js"; export { x };',
+    ],
+    [
+      "apps/console/public/model.js",
+      'import fs from "node:fs"; export { fs };',
+    ],
+    [
+      "apps/console/public/model.js",
+      'import x from "../../../packages/framework/src/candidate.mjs"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-server.mjs",
+      'import x from "../../console/public/app.js"; export { x };',
+    ],
+    // Specifier bypass attempts: query suffix, template literal, dynamic import, file://, absolute path
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import x from "./console-service.mjs?v=1"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'export const load = () => import(`./console-service.mjs`);',
+    ],
+    [
+      "apps/console/public/model.js",
+      'export const load = (p) => import(p);',
+    ],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import x from "file:///etc/passwd"; export { x };',
+    ],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import x from "/etc/passwd"; export { x };',
+    ],
   ]) {
     const messages = lint(relPath, code);
-    assert.equal(messages.length, 1, `Expected boundary error for ${relPath}: ${code}`);
+    assert.equal(
+      messages.length,
+      1,
+      `Expected boundary error for ${relPath}: ${code}`,
+    );
     assert.equal(messages[0].ruleId, "repo-architecture/boundaries");
   }
 
   // Allowed canonical cases
   for (const [relPath, code] of [
-    ["apps/healing-hub/src/console-domain.mjs", 'import { matchesProtectedPath } from "../../../packages/framework/src/candidate.mjs"; export { matchesProtectedPath };'],
-    ["apps/healing-worker/src/config.mjs", 'import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs"; export { isHttpsOrLoopbackHttp };'],
-    ["apps/healing-hub/src/console-domain.mjs", 'import { exportMonitoringConfig } from "../../console/public/monitoring-model.js"; export { exportMonitoringConfig };'],
-    ["apps/console/public/workbench-trace.js", 'import { stageLabels } from "./workbench-model.js"; export { stageLabels };'],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import { matchesProtectedPath } from "../../../packages/framework/src/candidate.mjs"; export { matchesProtectedPath };',
+    ],
+    [
+      "apps/healing-worker/src/config.mjs",
+      'import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs"; export { isHttpsOrLoopbackHttp };',
+    ],
+    [
+      "apps/healing-hub/src/console-domain.mjs",
+      'import { exportMonitoringConfig } from "../../console/public/monitoring-model.js"; export { exportMonitoringConfig };',
+    ],
+    [
+      "apps/healing-hub/src/console-server.mjs",
+      'import { json } from "./http-transport.mjs"; export { json };',
+    ],
+    [
+      "apps/console/public/workbench-trace.js",
+      'import { stageLabels } from "./workbench-model.js"; export { stageLabels };',
+    ],
   ]) {
-    assert.deepEqual(lint(relPath, code), [], `Unexpected boundary error for ${relPath}: ${code}`);
+    assert.deepEqual(
+      lint(relPath, code),
+      [],
+      `Unexpected boundary error for ${relPath}: ${code}`,
+    );
   }
 });
