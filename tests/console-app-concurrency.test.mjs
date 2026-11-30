@@ -9,6 +9,7 @@ import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins
 import {
   pages,
   renderCreate,
+  renderShell,
   renderTaskDetail,
 } from "../apps/console/public/views.js";
 
@@ -108,7 +109,7 @@ function harness(fetch) {
     createMonitoringController: controller,
     createCiController,
     createJenkinsWorkspaceController,
-    createWorkbenchController,
+    createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
     renderCreate,
@@ -171,6 +172,72 @@ function harness(fetch) {
     toastMessages: context.toastMessages,
   };
 }
+
+test("the task inspector reads durable Worker observations after a Hub restart", async () => {
+  const taskId = "93e56dd6-8496-477b-9133-d3066a0469b2";
+  const current = snapshot();
+  current.tasks.push({
+    task: { id: taskId, metadata: {}, payload: {} },
+    title: "历史构建",
+    status: { status: "failed" },
+    trace: [],
+    diff: [],
+  });
+  const row = { task: taskId, source: "worker", agent: "worker", attempt: "older", state: "observed" };
+  const items = [
+    { ...row, stage: "worker-resource", sequence: 1, observedAt: "2026-11-29T15:09:01.000Z", resource: { rssBytes: 1048576, cpuMs: 10 } },
+    { ...row, stage: "model-usage", sequence: 2, observedAt: "2026-11-29T15:09:02.000Z", usage: { input: 21, output: 17, cached: 0, total: 38 } },
+    { ...row, stage: "worker-resource", sequence: 3, observedAt: "2026-11-29T15:09:03.000Z", resource: { rssBytes: 2097152, cpuMs: 25 } },
+    { ...row, task: "another-task", stage: "model-usage", sequence: 4, observedAt: "2026-11-29T15:09:04.000Z", usage: { total: 123456 } },
+  ];
+  const requested = [];
+  const app = harness(async (path) => {
+    requested.push(path);
+    return json({ items, durable: true, completeness: "partial", hasMore: false });
+  });
+  app.setSnapshot(current);
+  app.state.traceSelected = taskId;
+  app.go("trace");
+  assert.deepEqual(requested, [`/api/healing/advanced/trace?workflow=${taskId}`]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const html = renderShell({ ...app.state, loading: false, traceSpan: "older:model-usage:2" });
+  assert.match(html, /合计 Token<\/dt><dd class="mono">38<\/dd>/);
+  assert.match(html, /RSS 内存/);
+  assert.match(html, /CPU 累计时间/);
+  assert.equal((html.match(/class="trace-resource-chart"/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /123456/);
+});
+
+test("selecting a different run aborts the previous trace history read", async () => {
+  const pending = deferred();
+  const requests = [];
+  const app = harness((path, { signal }) => {
+    requests.push({ path, signal });
+    if (requests.length === 1) return pending.promise;
+    return Promise.resolve(json({ items: [], durable: true, hasMore: false }));
+  });
+  const current = snapshot();
+  current.tasks = ["first", "second"].map((id) => ({
+    task: { id, metadata: {}, payload: {} },
+    title: id,
+    status: { status: "failed" },
+    trace: [],
+    diff: [],
+  }));
+  app.setSnapshot(current);
+  app.state.traceSelected = "first";
+  app.go("trace");
+  clickAction(app, "trace-select", "second");
+  assert.deepEqual(requests.map(({ path }) => path), [
+    "/api/healing/advanced/trace?workflow=first",
+    "/api/healing/advanced/trace?workflow=second",
+  ]);
+  assert.equal(requests[0].signal.aborted, true);
+  pending.resolve(json({ error: { code: "AUTH_REQUIRED", message: "stale response" } }, 401));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(app.state.authRequired, false);
+  assert.equal(app.state.traceSelected, "second");
+});
 
 test("a refresh started before login cannot restore an unauthorized state", async () => {
   const oldRead = deferred();

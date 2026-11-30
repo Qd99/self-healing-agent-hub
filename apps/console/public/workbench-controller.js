@@ -28,9 +28,20 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   async function sync(force=false){
     const w=ensure();
-    if(!w||(w.view==="trace"&&!isAdvanced(w.tab))||!usable()||state.pendingAction)return;
+    if(!w||!usable()||state.pendingAction)return;
+    const taskTrace = w.view === "trace" && w.tab === "trace";
+    const selected = taskTrace && state.snapshot.tasks.find(({ task }) => task.id === state.traceSelected);
+    const historyTask = selected && !selected.observation?.events?.length ? selected.task.id : "";
+    const historyChanged = taskTrace && w.traceTaskId !== historyTask;
+    if (historyChanged) {
+      generation++;
+      request?.abort();
+      request = undefined;
+      Object.assign(w, { traceTaskId: historyTask, data: null, loading: false, error: "", loadedAt: 0 });
+    }
+    if (taskTrace && !historyTask) return;
     const active=typeof document!=="undefined"?document.activeElement:null;
-    if(!force&&(w.loading||w.draft||w.reviewDraft.note||Object.keys(w.advancedDraft||{}).length||w.advancedUntil!==null||active?.matches?.("input,textarea,select,[contenteditable='true']")||now()-w.loadedAt<30000))return;
+    if(!force&&!historyChanged&&(w.loading||w.draft||w.reviewDraft.note||Object.keys(w.advancedDraft||{}).length||w.advancedUntil!==null||active?.matches?.("input,textarea,select,[contenteditable='true']")||now()-w.loadedAt<30000))return;
     const g=++generation;
     request?.abort();
     const controller=new AbortController();
@@ -38,7 +49,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     const read=(kind,params)=>api.readWorkbench(kind,params,{signal:controller.signal});
     w.loading=true;w.error="";render();
     try{
-      if(isAdvanced(w.tab)){
+      if (taskTrace) {
+        const data = await api.readAdvanced("trace", { workflow: historyTask }, { signal: controller.signal });
+        if (isCurrent(w,g)) w.data = data;
+      } else if(isAdvanced(w.tab)){
         const config=await api.readAdvanced("profiles",{},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedProfiles=config;
         if(!config.enabled){w.data=null;return;}
         const kind=["advanced-jobs","advanced-evaluations","advanced-radar"].includes(w.tab)?"jobs":w.tab.slice(9);
@@ -81,6 +95,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       }
     }catch(error){
       if(!isCurrent(w,g)||error.name==="AbortError")return;
+      if (taskTrace && error.code === "ADVANCED_DISABLED") {
+        w.data = null;
+        return;
+      }
       w.error=error.message||"读取未完成。";
       if(error.status===401){requireAuthentication(error);render();return;}
     }finally{

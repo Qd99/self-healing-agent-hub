@@ -299,12 +299,12 @@ function refreshDetail() {
 function refreshCreate() {
   if (createDialog.open) createDialog.innerHTML = renderCreate(state);
 }
-function refreshWorkspace({ refreshJenkins = false } = {}) {
+function refreshWorkspace({ manualRefresh = false } = {}) {
   render();
   refreshDetail();
   refreshCreate();
-  void workbenchController.sync();
-  jenkinsController.sync(refreshJenkins);
+  void workbenchController.sync(state.view === "trace" && manualRefresh);
+  jenkinsController.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -602,7 +602,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     if (seq === loadSequence) {
       state.loading = false;
       state.refreshing = false;
-      refreshWorkspace({ refreshJenkins: !background });
+      refreshWorkspace({ manualRefresh: !background });
     }
   }
 }
@@ -855,6 +855,7 @@ document.addEventListener("click", (event) => {
       void navigator.clipboard?.writeText(String(id ?? "")).catch(() => {});
     }
     render();
+    if (action === "trace-select") void workbenchController.sync();
     document.getElementById(button.id)?.focus({ preventScroll: true });
   } else if (action === "open-task") openTask(id, tab);
   else if (action === "close-detail") closeDetail();
