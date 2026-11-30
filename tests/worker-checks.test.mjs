@@ -424,3 +424,15 @@ test("cleanup remains recoverable if clearing the durable resource fails after r
   assert.equal(docker.containers.size, 0);
   await runner.recover(durable);
 });
+
+test("check runner forwards a bounded custom memory budget and rejects invalid values", async () => {
+  const { calls, runCommand } = createDockerTransport();
+  const runner = createCheckRunner({ runCommand });
+  await runner({ ...checkSpec, memory: "2g" });
+  const createCall = calls.find((c) => c.args[0] === "create");
+  assert.ok(createCall.args.includes("--memory=2g"));
+  await assert.rejects(
+    runner({ ...checkSpec, memory: "8g" }),
+    /Invalid Docker check configuration/,
+  );
+});

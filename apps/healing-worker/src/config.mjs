@@ -80,7 +80,11 @@ export function resolveConfig(
     ["endpoint", "model", "tokenEnv", "contextPaths", "timeoutMs"],
     "model",
   );
-  object(c.checks, ["image", "commands", "timeoutMs", "prepare"], "checks");
+  object(
+    c.checks,
+    ["image", "commands", "timeoutMs", "prepare", "memory"],
+    "checks",
+  );
   c.github ??= {};
   object(c.github, ["tokenEnv"], "github");
   c.publish ??= { enabled: false };
@@ -138,6 +142,13 @@ export function resolveConfig(
     if (!Array.isArray(argv) || !argv.length || argv.length > 50)
       fail("checks argv");
     argv.forEach((x) => text(x, "checks argv"));
+  }
+  if (c.checks.memory !== undefined) {
+    if (
+      typeof c.checks.memory !== "string" ||
+      !/^(?:[1-9]\d{2,3}m|[1-4]g)$/.test(c.checks.memory)
+    )
+      fail("checks.memory");
   }
   if (c.checks.prepare !== undefined) {
     object(c.checks.prepare, ["argv", "timeoutMs", "image"], "checks.prepare");

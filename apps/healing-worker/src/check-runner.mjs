@@ -33,11 +33,7 @@ const uncertain = (cause) =>
 const unavailable = () => new Error("Docker check could not start");
 
 export function validateCheckResource(resource) {
-  if (
-    !resource ||
-    resource.version !== 1 ||
-    !UUID.test(resource.runId ?? "")
-  )
+  if (!resource || resource.version !== 1 || !UUID.test(resource.runId ?? ""))
     throw uncertain();
   // `kind` was added with dependency preparation; journals written before it
   // only ever contained check containers.
@@ -150,11 +146,19 @@ export function createCheckRunner({ runCommand = defaultRunCommand } = {}) {
       kind = "check",
       network = "none",
       env = {},
+      memory,
     },
     { signal, assertActive, onResource } = {},
   ) {
     if (typeof image !== "string" || !/^\S+@sha256:[a-f0-9]{64}$/.test(image))
       throw new Error("Docker image must be pinned by digest");
+    if (
+      memory !== undefined &&
+      (kind !== "check" ||
+        typeof memory !== "string" ||
+        !/^(?:[1-9]\d{2,3}m|[1-4]g)$/.test(memory))
+    )
+      throw new Error("Invalid Docker check configuration");
     if (
       !["check", "prepare"].includes(kind) ||
       !["none", "bridge"].includes(network) ||
@@ -177,6 +181,7 @@ export function createCheckRunner({ runCommand = defaultRunCommand } = {}) {
     )
       throw new Error("Invalid Docker check configuration");
     const budget = BUDGETS[kind];
+    const memoryLimit = memory ?? budget.memory;
     const active = async () => {
       signal?.throwIfAborted();
       await assertActive?.();
@@ -211,7 +216,7 @@ export function createCheckRunner({ runCommand = defaultRunCommand } = {}) {
         "--security-opt=no-new-privileges",
         "--read-only",
         "--cpus=" + budget.cpus,
-        "--memory=" + budget.memory,
+        "--memory=" + memoryLimit,
         "--pids-limit=" + budget.pids,
         "--user",
         process.getuid() + ":" + process.getgid(),

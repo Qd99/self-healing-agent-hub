@@ -458,6 +458,7 @@ export function createWorkspaceEngine(
             argv: config.checks.commands[id],
             image: config.checks.image,
             timeoutMs: config.checks.timeoutMs ?? 120000,
+            ...(config.checks.memory ? { memory: config.checks.memory } : {}),
           },
           {
             signal: options.signal,
@@ -493,11 +494,29 @@ export function createWorkspaceEngine(
     }
     return records;
   }
-  async function context(cwd, safety) {
+  function extractFailurePaths(failures) {
+    const candidates = [];
+    const seen = new Set();
+    for (const record of failures ?? []) {
+      if (record.exitCode === 0) continue;
+      const text = `${record.stdout ?? ""}\n${record.stderr ?? ""}`;
+      for (const match of text.matchAll(
+        /(?:\/workspace\/|\.\/)?([A-Za-z0-9_.\-[\]/]+\.[A-Za-z0-9_-]+)/g,
+      )) {
+        const cleaned = match[1].replace(/^\.\//, "");
+        if (!cleaned || seen.has(cleaned)) continue;
+        seen.add(cleaned);
+        candidates.push(cleaned);
+      }
+    }
+    return candidates;
+  }
+  async function context(cwd, safety, failures = [], signal) {
     const paths = config.model.contextPaths ?? [];
     if (!Array.isArray(paths) || paths.length > 20)
       throw new Error("Model context path limit exceeded");
     const result = [];
+    const included = new Set();
     let size = 0;
     for (const path of paths) {
       safePath(path, safety);
@@ -506,7 +525,32 @@ export function createWorkspaceEngine(
       size += value.length;
       if (size > 128 * 1024)
         throw new Error("Model context byte limit exceeded");
+      included.add(path);
       result.push({ path, content: textFile(value) });
+    }
+    const inferred = extractFailurePaths(failures);
+    if (inferred.length && result.length < 20) {
+      const tracked = new Set(
+        (await git(cwd, ["ls-files", "-z"], signal))
+          .split("\0")
+          .filter(Boolean),
+      );
+      for (const path of inferred) {
+        if (result.length >= 20) break;
+        if (included.has(path) || !tracked.has(path)) continue;
+        try {
+          safePath(path, safety);
+          await regularAncestors(cwd, path);
+          const value = await readFile(join(cwd, path));
+          if (size + value.length > 128 * 1024) continue;
+          const content = textFile(value);
+          size += value.length;
+          included.add(path);
+          result.push({ path, content });
+        } catch {
+          // Best-effort inferred context never bypasses safety or crashes diagnosis.
+        }
+      }
     }
     return result;
   }
@@ -760,7 +804,7 @@ export function createWorkspaceEngine(
                 commitSha: task.commitSha,
               },
               failures: before,
-              context: await context(cwd, safety),
+              context: await context(cwd, safety, before, options.signal),
               ...(claim.context?.knowledge?.items?.length
                 ? {
                     engineeringKnowledge: {

@@ -499,3 +499,42 @@ for (const path of [
     );
   });
 }
+
+test("baseline failure output auto-loads referenced tracked files into model context without exposing credentials", async (t) => {
+  let receivedContext = null;
+  let runCount = 0;
+  const f = await fixture(t, {
+    generate: async ({ context }) => {
+      receivedContext = context;
+      return {
+        summary: "Fix broken value referenced in check output",
+        changes: [{ path: "value.txt", content: "fixed\n" }],
+      };
+    },
+    runCheck: async ({ cwd }) => {
+      const current = await readFile(join(cwd, "value.txt"), "utf8");
+      if (runCount++ === 0 || current !== "fixed\n") {
+        return {
+          exitCode: 1,
+          stdout:
+            "/workspace/value.txt(1,1): error TS1234: broken\n./.env:1: secret\nmissing/nope.ts:2:1\n",
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "ok\n", stderr: "" };
+    },
+  });
+  await writeFile(join(f.repo, ".env"), "SECRET_KEY=do-not-leak\n");
+  f.git("add", ".");
+  f.git("commit", "-qm", "add tracked secret fixture");
+  moveBase(f);
+  f.config.model.contextPaths = [];
+  const d = await f.engine.diagnose(f.claim);
+  assert.deepEqual(
+    receivedContext.map((item) => item.path),
+    ["value.txt"],
+  );
+  assert.equal(receivedContext[0].content, "later\n");
+  assert.equal(d.diff.length, 1);
+  assert.equal(d.diff[0].path, "value.txt");
+});
