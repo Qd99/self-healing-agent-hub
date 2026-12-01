@@ -153,8 +153,20 @@
   width: 100%;
   min-width: 0;
 }
+.rw-pr-filters {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
 .rw-pr-filters .rw-search {
+  width: 212px;
   flex: 0 1 212px;
+}
+.rw-pr-filters > .ui-select {
+  min-width: 100px;
+}
+.rw-search.ui-search {
+  border: 1px solid var(--line);
+  background: var(--surface);
 }
 .rw-result-list {
   max-height: 680px;
