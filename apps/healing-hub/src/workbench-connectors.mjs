@@ -75,6 +75,7 @@ export function createWorkbenchConnectors({
   // once so a per-request path never touches the filesystem.
   const githubToken = readSecret(env, "HUB_GITHUB_READ_TOKEN");
   const zentaoToken = readSecret(env, "HUB_ZENTAO_TOKEN");
+  let lastIssuePage;
   function clean(v, max = 4000) {
     let s = typeof v === "string" ? v : "";
     for (const secret of [githubToken, zentaoToken, grafanaToken])
@@ -96,7 +97,7 @@ export function createWorkbenchConnectors({
     observedAt: new Date(clock()).toISOString(),
     ...data,
   });
-  function github(snapshot) {
+  function github(snapshot, maxTimeoutMs) {
     if (env.HUB_GITHUB_READ_ENABLED !== "1") unavailable();
     const repo = snapshot.project.repo;
     if (!isGithubWorkspaceRepo(repo)) invalid();
@@ -111,6 +112,7 @@ export function createWorkbenchConnectors({
       headers,
       fetchImpl,
       maxBytes: githubMaxBytes,
+      maxTimeoutMs,
       classifyHttpStatus: (status) => [401, 403, 404, 429].includes(status),
     });
     let quota = null,
@@ -118,10 +120,10 @@ export function createWorkbenchConnectors({
     return {
       base: "https://api.github.com/repos/" + repo,
       close: reader.close,
-      async get(url) {
+      async get(url, options) {
         if (rateError) throw rateError;
         try {
-          const response = await reader.get(url);
+          const response = await reader.get(url, options);
           if (!rateError) quota = response.rateLimit ?? quota;
           return response;
         } catch (error) {
@@ -185,7 +187,11 @@ export function createWorkbenchConnectors({
     const page = pos(p.get("page") || 1, githubWorkspace.maxPage),
       state = p.get("state") || "open";
     if (!["all", "open", "closed"].includes(state)) invalid();
-    const { base, get, close, describe } = github(snapshot);
+    const issues = kind === "issue";
+    const { base, get, close, describe } = github(
+      snapshot,
+      issues ? githubWorkspace.issueListReadTimeoutMs : undefined,
+    );
     try {
       const url = endpoint(base, kind === "pr" ? "/pulls" : "/issues");
       url.search = new URLSearchParams({
@@ -195,13 +201,19 @@ export function createWorkbenchConnectors({
         sort: "updated",
         direction: "desc",
       }).toString();
-      const { data, link } = await get(url);
+      const cached =
+        issues && lastIssuePage?.url === url.href ? lastIssuePage : null;
+      const { data, link, etag, notModified } = await get(url, {
+        etag: cached?.etag,
+      });
+      if (notModified) return describe(cached.value);
       // GitHub issues pages include PRs. Do not claim filtered totals.
-      return describe({
+      const rows = githubPageRows(data);
+      const value = {
         page,
         pageSize: githubWorkspace.pageSize,
         hasMore: nextPage(link),
-        items: githubPageRows(data)
+        items: rows
           .filter((x) => kind === "pr" || !x?.pull_request)
           .map((x) => ({
             ...summary(x),
@@ -215,7 +227,19 @@ export function createWorkbenchConnectors({
                 }
               : {}),
           })),
-      });
+      };
+      if (issues) {
+        // A 304 can omit Link. Only reuse a short final page whose
+        // unfiltered rows would change if another page became available.
+        lastIssuePage =
+          !value.hasMore &&
+          rows.length < value.pageSize &&
+          etag &&
+          etag.length <= 256
+            ? { url: url.href, etag, value }
+            : undefined;
+      }
+      return describe(value);
     } finally {
       close();
     }

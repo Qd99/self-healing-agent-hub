@@ -290,6 +290,7 @@ const nullableInteger = (value) => value === null || integer(value);
 export const githubWorkspace = Object.freeze({
   pageSize: 20,
   maxPage: 100,
+  issueListReadTimeoutMs: 18_000,
   scope: "single-page",
   reviews: Object.freeze([
     "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING", "unknown",

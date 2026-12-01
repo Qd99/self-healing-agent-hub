@@ -5,6 +5,7 @@ import {
   upstreamError,
 } from "../apps/healing-hub/src/bounded-json.mjs";
 import { createWorkbenchConnectors } from "../apps/healing-hub/src/workbench-connectors.mjs";
+import { createApiClient } from "../apps/console/public/api-client.js";
 
 const p = { id: "a", repo: "owner/repo" };
 
@@ -24,6 +25,137 @@ const githubPage = (bodies) =>
     labels: [],
     body,
   }));
+
+test("the browser and Hub finish an Issues list whose body takes over ten seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const headers = { "Content-Type": "application/json" };
+  const connector = createWorkbenchConnectors({
+    env: { HUB_GITHUB_READ_ENABLED: "1" },
+    fetchImpl: async () =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            const json = JSON.stringify(githubPage(["long body"]));
+            const encoder = new TextEncoder();
+            stream.enqueue(encoder.encode(json.slice(0, 5)));
+            setTimeout(() => {
+              stream.enqueue(encoder.encode(json.slice(5)));
+              stream.close();
+            }, 13000);
+          },
+        }),
+        { headers },
+      ),
+  });
+  const api = createApiClient({
+    fetch: async (path, { signal }) => {
+      assert.match(path, /\/github-issues\?page=1$/);
+      const upstream = connector
+        .read("github-issues", { project: p })
+        .then((data) => new Response(JSON.stringify(data), { headers }));
+      const disconnected = new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+      return Promise.race([upstream, disconnected]);
+    },
+  });
+  const result = api.readWorkbench("github-issues", { page: 1 });
+  const checked = result.then(({ items }) => assert.equal(items[0].number, 1));
+  t.mock.timers.tick(13000);
+  await checked;
+});
+
+test("a stalled Issues list still has a finite deadline and aborts the upstream read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let upstreamSignal;
+  const connector = createWorkbenchConnectors({
+    env: { HUB_GITHUB_READ_ENABLED: "1" },
+    fetchImpl: (_url, { signal }) => {
+      upstreamSignal = signal;
+      return new Promise(() => {});
+    },
+  });
+  const result = connector.read("github-issues", { project: p });
+  const rejected = assert.rejects(result, {
+    code: "UPSTREAM_UNAVAILABLE",
+    status: 502,
+  });
+  t.mock.timers.tick(17000);
+  assert.equal(upstreamSignal.aborted, false);
+  t.mock.timers.tick(3000);
+  await rejected;
+  assert.equal(upstreamSignal.aborted, true);
+});
+
+test("GitHub can revalidate an unchanged short Issues page without redownloading it", async () => {
+  const calls = [];
+  const etag = '"unchanged"';
+  let observed = Date.parse("2026-12-02T00:00:00Z");
+  let denied = false;
+  const connector = createWorkbenchConnectors({
+    env: { HUB_GITHUB_READ_ENABLED: "1" },
+    clock: () => observed,
+    fetchImpl: async (url, { headers }) => {
+      const tag = new Headers(headers).get("if-none-match");
+      calls.push([new URL(url).searchParams.get("page"), tag]);
+      if (denied) return new Response(null, { status: 403 });
+      if (tag === etag)
+        return new Response(null, {
+          status: 304,
+          headers: {
+            "X-RateLimit-Remaining": "99",
+            "X-RateLimit-Reset": "1796173200",
+          },
+        });
+      return new Response(JSON.stringify(githubPage(["body"])), {
+        headers: { ETag: etag },
+      });
+    },
+  });
+  const read = (page) =>
+    connector.read(
+      "github-issues",
+      { project: p },
+      new URLSearchParams({ page }),
+    );
+  const first = await read(1);
+  observed += 30000;
+  const next = await read(1);
+  assert.deepEqual(next.items, first.items);
+  assert.equal(next.sync.observedAt, new Date(observed).toISOString());
+  assert.equal(next.sync.rateLimit.remaining, 99);
+  assert.equal(next.hasMore, false);
+  denied = true;
+  await assert.rejects(read(1), { code: "GITHUB_FORBIDDEN", status: 403 });
+  denied = false;
+  await read(2);
+  assert.deepEqual(calls, [
+    ["1", null],
+    ["1", etag],
+    ["1", etag],
+    ["2", null],
+  ]);
+});
+
+test("a full Issues page still fetches its pagination metadata on each read", async () => {
+  let calls = 0;
+  const connector = createWorkbenchConnectors({
+    env: { HUB_GITHUB_READ_ENABLED: "1" },
+    fetchImpl: async (_url, { headers }) => {
+      assert.equal(new Headers(headers).get("if-none-match"), null);
+      const link =
+        '<https://api.github.com/repos/owner/repo/issues?page=2>; rel="next"';
+      return new Response(JSON.stringify(githubPage(Array(20).fill("body"))), {
+        headers: { ETag: '"page"', ...(++calls === 2 ? { Link: link } : {}) },
+      });
+    },
+  });
+  const read = () => connector.read("github-issues", { project: p });
+  assert.equal((await read()).hasMore, false);
+  assert.equal((await read()).hasMore, true);
+});
 
 test("reader rejects a body larger than its default budget", async () => {
   const reader = createJsonReader({

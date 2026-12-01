@@ -1,4 +1,4 @@
-import { existingOperations, existingPath, operations, validateExisting } from "./v20/api/contract.generated.js";
+import { existingOperations, existingPath, githubWorkspace, operations, validateExisting } from "./v20/api/contract.generated.js";
 
 const githubReads = Object.freeze({
   "github-issues": "githubIssues",
@@ -23,7 +23,7 @@ export class ConsoleApiError extends Error {
 
 export function createApiClient({
   fetch: fetchRequest = globalThis.fetch,
-  timeoutMs = 10000,
+  timeoutMs,
   validateResponse = () => {},
 } = {}) {
   let csrfToken = "";
@@ -53,6 +53,9 @@ export function createApiClient({
       });
     const generation = sessionGeneration;
     const controller = new AbortController();
+    const budgetMs = timeoutMs ?? (operationId === "githubIssues"
+      ? githubWorkspace.issueListReadTimeoutMs + 2_000
+      : 10_000);
     let timedOut = false;
     const abort = () => controller.abort();
     if (signal?.aborted) controller.abort();
@@ -60,7 +63,7 @@ export function createApiClient({
     const timeout = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    }, budgetMs);
     try {
       const headers = { Accept: "application/json" };
       if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -120,7 +123,7 @@ export function createApiClient({
         if (!timedOut) throw error;
         throw new ConsoleApiError(
           method === "GET"
-            ? "连接超过 10 秒，请检查管理服务。"
+            ? `连接超过 ${Math.ceil(budgetMs / 1000)} 秒，请检查管理服务。`
             : "请求结果尚未确认，请刷新后核对。",
           { code: "TIMEOUT" },
         );
