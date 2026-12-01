@@ -108,7 +108,7 @@ function harness() {
   };
 }
 const discussion = (html) =>
-  html.slice(html.indexOf('<section class="wb-section wb-discussion"'));
+  html.match(/<aside id="wb-discussion-content"[\s\S]*?<\/aside>/)?.[0] ?? "";
 
 test("discussion is collapsed by default, reveals bounded source data and preserves its open state", async () => {
   const h = harness();
@@ -119,7 +119,8 @@ test("discussion is collapsed by default, reveals bounded source data and preser
   const reads = h.requests.length;
   h.click("wb-discussion-toggle");
   const html = discussion(h.html());
-  assert.match(html, /aria-expanded="true"/);
+  assert.match(h.html(), /id="wb-discussion-toggle"[^>]*aria-expanded="true"/);
+  assert.doesNotMatch(html, /aria-label="讨论记录" hidden/);
   assert.match(html, /Discussion-body-sentinel/);
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /<img/);
@@ -127,7 +128,7 @@ test("discussion is collapsed by default, reveals bounded source data and preser
   assert.match(html, /当前评论页/);
   assert.equal(h.requests.length, reads);
   await h.tick();
-  assert.match(discussion(h.html()), /aria-expanded="true"/);
+  assert.match(h.html(), /id="wb-discussion-toggle"[^>]*aria-expanded="true"/);
 });
 
 test("discussion search matches author or body on this page without reading GitHub", async () => {
@@ -160,7 +161,7 @@ test("comment paging keeps filter and expansion for one item and selection clear
   h.input("no match");
   h.click("wb-comment-page", { page: "2" });
   await settle();
-  assert.match(discussion(h.html()), /aria-expanded="true"/);
+  assert.match(h.html(), /id="wb-discussion-toggle"[^>]*aria-expanded="true"/);
   assert.match(discussion(h.html()), /本页没有评论/);
   assert.match(discussion(h.html()), /value="no match"/);
   h.click("wb-select", { id: "8" });

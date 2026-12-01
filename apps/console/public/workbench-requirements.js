@@ -1,82 +1,61 @@
 import {
+  button,
+  canWrite,
   e,
+  empty,
+  label,
+  note,
+  options,
+  pager,
+  props,
+  prose,
+  section,
+  status,
+  time,
+  uiSearch,
   uiSelect,
   uiStatus,
-  note,
-  prose,
-  empty,
-  head,
-  section,
-  props,
-  search,
-  canWrite,
-  pick,
-  pager,
-  split,
-  status,
-  options,
-  time,
-  label,
-  button,
 } from "./workbench-view-kit.js";
+import { icon } from "./icons.js";
 import {
   githubWorkspace,
   isGithubWorkspaceRepo,
 } from "./v20/api/contract.generated.js";
-import { matchingText } from "./workbench-model.js";
-import { renderDiscussion } from "./workbench-discussion.js";
+import {
+  matchingText,
+  requirementSections,
+  workbenchTabs,
+} from "./workbench-model.js";
+import {
+  renderDiscussion,
+  renderDiscussionToggle,
+} from "./workbench-discussion.js";
+import {
+  prCoverage,
+  renderPrChecks,
+  renderPrFiles,
+  renderPrReviews,
+} from "./workbench-pr-reading.js";
 
-const checksIncomplete = (item) =>
-  item.checksState === "ready" &&
-  (item.checksTruncated || item.checksTotal == null);
+const sourceErrors = {
+  GITHUB_FORBIDDEN: "GitHub 拒绝读取",
+  GITHUB_NOT_VISIBLE: "GitHub 资源不可见",
+  GITHUB_SOURCE_CHANGED: "GitHub 来源已变化",
+  GITHUB_RATE_LIMITED: "GitHub 限流",
+  GITHUB_HEAD_CHANGED: "PR 提交正在变化",
+  WORKBENCH_UNCONFIGURED: "GitHub 未配置",
+};
 
-function prCoverage(item) {
-  if (!item) return [];
-  return [
-    ["审查记录", "reviews", item.reviewsHasMore],
-    ["HEAD 检查", "checks", checksIncomplete(item)],
-    ["变更文件", "files", item.filesHasMore],
-  ].map(([label, key, partial]) => {
-    const state = item[`${key}State`];
-    const rows = item[key];
-    if (state !== "ready" || !Array.isArray(rows))
-      return {
-        label,
-        value: state === "unbound" ? "未确认 HEAD" : "未读取",
-        missing: true,
-      };
-    const count = rows.length;
-    const total = key === "checks" ? item.checksTotal : null;
-    const countLabel =
-      Number.isSafeInteger(total) && total !== count
-        ? `${count} / ${total}`
-        : count;
-    const unknownTotal = key === "checks" && total == null;
-    return {
-      label,
-      value: `${countLabel} 条${partial ? " · 仅首页" : ""}${unknownTotal ? " · 总数未知" : ""}`,
-      partial,
-    };
-  });
-}
-
-function githubSyncPanel(w) {
+function githubSync(w) {
   const { data, detail, githubReadError: error, githubSyncOpen: open } = w;
   const detailFailed = error?.part === "detail";
   const observation = detailFailed
     ? (data?.sync ?? detail?.sync)
     : (detail?.sync ?? data?.sync);
   const quota = observation?.rateLimit;
-  const reasons = {
-    GITHUB_FORBIDDEN: "GitHub 拒绝读取",
-    GITHUB_NOT_VISIBLE: "GitHub 资源不可见",
-    GITHUB_SOURCE_CHANGED: "GitHub 来源已变化",
-    GITHUB_RATE_LIMITED: "GitHub 限流",
-    GITHUB_HEAD_CHANGED: "PR 提交正在变化",
-    WORKBENCH_UNCONFIGURED: "GitHub 未配置",
-  };
   const failed = error
-    ? (reasons[error.code] ?? (detailFailed ? "详情刷新失败" : "列表刷新失败"))
+    ? (sourceErrors[error.code] ??
+      (detailFailed ? "详情刷新失败" : "列表刷新失败"))
     : "";
   const stale = Boolean(error && (detailFailed ? detail : data || detail));
   const coverage = prCoverage(w.tab === "github-prs" ? detail?.item : null);
@@ -101,71 +80,229 @@ function githubSyncPanel(w) {
     page
       ? `第 ${page} 页${more ? (page < githubWorkspace.maxPage ? " · 有下一页" : " · 达到可读页数上限") : ""}`
       : "未读取";
-  return (
-    '<div class="wb-tools">' +
-    button(
+  return {
+    action: button(
       "同步状态",
       "wb-github-sync",
       `id="wb-github-sync" aria-expanded="${Boolean(open)}" aria-controls="wb-github-sync-panel"`,
-    ) +
-    button(
-      w.githubPaused ? "恢复自动更新" : "暂停自动更新",
-      "wb-github-pause",
-      'id="wb-github-pause"',
-    ) +
-    `<div class="wb-read-status" role="status">${uiStatus({ label: statusLabel, tone: failed || limited || missing || partial ? "warning" : "neutral" })}${w.githubPaused ? uiStatus({ label: "自动更新已暂停", tone: "warning" }) : ""}</div></div>` +
-    `<section id="wb-github-sync-panel" class="wb-reading ui-card" aria-labelledby="wb-github-sync"${open ? "" : " hidden"}>` +
-    (open
-      ? props([
-          ["来源实例", observation?.sourceInstanceId],
-          [
-            "自动更新",
-            w.githubPaused
-              ? "已暂停；手动刷新可读取一次"
-              : "空闲时约 30 秒轮询",
-          ],
-          ["列表范围", pageLabel(data?.page, data?.hasMore)],
-          [
-            "详情范围",
-            detail
-              ? `#${detail.item.number} · 评论${pageLabel(detail.page, detail.hasMore)}`
-              : "未读取",
-          ],
-          ...coverage.map(({ label, value }) => [label, value]),
-          ["列表观测（北京时间）", time(timestamp(data))],
-          ["详情观测（北京时间）", time(timestamp(detail))],
-          ["配额余量", quota?.remaining ?? "未报告"],
-          ["配额重置（北京时间）", time(quota?.resetAt)],
-        ]) +
-        note(
-          "配额来自所示快照最近一次报告；只读取当前查询页，不是全仓同步。暂停仅影响本页 GitHub 自动读取，任务快照仍正常更新。",
-        )
-      : "") +
-    "</section>"
+      "default",
+    ),
+    status: `<div class="wb-read-status" role="status">${uiStatus({ label: statusLabel, tone: failed || limited || missing || partial ? "warning" : "neutral" })}${w.githubPaused ? uiStatus({ label: "自动更新已暂停", tone: "warning" }) : ""}</div>`,
+    panel: `<section id="wb-github-sync-panel" class="rw-sync" aria-labelledby="wb-github-sync"${open ? "" : " hidden"}>${
+      open
+        ? props([
+            ["来源实例", observation?.sourceInstanceId],
+            [
+              "自动更新",
+              w.githubPaused
+                ? "已暂停；手动刷新可读取一次"
+                : "空闲时约 30 秒轮询",
+            ],
+            ["列表范围", pageLabel(data?.page, data?.hasMore)],
+            [
+              "详情范围",
+              detail
+                ? `#${detail.item.number} · 评论${pageLabel(detail.page, detail.hasMore)}`
+                : "未读取",
+            ],
+            ...coverage.map(({ label, value }) => [label, value]),
+            ["列表观测（北京时间）", time(timestamp(data))],
+            ["详情观测（北京时间）", time(timestamp(detail))],
+            ["配额余量", quota?.remaining ?? "未报告"],
+            ["配额重置（北京时间）", time(quota?.resetAt)],
+          ]) +
+          note(
+            "只读取当前查询页，不是全仓同步。暂停仅影响本页 GitHub 自动读取，任务快照仍正常更新。",
+          ) +
+          `<div class="rw-page-actions">${button(w.githubPaused ? "恢复自动更新" : "暂停自动更新", "wb-github-pause", 'id="wb-github-pause"', "default")}${button("刷新", "wb-refresh", 'id="wb-refresh"', "default", w.loading)}</div>`
+        : ""
+    }</section>`,
+  };
+}
+
+function repoLink(repo, label, path = "", className = "") {
+  if (!isGithubWorkspaceRepo(repo)) return "";
+  return `<a class="${className}" href="https://github.com/${e(repo)}${path}" target="_blank" rel="noopener noreferrer">${label}${icon("ArrowUpRight", 12)}</a>`;
+}
+
+function tabs(items, active, action, title, className = "") {
+  return `<div class="rw-tabs ${className}" role="group" aria-label="${title}">${items
+    .map(([id, text]) =>
+      button(
+        text,
+        action,
+        `id="${action}-${id}" data-tab="${id}" data-value="${id}" aria-pressed="${id === active}"`,
+      ),
+    )
+    .join("")}</div>`;
+}
+
+function matches(row, query) {
+  return matchingText(
+    [
+      `#${row.number}`,
+      row.title,
+      row.author,
+      row.headRef,
+      row.baseRef,
+      ...(row.labels || []),
+    ],
+    query,
   );
 }
 
-function githubOriginal(repo, number, pr) {
-  if (
-    !isGithubWorkspaceRepo(repo) ||
-    !Number.isSafeInteger(number) ||
-    number < 1
-  )
-    return "";
-  return `<a class="ui-button ui-button-ghost" href="https://github.com/${e(repo)}/${pr ? "pull" : "issues"}/${number}" target="_blank" rel="noopener noreferrer">GitHub 原文</a>`;
+function renderList(w, pr, controls) {
+  const rows = w.data?.items || [];
+  const shown = rows.filter((row) => matches(row, w.query));
+  const page = w.data?.page ?? w.page;
+  return `<header class="rw-list-head"><h2>${pr ? "Pull Requests" : "需求列表"}</h2>${w.data ? `<span class="wb-meta">${shown.length} / ${rows.length}（本页）</span>` : ""}</header>${pr ? "" : `<div class="rw-list-filter">${controls}</div>`}
+    <div class="rw-result-list">${
+      shown
+        .map((row) => {
+          const selected = Number(w.selected) === row.number;
+          return `<button type="button" class="rw-row" id="rw-result-${e(row.number)}" data-action="wb-select" data-id="${e(row.number)}" aria-pressed="${selected}"><span class="rw-row-number mono">#${e(row.number)}${row.headRef ? ` · ${e(row.headRef)}` : ""}</span><strong>${e(row.title)}</strong><span class="rw-row-meta">${status(row.draft ? "Draft" : row.state)}<span>${icon("MessageCircle", 13)}${e(row.comments ?? "—")}</span></span></button>`;
+        })
+        .join("") ||
+      (w.data
+        ? empty(
+            rows.length ? "本页没有匹配记录" : "本页没有记录",
+            !rows.length && !pr && w.data.hasMore
+              ? "GitHub 原始页可能包含 PR；可继续翻页。"
+              : "",
+          )
+        : empty(w.loading ? "正在读取 GitHub" : "尚未读取列表"))
+    }</div>
+    ${w.data ? pager(page, Boolean(w.data.hasMore && page < githubWorkspace.maxPage)) : ""}`;
 }
 
-export function renderRequirements(s, w) {
-  const data = w.data,
-    detail = w.detail,
-    item = detail?.item,
-    pr = w.tab === "github-prs";
-  const panel = s.mode === "live" ? githubSyncPanel(w) : "";
-  const rows = (data?.items || []).filter((x) => matchingText(x, w.query));
-  const page = data?.page ?? w.page;
+function issueReview(state, w, item) {
+  if (!w.reviews)
+    return section(
+      "本地三方评审账本",
+      note(w.loading ? "正在读取本地评审记录" : "尚未读取本地评审记录"),
+    );
+  const current = (w.reviews.items || []).filter(
+    ({ payload }) =>
+      payload.contractHash === item.contractHash &&
+      payload.baselineSha === item.baselineSha,
+  );
+  const draft = w.reviewDraft;
+  const cards = `<div class="wb-review-grid">${[
+    "product",
+    "development",
+    "testing",
+  ]
+    .map((role) => {
+      const entry = current.find(({ payload }) => payload.role === role);
+      return `<article><h3>${label(role)}</h3>${
+        entry
+          ? status(entry.payload.verdict) +
+            prose(entry.payload.note) +
+            note(`${entry.actor} · ${time(entry.at)} · v${entry.version}`)
+          : uiStatus({ label: "未记录" })
+      }</article>`;
+    })
+    .join("")}</div>`;
+  const form =
+    canWrite(state) &&
+    item.state === "open" &&
+    !item.bodyTruncated &&
+    !item.bodyRedacted
+      ? `<form id="wb-review-form" class="wb-form"><div class="wb-tools">${uiSelect({ id: "wb-role", label: "评审角色", value: draft.role, options: options(["product", "development", "testing"]) })}${uiSelect({ id: "wb-verdict", label: "结论", value: draft.verdict, options: options(["pass", "changes-required", "blocked"]) })}</div><label for="wb-review-note">评审意见</label><textarea id="wb-review-note" class="ui-textarea" rows="3" maxlength="4000" required>${e(draft.note)}</textarea><div class="row"><button class="ui-button ui-button-primary" type="submit"${w.loading || w.githubReadError ? " disabled" : ""}>保存人工评审记录</button><button type="button" class="ui-button ui-button-ghost" data-action="wb-cancel">清除草稿</button></div></form>`
+      : "";
+  return section(
+    "本地三方评审账本",
+    props([
+      ["正文指纹", item.contractHash],
+      ["仓库基线", item.baselineSha],
+    ]) +
+      cards +
+      note(
+        "单管理身份的角色记录不证明三位独立审查人。GitHub 标签与本地人工记录均不触发开发授权。",
+      ) +
+      form,
+  );
+}
+
+function renderDocument(item, pr) {
+  const body = section(
+    pr ? "变更说明" : "正文",
+    prose(item.body) +
+      (item.bodyTruncated || item.bodyRedacted
+        ? note(
+            "正文或标题不完整或已脱敏，需在 GitHub 阅读原文，禁止提交当前评审。",
+          )
+        : ""),
+  );
+  const facts = pr
+    ? [
+        ["当前 HEAD", item.headSha],
+        ["目标分支", item.baseRef],
+      ]
+    : [
+        ["编号", `#${item.number}`],
+        ["Issue 状态", label(item.state)],
+        ["标签", item.labels?.join(" · ") || "未提供"],
+        ["正文指纹", item.contractHash],
+        ["代码基线", item.baselineSha],
+      ];
+  return `<div class="rw-document-grid"><div class="rw-document">${body}${pr ? renderPrFiles(item) : ""}</div><aside class="rw-properties" aria-label="${pr ? "分支与提交" : "需求属性"}">${section(pr ? "分支与提交" : "需求属性", props(facts))}</aside></div>`;
+}
+
+function renderReader(state, w, pr, repo) {
+  const item = w.detail?.item;
+  if (!item)
+    return w.loading && w.selected
+      ? empty("正在读取详情", "可继续浏览或选择列表中的记录。")
+      : empty("选择需求或 PR", "查看实际正文、评论及评审记录。");
+  const sections = requirementSections(w.tab);
+  const active = sections.some(([id]) => id === w.requirementSection)
+    ? w.requirementSection
+    : "document";
+  const listItem = w.data?.items.find(
+    (row) =>
+      row.number === item.number &&
+      row.headSha?.toLowerCase() === item.headSha?.toLowerCase(),
+  );
+  const original =
+    Number.isSafeInteger(item.number) && item.number > 0
+      ? repoLink(
+          repo,
+          "GitHub 原文",
+          `/${pr ? "pull" : "issues"}/${item.number}`,
+          "rw-original",
+        )
+      : "";
+  const content =
+    active === "reviews"
+      ? pr
+        ? renderPrReviews(item)
+        : issueReview(state, w, item)
+      : active === "checks"
+        ? renderPrChecks(item)
+        : renderDocument(item, pr);
+  return `<header class="rw-reader-heading"><div class="rw-reader-kicker"><span class="mono">${pr ? "Pull request" : "Issue"} #${e(item.number)}</span>${status(item.draft ? "Draft" : item.state)}</div>
+    <h2>${e(item.title)}</h2><div class="rw-reader-meta">${e(item.author || "未知")} · ${time(item.updatedAt)}（北京时间） ${original}</div>
+    ${pr ? `<div class="rw-branches"><code>${e(listItem?.headRef || "未提供")}</code>${icon("ArrowRight", 13)}<code>${e(item.baseRef || "未提供")}</code></div>` : ""}</header>
+    ${tabs(sections, active, "wb-requirement-section", "阅读内容", "rw-reader-tabs")}
+    <div class="rw-reader-body">${content}</div>`;
+}
+
+export function renderRequirements(state, w) {
+  const repo = state.snapshot?.project?.repo;
+  const pr = w.tab === "github-prs";
+  const sync =
+    state.mode === "live"
+      ? githubSync(w)
+      : { action: "", status: "", panel: "" };
   const controls =
-    '<div class="wb-tools">' +
-    search(w) +
+    uiSearch({
+      id: "wb-search",
+      value: w.query,
+      label: "搜索当前页",
+      placeholder: pr ? "搜索 PR / 分支…" : "搜索需求 / ID…",
+      className: "rw-search",
+    }) +
     uiSelect({
       id: "wb-github-state",
       label: "GitHub 状态",
@@ -175,244 +312,15 @@ export function renderRequirements(s, w) {
         ["closed", "关闭"],
         ["all", "全部"],
       ]),
-    }) +
-    "</div>";
-  const list =
-    head(pr ? "Pull Requests" : "需求 Issues") +
-    controls +
-    '<div class="wb-list-items">' +
-    (rows
-      .map((x) =>
-        pick(
-          "#" + x.number + " " + x.title,
-          x.number,
-          Number(w.selected) === x.number,
-          (x.draft ? "Draft" : label(x.state)) +
-            " · " +
-            (x.author || "未知") +
-            " · " +
-            (x.comments ?? "—") +
-            " 条评论",
-        ),
-      )
-      .join("") ||
-      (data
-        ? empty(
-            "本页没有记录",
-            !pr && data.hasMore ? "GitHub 原始页可能包含 PR；可继续翻页。" : "",
-          )
-        : empty(w.loading ? "正在读取 GitHub" : "尚未读取列表"))) +
-    "</div>" +
-    (data
-      ? pager(page, Boolean(data.hasMore && page < githubWorkspace.maxPage))
-      : "");
-  if (!item)
-    return (
-      panel +
-      split(list, empty("选择需求或 PR", "查看实际正文、评论及评审记录。"))
-    );
-  const reviews = w.reviews?.items || [],
-    current = reviews.filter(
-      (x) =>
-        x.payload.contractHash === item.contractHash &&
-        x.payload.baselineSha === item.baselineSha,
-    );
-  const draft = w.reviewDraft;
-  let body =
-    '<header class="wb-reading-title"><div class="row">' +
-    status(item.state) +
-    (item.draft ? uiStatus({ label: "Draft" }) : "") +
-    githubOriginal(s.snapshot?.project?.repo, item.number, pr) +
-    "</div><h2>#" +
-    e(item.number) +
-    " " +
-    e(item.title) +
-    '</h2><div class="wb-meta">' +
-    e(item.author) +
-    " · " +
-    time(item.updatedAt) +
-    " · " +
-    (item.labels || []).map(e).join(" · ") +
-    "</div></header>";
-  if (pr)
-    body += section(
-      "分支与提交",
-      props([
-        ["HEAD", item.headSha],
-        ["目标分支", item.baseRef],
-      ]),
-    );
-  if (pr) {
-    const verdictLabel = {
-      APPROVED: "通过",
-      CHANGES_REQUESTED: "请求修改",
-      COMMENTED: "评论",
-      DISMISSED: "已撤回",
-      PENDING: "待提交",
-      unknown: "状态未知",
-    };
-    const conclusionTone = {
-      success: "success",
-      failure: "error",
-      cancelled: "warning",
-      timed_out: "error",
-      action_required: "warning",
-      stale: "warning",
-    };
-    const undisplayed = (state, noData, failed, unbound = failed) =>
-      note(state === "ready" ? noData : state === "unbound" ? unbound : failed);
-    const reviews = (item.reviews || [])
-      .map(
-        (r) =>
-          "<article><header><strong>" +
-          e(r.author || "未知") +
-          "</strong>" +
-          status(verdictLabel[r.state] || "状态未知") +
-          "<time>" +
-          time(r.submittedAt) +
-          "</time></header>" +
-          (r.body ? prose(r.body) : "") +
-          "</article>",
-      )
-      .join("");
-    const files = (item.files || [])
-      .map(
-        (f) =>
-          "<li><code>" +
-          e(f.filename) +
-          "</code><span>" +
-          e(f.status) +
-          (f.additions !== null ? " · +" + e(f.additions) : "") +
-          (f.deletions !== null ? " · -" + e(f.deletions) : "") +
-          "</span></li>",
-      )
-      .join("");
-    const checks = (item.checks || [])
-      .map(
-        (c) =>
-          "<li><span>" +
-          e(c.name) +
-          "</span>" +
-          uiStatus({
-            label: c.conclusion || c.status,
-            tone: conclusionTone[c.conclusion] || "neutral",
-          }) +
-          "</li>",
-      )
-      .join("");
-    const incompleteChecks = checksIncomplete(item);
-    const emptyChecks = incompleteChecks
-      ? "本页没有可展示的检查运行。"
-      : "GitHub 未返回此 HEAD 的检查运行。";
-    body +=
-      section(
-        "审查记录（GitHub）",
-        note("按 PR 读取首页审查历史，不代表当前 HEAD 或需求审批结论。") +
-          (reviews
-            ? `<div class="wb-comments">${reviews}</div>`
-            : undisplayed(
-                item.reviewsState,
-                "本页没有审查记录。",
-                "未读取审查记录。",
-              )) +
-          (item.reviewsHasMore
-            ? note("GitHub 还有后续审查记录，仅显示首页。")
-            : ""),
-      ) +
-      section(
-        "检查（当前 HEAD）",
-        (checks
-          ? `<ul class="wb-check-list">${checks}</ul>`
-          : undisplayed(
-              item.checksState,
-              emptyChecks,
-              "当前 HEAD 的检查未读取，不能据此判断通过。",
-              "未确认 PR 的 HEAD，无法读取该提交的检查。",
-            )) +
-          (incompleteChecks
-            ? note("检查覆盖不完整，只显示当前 HEAD 首页可核对的记录。")
-            : "") +
-          note("仅包含最新 Check Runs，不代表分支保护或交付门禁通过。"),
-      ) +
-      section(
-        `变更文件（前 ${githubWorkspace.pageSize} 个）`,
-        (files
-          ? `<ul class="wb-file-list">${files}</ul>`
-          : undisplayed(
-              item.filesState,
-              "本页没有变更文件。",
-              "未读取变更文件。",
-            )) + (item.filesHasMore ? note("还有变更文件，仅显示首页。") : ""),
-      );
-  }
-  body += section(
-    "正文",
-    prose(item.body) +
-      (item.bodyTruncated || item.bodyRedacted
-        ? note(
-            "正文或标题不完整或已脱敏，需在 GitHub 阅读原文，禁止提交当前评审。",
-          )
-        : ""),
-  );
-  if (!pr) {
-    const cards =
-      '<div class="wb-review-grid">' +
-      ["product", "development", "testing"]
-        .map((role) => {
-          const x = current.find((y) => y.payload.role === role);
-          return (
-            "<article><h3>" +
-            label(role) +
-            "</h3>" +
-            (x
-              ? status(x.payload.verdict) +
-                prose(x.payload.note) +
-                note(x.actor + " · " + time(x.at) + " · v" + x.version)
-              : uiStatus({ label: "未记录" })) +
-            "</article>"
-          );
-        })
-        .join("") +
-      "</div>";
-    let form = "";
-    if (
-      canWrite(s) &&
-      item.state === "open" &&
-      !item.bodyTruncated &&
-      !item.bodyRedacted &&
-      w.reviews
-    ) {
-      form =
-        '<form id="wb-review-form" class="wb-form"><div class="wb-tools">' +
-        uiSelect({
-          id: "wb-role",
-          label: "评审角色",
-          value: draft.role,
-          options: options(["product", "development", "testing"]),
-        }) +
-        uiSelect({
-          id: "wb-verdict",
-          label: "结论",
-          value: draft.verdict,
-          options: options(["pass", "changes-required", "blocked"]),
-        }) +
-        '</div><label for="wb-review-note">评审意见</label><textarea id="wb-review-note" class="ui-textarea" rows="3" maxlength="4000" required>' +
-        e(draft.note) +
-        `</textarea><div class="row"><button class="ui-button ui-button-primary" type="submit"${w.loading || w.githubReadError ? " disabled" : ""}>保存人工评审记录</button><button type="button" class="ui-button ui-button-ghost" data-action="wb-cancel">清除草稿</button></div></form>`;
-    }
-    body += section(
-      "本地三方评审账本",
-      props([
-        ["正文指纹", item.contractHash],
-        ["仓库基线", item.baselineSha],
-      ]) +
-        cards +
-        note(
-          "单管理身份的角色记录不证明三位独立审查人。GitHub 标签与本地人工记录均不触发开发授权。",
-        ) +
-        form,
-    );
-  }
-  body += renderDiscussion(s, w);
-  return panel + split(list, body);
+    });
+  const warnings =
+    state.mode === "demo"
+      ? note("开发模式不读取外部系统或保存记录。")
+      : w.error
+        ? `<div class="wb-error" role="alert">${e(w.error)}${w.data ? " · 保留最近读取记录，不保证新鲜度。" : ""}</div>`
+        : "";
+  return `<section class="rw-workspace"><header class="rw-page-head"><div><h1>需求与审批</h1><p class="wb-meta">${e(repo || "未提供仓库")}</p></div>
+    <div class="rw-page-actions">${sync.action}${repoLink(repo, "GitHub 仓库", "", "ui-button ui-button-default rw-repo-link")}${renderDiscussionToggle(w)}</div></header>
+    <div class="rw-toolbar"><div class="rw-navigation">${tabs(workbenchTabs.requirements, w.tab, "wb-tab", "业务工作区")}${sync.status}</div>${pr ? `<div class="rw-pr-filters">${controls}</div>` : ""}</div>
+    ${sync.panel}${warnings}<div class="rw-surface"${w.detail && w.discussionOpen ? ' data-discussion-open="true"' : ""}><aside class="rw-rail" aria-label="记录列表">${renderList(w, pr, controls)}</aside><article class="rw-reader" aria-label="阅读区">${renderReader(state, w, pr, repo)}</article>${renderDiscussion(state, w)}</div></section>`;
 }

@@ -163,6 +163,7 @@ test("original links derive from the configured repository, not upstream URLs", 
 
 test("empty Check Runs, missing reads and incomplete coverage are distinct", () => {
   const state = stateWithPrs();
+  state.workbench.requirementSection = "checks";
   state.workbench.detail = detail();
   assert.match(html(state), /GitHub 未返回此 HEAD 的检查运行/);
   state.workbench.detail = detail({
@@ -233,7 +234,7 @@ test("a GitHub resource that is no longer visible does not leave its body in the
   await h.tick();
   assert.equal(h.state.workbench.detail, null);
   assert.match(html(h.state), /GitHub 资源不可见/);
-  assert.match(html(h.state), /#7 PR for requirements/);
+  assert.match(html(h.state), /data-id="7"[^>]*>[\s\S]*#7<\/span><strong>PR for requirements/);
   assert.doesNotMatch(html(h.state), /Fixture PR body|数据已陈旧/);
 });
 
@@ -274,6 +275,7 @@ test("an offline Issue draft can be discarded but cannot be submitted against st
     tab: "github-issues",
     detail: detail(),
     reviews: { items: [] },
+    requirementSection: "reviews",
     githubReadError: { part: "detail", code: "GITHUB_RATE_LIMITED" },
   });
   w.reviewDraft.note = "Fixture draft";

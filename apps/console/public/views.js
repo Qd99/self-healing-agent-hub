@@ -165,7 +165,7 @@ function renderPage(s) {
     s.error && s.snapshot
       ? `<p class="ui-section-note" role="status">${icon("CircleAlert", 14)}${e(s.error)} 当前显示最近一次读取的数据。</p>`
       : "";
-  return (s.view === "trace" ? "" : header) + stale + views[s.view](s);
+  return (["trace", "requirements"].includes(s.view) ? "" : header) + stale + views[s.view](s);
 }
 function connectionError() {
   return `<section class="ui-card connection-unavailable">${uiEmpty({

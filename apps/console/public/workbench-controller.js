@@ -1,5 +1,5 @@
 /** Request lifecycle for D-G workspaces. Late results cannot cross projects or sessions. */
-import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced } from "./workbench-model.js";
+import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced,requirementSections } from "./workbench-model.js";
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
 
@@ -29,7 +29,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   function clearSelection(w){
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
-    w.discussionOpen=false;w.commentQuery="";
+    w.discussionOpen=false;w.commentQuery="";w.requirementSection="document";
     w.reviewDraft=freshReview();
   }
   function flagGithubReadError(w, error, part) {
@@ -186,7 +186,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       render();
       if (!w.githubPaused && !dirty(w)) void sync(true);
     }else if(action==="wb-discussion-toggle"&&w.view==="requirements"){
-      w.discussionOpen = !w.discussionOpen;
+      w.discussionOpen = Boolean(w.detail) && !w.discussionOpen;
+      render();
+      if (!w.discussionOpen && button.id === "wb-discussion-close" && typeof document !== "undefined")
+        document.getElementById("wb-discussion-toggle")?.focus({ preventScroll: true });
+    }else if(action==="wb-requirement-section"&&w.view==="requirements"){
+      const value = button.dataset.value;
+      if (!requirementSections(w.tab).some(([id]) => id === value)) return true;
+      w.requirementSection = value;
+      if (w.tab === "github-prs" && value === "reviews") w.discussionOpen = Boolean(w.detail);
       render();
     }else if(action==="wb-comment-clear"&&w.view==="requirements"){
       w.commentQuery="";

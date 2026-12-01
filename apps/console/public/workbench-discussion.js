@@ -10,15 +10,22 @@ import {
 } from "./workbench-view-kit.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
 
+export function renderDiscussionToggle({ detail, discussionOpen }) {
+  const open = Boolean(detail && discussionOpen);
+  return button(
+    `${open ? "收起" : ""}讨论${detail ? ` · 本页 ${detail.comments.length} 条` : ""}`,
+    "wb-discussion-toggle",
+    `id="wb-discussion-toggle" aria-expanded="${open}" aria-controls="wb-discussion-content"`,
+    "default",
+    !detail,
+  );
+}
+
 /** Comments are one observed page, not a whole-issue count or review verdict. */
 export function renderDiscussion(state, workbench) {
-  const { detail, discussionOpen: open, commentQuery = "" } = workbench;
-  const comments = detail.comments || [];
-  return `<section class="wb-section wb-discussion" aria-label="讨论记录"><header class="wb-head"><h2>讨论记录</h2>${button(
-    `${open ? "收起" : "展开"}讨论 · 本页 ${comments.length} 条`,
-    "wb-discussion-toggle",
-    `id="wb-discussion-toggle" aria-expanded="${Boolean(open)}" aria-controls="wb-discussion-content"`,
-  )}</header><div id="wb-discussion-content"${open ? "" : " hidden"}>${open ? renderComments(state, workbench, comments, commentQuery) : ""}</div></section>`;
+  const { detail, discussionOpen, commentQuery = "" } = workbench;
+  const open = Boolean(detail && discussionOpen);
+  return `<aside id="wb-discussion-content" class="rw-discussion" aria-label="讨论记录"${open ? "" : " hidden"}>${open ? `<header class="rw-discussion-heading"><h2>讨论 · #${e(detail.item.number)}</h2>${button("收起", "wb-discussion-toggle", 'id="wb-discussion-close" aria-label="收起讨论侧栏"')}</header><div class="rw-discussion-body">${renderComments(state, workbench, detail.comments, commentQuery)}</div>` : ""}</aside>`;
 }
 
 function renderComments(state, workbench, comments, commentQuery) {
