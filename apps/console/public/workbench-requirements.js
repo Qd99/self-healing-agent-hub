@@ -25,6 +25,40 @@ import {
 } from "./v20/api/contract.generated.js";
 import { matchingText } from "./workbench-model.js";
 
+const checksIncomplete = (item) =>
+  item.checksState === "ready" &&
+  (item.checksTruncated || item.checksTotal == null);
+
+function prCoverage(item) {
+  if (!item) return [];
+  return [
+    ["审查记录", "reviews", item.reviewsHasMore],
+    ["HEAD 检查", "checks", checksIncomplete(item)],
+    ["变更文件", "files", item.filesHasMore],
+  ].map(([label, key, partial]) => {
+    const state = item[`${key}State`];
+    const rows = item[key];
+    if (state !== "ready" || !Array.isArray(rows))
+      return {
+        label,
+        value: state === "unbound" ? "未确认 HEAD" : "未读取",
+        missing: true,
+      };
+    const count = rows.length;
+    const total = key === "checks" ? item.checksTotal : null;
+    const countLabel =
+      Number.isSafeInteger(total) && total !== count
+        ? `${count} / ${total}`
+        : count;
+    const unknownTotal = key === "checks" && total == null;
+    return {
+      label,
+      value: `${countLabel} 条${partial ? " · 仅首页" : ""}${unknownTotal ? " · 总数未知" : ""}`,
+      partial,
+    };
+  });
+}
+
 function githubSyncPanel(w) {
   const { data, detail, githubReadError: error, githubSyncOpen: open } = w;
   const detailFailed = error?.part === "detail";
@@ -44,16 +78,23 @@ function githubSyncPanel(w) {
     ? (reasons[error.code] ?? (detailFailed ? "详情刷新失败" : "列表刷新失败"))
     : "";
   const stale = Boolean(error && (detailFailed ? detail : data || detail));
-  const partial = Boolean(detail?.sync?.rateLimited);
+  const coverage = prCoverage(w.tab === "github-prs" ? detail?.item : null);
+  const limited = Boolean(detail?.sync?.rateLimited);
+  const missing = coverage.some((row) => row.missing);
+  const partial = coverage.some((row) => row.partial);
   const statusLabel = failed
     ? failed + (stale ? " · 上次数据已陈旧" : "")
-    : partial
-      ? "部分读取受限"
-      : w.loading
-        ? "读取中"
-        : observation
-          ? "已读取当前页"
-          : "未报告同步状态";
+    : w.loading
+      ? "读取中"
+      : limited
+        ? "部分读取受限"
+        : missing
+          ? "部分资源未读取"
+          : partial
+            ? "PR 仅部分覆盖"
+            : observation
+              ? "已读取当前页"
+              : "未报告同步状态";
   const timestamp = (value) => value?.sync?.observedAt ?? value?.observedAt;
   const pageLabel = (page, more) =>
     page
@@ -66,7 +107,7 @@ function githubSyncPanel(w) {
       "wb-github-sync",
       `id="wb-github-sync" aria-expanded="${Boolean(open)}" aria-controls="wb-github-sync-panel"`,
     ) +
-    `<span role="status">${uiStatus({ label: statusLabel, tone: failed || partial ? "warning" : "neutral" })}</span></div>` +
+    `<span role="status">${uiStatus({ label: statusLabel, tone: failed || limited || missing || partial ? "warning" : "neutral" })}</span></div>` +
     `<section id="wb-github-sync-panel" class="wb-reading ui-card" aria-labelledby="wb-github-sync"${open ? "" : " hidden"}>` +
     (open
       ? props([
@@ -78,6 +119,7 @@ function githubSyncPanel(w) {
               ? `#${detail.item.number} · 评论${pageLabel(detail.page, detail.hasMore)}`
               : "未读取",
           ],
+          ...coverage.map(({ label, value }) => [label, value]),
           ["列表观测（北京时间）", time(timestamp(data))],
           ["详情观测（北京时间）", time(timestamp(detail))],
           ["配额余量", quota?.remaining ?? "未报告"],
@@ -246,9 +288,7 @@ export function renderRequirements(s, w) {
           "</li>",
       )
       .join("");
-    const incompleteChecks =
-      item.checksState === "ready" &&
-      (item.checksTruncated || item.checksTotal == null);
+    const incompleteChecks = checksIncomplete(item);
     const emptyChecks = incompleteChecks
       ? "本页没有可展示的检查运行。"
       : "GitHub 未返回此 HEAD 的检查运行。";

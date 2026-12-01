@@ -669,8 +669,8 @@ function ciSnapshot(revision = 4) {
   });
   return value;
 }
-function clickAction(app, action, id) {
-  const button = { dataset: { action, id } };
+function clickAction(app, action, id, tab) {
+  const button = { dataset: { action, id, tab } };
   app.listeners.get("click")({
     target: {
       closest: (selector) => (selector === "[data-action]" ? button : null),
@@ -1052,6 +1052,37 @@ test("task drawer restores the triggering control after polling replaced the DOM
   app.document.getElementById = (id) => id === original.id ? { focus() { focused = true; } } : null;
   app.restoreFocus();
   assert.equal(focused, true);
+});
+
+test("classic approval shortcuts keep the selected task through evidence, execution, and trace", async () => {
+  const current = ciSnapshot();
+  const item = current.tasks[0];
+  item.reviewState = "approved";
+  item.evidence = { checksPass: ["candidate-check"], checksFail: [] };
+  item.result.evidence = { checksPass: ["execution-check"], checksFail: [] };
+  const requests = [];
+  const app = harness(async (path, { method }) => {
+    requests.push({ path, method });
+    return json({ items: [] });
+  });
+  app.setSnapshot(current);
+  app.go("approvals");
+  const classic = renderShell({ ...app.state, loading: false, presentation: "legacy" });
+  const shortcut = classic.match(/<button[^>]*id="af-candidate-evidence"[^>]*data-id="([^"]+)"[^>]*data-tab="([^"]+)"/);
+  assert.ok(shortcut);
+  assert.equal(shortcut[1], "task-a");
+  clickAction(app, "open-task", shortcut[1], shortcut[2]);
+  assert.equal(app.state.selectedTask, "task-a");
+  assert.equal(app.state.detailTab, "evidence");
+  assert.match(app.detailDialog.innerHTML, /候选方案验证证据[\s\S]*candidate-check[\s\S]*执行结果证据[\s\S]*execution-check/);
+  clickAction(app, "detail-tab", undefined, "trace");
+  assert.match(app.detailDialog.innerHTML, /当前执行记录[\s\S]*租约状态/);
+  clickAction(app, "wb-open-trace", "task-a");
+  assert.equal(app.state.view, "trace");
+  assert.equal(app.state.traceSelected, "task-a");
+  assert.equal(app.detailDialog.open, false);
+  await settle();
+  assert.deepEqual(requests, [{ path: "/api/healing/advanced/trace?workflow=task-a", method: "GET" }]);
 });
 
 test("workspace runtime reads follow the active tab and its filter is distinct from imported tasks", async () => {

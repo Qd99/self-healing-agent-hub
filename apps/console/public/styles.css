@@ -1470,10 +1470,15 @@ dialog::backdrop {
 .evidence-section {
   margin-bottom: 28px;
 }
-.evidence-section h3 {
+.evidence-section > h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.evidence-section > h4 {
   font-size: 11px;
   color: var(--muted);
-  margin-bottom: 12px;
+  margin: 12px 0 8px;
 }
 .evidence-row {
   display: flex;

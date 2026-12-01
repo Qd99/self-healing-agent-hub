@@ -90,6 +90,32 @@ test("completed server approval projects completed execution and proposal eviden
   assert.match(html, /候选/);
 });
 
+test("approval evidence drilldown keeps candidate checks separate from execution results", () => {
+  const state = live();
+  const entry = state.snapshot.tasks.find((item) => item.approvalFlow);
+  entry.proposal = { id: "proposal-from-review", summary: "Candidate" };
+  entry.evidence = { checksPass: ["candidate-only-check"], checksFail: [] };
+  entry.result.evidence = {
+    checksPass: [],
+    checksFail: ["execution-only-check"],
+  };
+  const html = renderTaskDetail(entry, { ...state, detailTab: "evidence" });
+  const parts = [
+    ...html.matchAll(
+      /<section class="evidence-section" aria-label="([^"]+)">([\s\S]*?)<\/section>/g,
+    ),
+  ];
+  const candidate = parts.find((part) => part[1] === "候选方案验证证据")?.[2];
+  const execution = parts.find((part) => part[1] === "执行结果证据")?.[2];
+  assert.ok(candidate);
+  assert.ok(execution);
+  assert.match(candidate, /proposal-from-review/);
+  assert.match(candidate, /candidate-only-check/);
+  assert.doesNotMatch(candidate, /execution-only-check/);
+  assert.match(execution, /execution-only-check/);
+  assert.doesNotMatch(execution, /candidate-only-check/);
+});
+
 test("classic task detail separates server progress, lease and stale trace history", () => {
   const state = { ...live(), detailTab: "trace", presentation: "legacy" };
   const entry = state.snapshot.tasks[0];
@@ -115,6 +141,7 @@ test("classic task detail separates server progress, lease and stale trace histo
   assert.match(current, /服务端快照/);
   assert.match(current, /<progress[^>]*value="0"/);
   assert.match(current, /worker-fixture/);
+  assert.match(current, /租约状态<\/dt><dd>截至快照未到期/);
   assert.match(current, /授权执行/);
   assert.match(current, /历史记录，不代表当前操作/);
   assert.ok(current.includes(`data-id="${entry.task.id}"`));
@@ -123,7 +150,18 @@ test("classic task detail separates server progress, lease and stale trace histo
   const stale = panel(renderTaskDetail(entry, { ...state, error: "读取失败" }));
   assert.match(stale, /最近快照 · 非实时/);
   assert.match(stale, /租约到期/);
+  assert.match(stale, /租约状态<\/dt><dd>截至快照已到期/);
   assert.match(stale, /未回传进度/);
+  delete state.snapshot.generatedAt;
+  assert.match(
+    panel(renderTaskDetail(entry, state)),
+    /租约状态<\/dt><dd>缺少快照时间，未核对/,
+  );
+  delete entry.execution.leaseExpiresAt;
+  assert.match(
+    panel(renderTaskDetail(entry, state)),
+    /租约状态<\/dt><dd>未提供/,
+  );
   assert.doesNotMatch(stale, /<progress/);
   assert.equal(
     panel(renderTaskDetail(entry, { ...state, detailTab: "diff" })),

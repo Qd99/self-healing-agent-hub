@@ -44,6 +44,12 @@ export function renderWorkspaceExecutionDetail(entry, state) {
       : v.observedAt
         ? "服务端快照"
         : "快照时间未提供";
+  const leaseLabel = {
+    missing: "未提供",
+    unverified: "缺少快照时间，未核对",
+    expired: "截至快照已到期",
+    valid: "截至快照未到期",
+  }[v.leaseState];
   return `<section class="task-execution-detail" aria-label="当前执行记录">
     <header class="spread"><h3>执行状态</h3>${uiStatus({ label: source, tone: v.stale ? "warning" : "neutral" })}</header>
     <div class="row">${icon(v.active && v.observedAt ? "Activity" : v.attention ? "CircleAlert" : "Workflow", 17)}<strong>${e(v.label)}</strong></div>
@@ -52,10 +58,8 @@ export function renderWorkspaceExecutionDetail(entry, state) {
     ${props([
       ["服务端阶段", v.phase],
       ["租约 Worker", v.workerId],
-      [
-        "租约到期（北京时间）",
-        time(v.leaseExpiresAt) + (v.leaseExpired ? " · 已到期" : ""),
-      ],
+      ["租约状态", leaseLabel],
+      ["租约到期（北京时间）", time(v.leaseExpiresAt)],
       ["快照时间（北京时间）", time(v.observedAt)],
     ])}
     ${note(demo ? "开发样例，不执行真实任务。" : "租约以快照时刻为准。沿用现有 15 秒后台快照轮询；编辑、确认和断线时不强制刷新。Worker 心跳只续租，部分阶段与模型用量由 Worker 独立回传。")}

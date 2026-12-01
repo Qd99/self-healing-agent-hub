@@ -40,16 +40,19 @@ export function workspaceExecution(entry = {}, state = {}) {
   const stale = Boolean(
     state.error || state.snapshot?.storage?.status === "read-only",
   );
-  const observedAt =
-    date(state.snapshot?.generatedAt) === null
-      ? null
-      : state.snapshot.generatedAt;
-  const leaseExpiresAt =
-    date(execution.leaseExpiresAt) === null ? null : execution.leaseExpiresAt;
-  const leaseExpired =
-    observedAt !== null &&
-    leaseExpiresAt !== null &&
-    Date.parse(leaseExpiresAt) <= Date.parse(observedAt);
+  const snapshotMs = date(state.snapshot?.generatedAt);
+  const deadlineMs = date(execution.leaseExpiresAt);
+  const observedAt = snapshotMs === null ? null : state.snapshot.generatedAt;
+  const leaseExpiresAt = deadlineMs === null ? null : execution.leaseExpiresAt;
+  const leaseState =
+    deadlineMs === null
+      ? "missing"
+      : snapshotMs === null
+        ? "unverified"
+        : deadlineMs <= snapshotMs
+          ? "expired"
+          : "valid";
+  const leaseExpired = leaseState === "expired";
   const progress =
     typeof status.progress === "number" &&
     Number.isFinite(status.progress) &&
@@ -81,6 +84,7 @@ export function workspaceExecution(entry = {}, state = {}) {
     terminal,
     stale,
     leaseExpired,
+    leaseState,
     observedAt,
     leaseExpiresAt,
     progress,

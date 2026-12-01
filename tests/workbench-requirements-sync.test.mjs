@@ -109,6 +109,43 @@ test("the synchronization panel displays only seen pages and reports actual zero
   assert.match(markup, /配额余量<\/dt><dd>0<\/dd>/);
 });
 
+test("the expanded synchronization panel distinguishes truncated, confirmed empty and unavailable PR reads", async () => {
+  const h = harness();
+  h.setDetail(() =>
+    json(
+      detail({
+        ...item(),
+        reviews: [],
+        reviewsState: "ready",
+        files: [],
+        filesState: "unavailable",
+        checks: [
+          {
+            headSha: commit,
+            name: "Node check",
+            status: "completed",
+            conclusion: "success",
+          },
+        ],
+        checksTotal: 50,
+        checksTruncated: true,
+      }),
+    ),
+  );
+  await h.controller.sync(true);
+  h.controller.handleClick({}, { dataset: { action: "wb-github-sync" } });
+  const panel = html(h.state).match(
+    /<section id="wb-github-sync-panel"[\s\S]*?<\/section>/,
+  )?.[0];
+  assert.ok(panel);
+  assert.match(html(h.state), /部分资源未读取/);
+  assert.match(panel, /审查记录<\/dt><dd>0 条/);
+  assert.match(panel, /HEAD 检查<\/dt><dd>1 \/ 50 条[^<]*仅首页/);
+  assert.match(panel, /变更文件<\/dt><dd>未读取/);
+  await h.tick();
+  assert.match(html(h.state), /aria-expanded="true"/);
+});
+
 test("original links derive from the configured repository, not upstream URLs", () => {
   const state = stateWithPrs();
   state.workbench.detail = detail({

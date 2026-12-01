@@ -24,7 +24,11 @@ import {
 } from "./administration-views.js";
 import { filterActivities } from "./administration-model.js";
 import { uiButton, uiStatus, uiEmpty, uiSelect } from "./ui.js";
-import { renderTaskFeedback, renderReconciliation } from "./task-feedback.js";
+import {
+  renderTaskEvidence,
+  renderTaskFeedback,
+  renderReconciliation,
+} from "./task-feedback.js";
 import {
   renderCiImport,
   renderTaskSource,
@@ -232,22 +236,8 @@ export function renderTaskDetail(item, s) {
             .join("")
         : empty("暂时没有代码变更", "诊断完成后会显示候选修复。")) +
       `<p class="status-caption">${s.mode === "demo" ? "虚构代码片段，仅用于预览。" : "服务端返回的变更内容。"} 行号为片段行号。</p>`;
-  else if (tab === "evidence") {
-    const evidence = item.result?.evidence || item.evidence;
-    const timings = item.result?.timings;
-    body = evidence
-      ? `${!item.result ? '<p class="status-caption">候选方案验证证据 · 执行结果尚未回传</p>' : ""}<section class="evidence-section"><h3>修复前</h3><p class="detail-callout">${e(evidence.beforeState?.summary || JSON.stringify(evidence.beforeState))}</p><h3>修复后</h3><p class="detail-callout">${e(evidence.afterState?.summary || JSON.stringify(evidence.afterState))}</p></section><section class="evidence-section"><h3>检查结果</h3>${(evidence.checksPass || []).map((c) => `<div class="evidence-row green">${icon("Check")}<code>${e(c)}</code></div>`).join("")}${(evidence.checksFail || []).map((c) => `<div class="evidence-row red">${icon("X")}<code>${e(c)}</code></div>`).join("")}${!(evidence.checksPass?.length || evidence.checksFail?.length) ? '<p class="muted">没有检查结果</p>' : ""}</section><section class="evidence-section"><h3>耗时</h3>${Object.entries(
-          timings?.stages || {},
-        )
-          .map(
-            ([name, ms]) =>
-              `<div class="metric-row"><span>${e(name)}</span><span>${formatDuration(ms)}</span></div>`,
-          )
-          .join(
-            "",
-          )}<div class="metric-row"><span>合计</span><span>${formatDuration(timings?.durationMs)}</span></div></section>`
-      : empty("验证证据尚未生成");
-  } else
+  else if (tab === "evidence") body = renderTaskEvidence(item);
+  else
     body = item.result?.logs?.length
       ? `<div class="log-lines">${e(item.result.logs.join("\n\n"))}</div>`
       : empty("暂无执行日志");
