@@ -183,6 +183,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     event.preventDefault?.();
     if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
+    }else if(action==="wb-retry-github-detail"&&w.view==="requirements"){
+      if(!w.loading&&!dirty(w)&&w.githubReadError?.part==="detail")
+        void sync(true,{reuseGithubList:true});
     }else if(action==="wb-github-sync"&&w.view==="requirements"){
       w.githubSyncOpen = !w.githubSyncOpen;
       render();

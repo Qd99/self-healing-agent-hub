@@ -346,6 +346,27 @@ test("a detail failure uses the refreshed list quota and marks only retained det
   assert.match(html(h.state), /配额余量<\/dt><dd>0<\/dd>/);
 });
 
+test("a failed detail can be retried without fetching the current list again", async () => {
+  const h = harness();
+  let listReads = 0;
+  h.setList(() => {
+    listReads++;
+    return json(list());
+  });
+  h.setDetail(() => json({ error: { code: "UPSTREAM_UNAVAILABLE", message: "读取失败" } }, 502));
+  await h.controller.sync(true);
+  assert.match(html(h.state), /data-action="wb-retry-github-detail"[^>]*><span>重试详情/);
+  assert.equal(h.state.workbench.githubReadError.part, "detail");
+
+  h.setDetail(() => json(detail()));
+  h.controller.handleClick({}, { dataset: { action: "wb-retry-github-detail" } });
+  await new Promise(setImmediate);
+  assert.equal(listReads, 1);
+  assert.equal(h.state.workbench.detail.item.number, 7);
+  assert.equal(h.state.workbench.githubReadError, null);
+  assert.doesNotMatch(html(h.state), /data-action="wb-retry-github-detail"/);
+});
+
 test("a partial GitHub detail reports a sub-resource limit without saying the whole page is stale", () => {
   const state = stateWithPrs();
   state.workbench.detail = {

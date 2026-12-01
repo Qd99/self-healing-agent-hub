@@ -383,11 +383,15 @@ export function renderRequirements(state, w) {
         ["all", "全部"],
       ]),
     });
+  const retryDetail =
+    w.githubReadError?.part === "detail" && w.data && w.selected &&
+    !w.issueEditing && !w.reviewDraft.note;
   const warnings =
     state.mode === "demo"
       ? note("开发模式不读取外部系统或保存记录。")
       : w.error
-        ? `<div class="wb-error" role="alert">${e(w.error)}${w.data ? " · 保留最近读取记录，不保证新鲜度。" : ""}</div>`
+        ? `<div class="wb-error"><span role="alert">${e(w.error)}${retryDetail ? " · 已保留当前列表。" : w.data ? " · 保留最近读取记录，不保证新鲜度。" : ""}</span>
+            ${retryDetail ? button("重试详情", "wb-retry-github-detail", 'id="wb-retry-github-detail"') : ""}</div>`
         : "";
   return `<section class="rw-workspace"><header class="rw-page-head"><div><h1>需求与审批</h1><p class="wb-meta">${e(repo || "未提供仓库")}</p></div>
     <div class="rw-page-actions">${sync.action}${repoLink(repo, "GitHub 仓库", "", "ui-button ui-button-default rw-repo-link")}${renderDiscussionToggle(w)}</div></header>
