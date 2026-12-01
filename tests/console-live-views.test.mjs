@@ -90,6 +90,47 @@ test("completed server approval projects completed execution and proposal eviden
   assert.match(html, /候选/);
 });
 
+test("classic task detail separates server progress, lease and stale trace history", () => {
+  const state = { ...live(), detailTab: "trace", presentation: "legacy" };
+  const entry = state.snapshot.tasks[0];
+  state.snapshot.generatedAt = "2026-12-01T01:00:00.000Z";
+  delete entry.reviewState;
+  entry.status = { status: "running", progress: 0, message: "Worker 已领取" };
+  entry.execution = {
+    phase: "execute",
+    workerId: "worker-fixture",
+    leaseExpiresAt: "2026-12-01T01:05:00.000Z",
+  };
+  entry.trace = [{ id: "old", title: "历史回传", status: "running" }];
+  const panel = (html) =>
+    html.match(
+      /<section[^>]*aria-label="当前执行记录"[\s\S]*?<\/section>/,
+    )?.[0];
+  const current = panel(renderTaskDetail(entry, state));
+  assert.ok(current);
+  assert.equal(
+    panel(renderTaskDetail(entry, { ...state, presentation: "v20" })),
+    current,
+  );
+  assert.match(current, /服务端快照/);
+  assert.match(current, /<progress[^>]*value="0"/);
+  assert.match(current, /worker-fixture/);
+  assert.match(current, /授权执行/);
+  assert.match(current, /历史记录，不代表当前操作/);
+  assert.ok(current.includes(`data-id="${entry.task.id}"`));
+  delete entry.status.progress;
+  entry.execution.leaseExpiresAt = state.snapshot.generatedAt;
+  const stale = panel(renderTaskDetail(entry, { ...state, error: "读取失败" }));
+  assert.match(stale, /最近快照 · 非实时/);
+  assert.match(stale, /租约到期/);
+  assert.match(stale, /未回传进度/);
+  assert.doesNotMatch(stale, /<progress/);
+  assert.equal(
+    panel(renderTaskDetail(entry, { ...state, detailTab: "diff" })),
+    undefined,
+  );
+});
+
 test("live task forms and bulk confirmation retain the existing controls without demo claims", () => {
   const state = live();
   const entry = state.snapshot.tasks.find(

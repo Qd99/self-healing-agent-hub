@@ -1826,6 +1826,80 @@
 }
 .elapsed { text-align: right; padding-right: 9px; font: 10.5px var(--mono, monospace); color: var(--muted); }
 
+/* Shared task execution detail and compact progress meter. */
+.task-execution-detail {
+  min-width: 0;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.task-execution-detail > header {
+  margin-bottom: 12px;
+}
+.task-execution-detail h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.task-execution-detail > .spread {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.task-execution-progress {
+  padding: 10px 0;
+  border-block: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-progress-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--muted);
+}
+.task-progress-meter progress {
+  width: 140px;
+  min-width: 0;
+  height: 5px;
+  accent-color: var(--blue);
+}
+.task-progress-meter.is-compact {
+  font-size: 10px;
+  gap: 4px;
+}
+.task-progress-meter.is-compact progress {
+  width: 43px;
+  height: 4px;
+}
+.task-progress-unknown {
+  color: var(--muted);
+  font-size: 11px;
+}
+.task-execution-history {
+  display: grid;
+  gap: 3px;
+  margin-top: 6px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.task-execution-history strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+@media (max-width: 650px) {
+  .task-progress-meter.is-compact progress {
+    width: 27px;
+  }
+}
+
 /* Jenkins build flow, adapted from the prototype's pipeline nodes. */
 .ci-stage-panel {
   margin-top: 14px;

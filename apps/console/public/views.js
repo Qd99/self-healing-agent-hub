@@ -278,7 +278,7 @@ export function renderTaskDetail(item, s) {
     )
     .join(
       "",
-    )}</div><div class="detail-content">${renderTaskFeedback(item)}${renderTaskVerification(item, s)}${renderReconciliation(item, s)}${isV20(s) && tab === "trace" ? renderWorkspaceExecutionDetail(item, s) : ""}${tab === "trace" ? renderTaskSource(item) : ""}${body}</div><div class="detail-bottom"><small>${s.mode === "demo" ? "演示操作 · 不会提交真实变更" : item.execution?.cancelRequested ? "已请求取消，等待 Agent 确认停止" : "操作与执行证据由管理服务保存"}</small><div class="row">${buttons}</div></div>`;
+    )}</div><div class="detail-content">${renderTaskFeedback(item)}${renderTaskVerification(item, s)}${renderReconciliation(item, s)}${tab === "trace" ? renderWorkspaceExecutionDetail(item, s) : ""}${tab === "trace" ? renderTaskSource(item) : ""}${body}</div><div class="detail-bottom"><small>${s.mode === "demo" ? "演示操作 · 不会提交真实变更" : item.execution?.cancelRequested ? "已请求取消，等待 Agent 确认停止" : "操作与执行证据由管理服务保存"}</small><div class="row">${buttons}</div></div>`;
 }
 
 export function renderCreate(s) {

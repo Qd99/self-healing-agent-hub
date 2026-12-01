@@ -173,11 +173,11 @@ test("V20 uses real view data and opt-in layouts while the legacy shell remains 
     assert.ok(tasks.includes(marker), marker);
   const entry = snapshot.tasks[0];
   const detail = renderTaskDetail(entry, state);
-  assert.match(detail, /v20-execution-detail/);
+  assert.match(detail, /aria-label="当前执行记录"/);
   assert.match(detail, /data-action="detail-tab"/);
-  assert.doesNotMatch(
+  assert.match(
     renderTaskDetail(entry, { ...state, presentation: "legacy" }),
-    /v20-execution-detail/,
+    /aria-label="当前执行记录"/,
   );
   for (const [view, marker] of [
     ["approvals", 'aria-label="候选与证据"'],

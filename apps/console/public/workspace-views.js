@@ -1,7 +1,8 @@
-/** Opt-in V20 components, using existing event handlers and API v1 snapshots. */
+/** Shared console workspace components, using the existing API v1 snapshots. */
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
 import { uiButton, uiEmpty, uiStatus, uiSearch } from "./ui.js";
+import { note, props } from "./workbench-view-kit.js";
 import {
   ACTIVITY_PAGE_SIZES,
   workspaceExecution,
@@ -24,8 +25,8 @@ const time = (value) => {
 };
 const progress = (value, compact = false) =>
   value === null
-    ? '<span class="v20-progress-unknown">未回传进度</span>'
-    : `<span class="v20-progress ${compact ? "is-compact" : ""}"><progress max="100" value="${e(value)}" aria-label="服务端记录的任务进度"></progress><span>${e(value)}%</span></span>`;
+    ? '<span class="task-progress-unknown">未回传进度</span>'
+    : `<span class="task-progress-meter${compact ? " is-compact" : ""}"><progress max="100" value="${e(value)}" aria-label="服务端记录的任务进度"></progress><span>${e(value)}%</span></span>`;
 export function renderWorkspaceExecutionInline(entry, state) {
   const v = workspaceExecution(entry, state);
   return `<span class="v20-execution-inline" title="${e(v.message)}">${v.stale ? "快照 · " : ""}${e(v.label)}</span>`;
@@ -36,17 +37,33 @@ export function renderWorkspaceTaskProgress(entry, state) {
 export function renderWorkspaceExecutionDetail(entry, state) {
   const v = workspaceExecution(entry, state);
   const demo = state.mode === "demo";
-  return `<section class="v20-execution-detail" aria-label="当前执行记录">
-    <header class="v20-section-head"><h3>执行状态</h3>${uiStatus({ label: demo ? "开发样例" : v.stale ? "最近快照 · 非实时" : "服务端快照", tone: v.stale ? "warning" : "neutral" })}</header>
-    <div class="v20-current-execution"><span class="v20-current-icon">${icon(v.active ? "Activity" : v.attention ? "CircleAlert" : "Workflow", 17)}</span><div><strong>${e(v.label)}</strong><p>${e(v.message)}</p></div></div>
-    <div class="v20-execution-progress"><span>服务端进度</span>${progress(v.progress)}</div>
-    <dl class="v20-execution-facts"><div><dt>服务端阶段</dt><dd>${e(v.phase)}</dd></div><div><dt>租约 Worker</dt><dd>${e(v.workerId || "未提供")}</dd></div><div><dt>租约到期（北京时间）</dt><dd>${time(v.leaseExpiresAt)}${v.leaseExpired ? " · 已到期" : ""}</dd></div><div><dt>快照时间（北京时间）</dt><dd>${time(v.observedAt)}</dd></div></dl>
-    <p class="v20-observation-note">${demo ? "开发样例，不执行真实任务。" : "沿用现有 15 秒后台快照轮询；编辑、确认和断线时不强制刷新。Worker 心跳仍只续租；新版 Worker 可独立上报部分阶段与模型用量事件。"} </p>
-    ${v.lastStep ? `<div class="v20-last-trace"><span>最后列出的回传步骤 · ${v.traceCount} 项</span><strong>${e(v.lastStep.title)}</strong><span>${e(v.lastStep.status)} · 历史记录，不代表当前操作</span></div>` : '<p class="v20-observation-note">尚无回传步骤。</p>'}
-    <div class="v20-evidence-actions">${uiButton({ label: "全链路观测", icon: "Activity", action: "wb-open-trace", attrs: `data-id="${e(entry.task?.id ?? "")}"`, variant: "ghost" })}</div>
+  const source = demo
+    ? "开发样例"
+    : v.stale
+      ? "最近快照 · 非实时"
+      : v.observedAt
+        ? "服务端快照"
+        : "快照时间未提供";
+  return `<section class="task-execution-detail" aria-label="当前执行记录">
+    <header class="spread"><h3>执行状态</h3>${uiStatus({ label: source, tone: v.stale ? "warning" : "neutral" })}</header>
+    <div class="row">${icon(v.active && v.observedAt ? "Activity" : v.attention ? "CircleAlert" : "Workflow", 17)}<strong>${e(v.label)}</strong></div>
+    ${note(v.message)}
+    <div class="spread task-execution-progress"><span>服务端进度</span>${progress(v.progress)}</div>
+    ${props([
+      ["服务端阶段", v.phase],
+      ["租约 Worker", v.workerId],
+      [
+        "租约到期（北京时间）",
+        time(v.leaseExpiresAt) + (v.leaseExpired ? " · 已到期" : ""),
+      ],
+      ["快照时间（北京时间）", time(v.observedAt)],
+    ])}
+    ${note(demo ? "开发样例，不执行真实任务。" : "租约以快照时刻为准。沿用现有 15 秒后台快照轮询；编辑、确认和断线时不强制刷新。Worker 心跳只续租，部分阶段与模型用量由 Worker 独立回传。")}
+    ${v.lastStep ? `<div class="task-execution-history"><span>最后列出的回传步骤 · ${v.traceCount} 项</span><strong>${e(v.lastStep.title)}</strong><span>${e(v.lastStep.status)} · 历史记录，不代表当前操作</span></div>` : note("尚无回传步骤。")}
+    ${uiButton({ label: "全链路观测", icon: "Activity", action: "wb-open-trace", attrs: `id="task-execution-open-trace" data-id="${e(entry.task?.id ?? "")}"`, variant: "ghost" })}
     ${
       entry.observation?.events?.length
-        ? `<div class="v20-last-trace"><span>近期观测 · 内存缓冲 · 非门禁证据</span>${entry.observation.events
+        ? `<div class="task-execution-history"><span>近期观测 · 内存缓冲 · 非门禁证据</span>${entry.observation.events
             .slice(-5)
             .map(
               (x) =>

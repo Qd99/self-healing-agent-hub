@@ -60,11 +60,12 @@ test("both entries expose Jenkins; integrated detail preserves V20 and CI eviden
     assert.match(html,/data-nav="jenkins"/);
     assert.match(html,/Jenkins 修复工作区/);
   }
-  const detail=renderTaskDetail(e,s);
-  assert.match(detail,/v20-execution-detail/);
-  assert.match(detail,/task-ci-source/);
-  assert.match(detail,/task-ci-verification/);
-  assert.match(detail,/data-action="ci-verify"/);
-  assert.doesNotMatch(renderTaskDetail(e,{...s,presentation:"legacy"}),/v20-execution-detail/);
+  for (const presentation of ["v20", "legacy"]) {
+    const detail = renderTaskDetail(e, { ...s, presentation });
+    assert.match(detail, /aria-label="当前执行记录"/);
+    assert.match(detail, /task-ci-source/);
+    assert.match(detail, /task-ci-verification/);
+    assert.match(detail, /data-action="ci-verify"/);
+  }
   assert.match(renderCreate({...s,createMode:"ci"}),/ci-import-form/);
 });
