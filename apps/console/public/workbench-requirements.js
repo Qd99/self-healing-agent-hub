@@ -24,6 +24,7 @@ import {
 } from "./v20/api/contract.generated.js";
 import {
   matchingText,
+  requirementPaneKey,
   requirementSections,
   workbenchTabs,
 } from "./workbench-model.js";
@@ -157,7 +158,7 @@ function renderList(w, pr, controls) {
   const shown = rows.filter((row) => matches(row, w.query));
   const page = w.data?.page ?? w.page;
   return `<header class="rw-list-head"><h2>${pr ? "Pull Requests" : "需求列表"}</h2>${w.data ? `<span class="wb-meta">${shown.length} / ${rows.length}（本页）</span>` : ""}</header>${pr ? "" : `<div class="rw-list-filter">${controls}</div>`}
-    <div class="rw-result-list">${
+    <div class="rw-result-list" id="rw-result-list" data-requirement-scroll="${e(requirementPaneKey(w, "list", w.githubState, page, w.query))}">${
       shown
         .map((row) => {
           const selected = Number(w.selected) === row.number;
@@ -354,7 +355,7 @@ function renderReader(state, w, pr, repo) {
     <h2>${e(item.title)}</h2><div class="rw-reader-meta">${e(item.author || "未知")} · ${time(item.updatedAt)}（北京时间） ${original}</div>
     ${pr ? `<div class="rw-branches"><code>${e(listItem?.headRef || "未提供")}</code>${icon("ArrowRight", 13)}<code>${e(item.baseRef || "未提供")}</code></div>` : ""}</header>
     ${tabs(sections, active, "wb-requirement-section", "阅读内容", "rw-reader-tabs")}
-    <div class="rw-reader-body">${content}</div>`;
+    <div class="rw-reader-body" id="rw-reader-body" role="region" aria-label="阅读内容" tabindex="0" data-requirement-scroll="${e(requirementPaneKey(w, "reader", item.number, active))}">${content}</div>`;
 }
 
 export function renderRequirements(state, w) {

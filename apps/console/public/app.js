@@ -155,9 +155,20 @@ function render() {
     document.querySelector(".af-canvas-scroll")?.scrollLeft || 0;
   const inTrace = state.view === "trace";
   const traceFocus = inTrace && active?.closest?.(".trace-page");
-  const traceScroll = inTrace
-    ? [...app.querySelectorAll("[data-trace-scroll]")].map(
-        ({ id, scrollTop, scrollLeft }) => ({ id, scrollTop, scrollLeft }),
+  const scrollSelector = inTrace
+    ? "[data-trace-scroll]"
+    : state.view === "requirements"
+      ? "[data-requirement-scroll]"
+      : null;
+  const paneScroll = scrollSelector
+    ? Array.from(
+        app.querySelectorAll(scrollSelector),
+        ({ id, dataset, scrollTop, scrollLeft }) => ({
+          id,
+          key: dataset?.requirementScroll,
+          scrollTop,
+          scrollLeft,
+        }),
       )
     : [];
   if (
@@ -196,9 +207,9 @@ function render() {
     canvas.scrollLeft = flowScroll;
     flowResizeObserver.observe(canvas);
   }
-  for (const previous of traceScroll) {
+  for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
-    if (replacement) {
+    if (replacement && replacement.dataset?.requirementScroll === previous.key) {
       replacement.scrollTop = previous.scrollTop;
       replacement.scrollLeft = previous.scrollLeft;
     }

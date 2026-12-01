@@ -126,6 +126,25 @@ test("the review tab does not label an unread ledger as no reviews", () => {
   assert.match(issue.html(), />未记录</);
 });
 
+test("the keyboard-scrollable reader keeps its key on refresh but changes it for another issue or tab", () => {
+  const h = fixture();
+  const w = h.state.workbench;
+  const reader = () => h.html().match(/<div class="rw-reader-body"[^>]*>/)?.[0];
+  const key = () => reader()?.match(/data-requirement-scroll="([^"]+)"/)?.[1];
+  assert.match(reader(), /tabindex="0"/);
+  const original = key();
+  assert.ok(original);
+  w.detail = { ...w.detail, item: { ...item, body: "UPDATED-DOCUMENT" } };
+  assert.equal(key(), original);
+  w.detail = { ...w.detail, item: { ...item, number: 8 } };
+  const next = key();
+  assert.ok(next);
+  assert.notEqual(next, original);
+  h.click("wb-requirement-section", "reviews");
+  assert.ok(key());
+  assert.notEqual(key(), next);
+});
+
 test("both classic entries load the same requirements stylesheet", async () => {
   for (const page of ["index.html", "console-v20.html"]) {
     const html = await readFile(

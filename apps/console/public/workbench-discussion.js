@@ -9,6 +9,7 @@ import {
   uiSearch,
 } from "./workbench-view-kit.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
+import { requirementPaneKey } from "./workbench-model.js";
 
 export function renderDiscussionToggle({ detail, discussionOpen }) {
   const open = Boolean(detail && discussionOpen);
@@ -25,7 +26,7 @@ export function renderDiscussionToggle({ detail, discussionOpen }) {
 export function renderDiscussion(state, workbench) {
   const { detail, discussionOpen, commentQuery = "" } = workbench;
   const open = Boolean(detail && discussionOpen);
-  return `<aside id="wb-discussion-content" class="rw-discussion" aria-label="讨论记录"${open ? "" : " hidden"}>${open ? `<header class="rw-discussion-heading"><h2>讨论 · #${e(detail.item.number)}</h2>${button("收起", "wb-discussion-toggle", 'id="wb-discussion-close" aria-label="收起讨论侧栏"')}</header><div class="rw-discussion-body">${renderComments(state, workbench, detail.comments, commentQuery)}</div>` : ""}</aside>`;
+  return `<aside id="wb-discussion-content" class="rw-discussion" aria-label="讨论记录"${open ? "" : " hidden"}>${open ? `<header class="rw-discussion-heading"><h2>讨论 · #${e(detail.item.number)}</h2>${button("收起", "wb-discussion-toggle", 'id="wb-discussion-close" aria-label="收起讨论侧栏"')}</header><div class="rw-discussion-body" id="rw-discussion-body" data-requirement-scroll="${e(requirementPaneKey(workbench, "discussion", detail.item.number, detail.page, commentQuery))}">${renderComments(state, workbench, detail.comments, commentQuery)}</div>` : ""}</aside>`;
 }
 
 function renderComments(state, workbench, comments, commentQuery) {
