@@ -17,6 +17,7 @@ import {
   uiStatus,
 } from "./workbench-view-kit.js";
 import { icon } from "./icons.js";
+import { renderDocumentMarkdown } from "./workbench-markdown.js";
 import {
   githubWorkspace,
   isGithubWorkspaceRepo,
@@ -227,7 +228,7 @@ function issueReview(state, w, item) {
 function renderDocument(item, pr) {
   const body = section(
     pr ? "变更说明" : "正文",
-    prose(item.body) +
+    renderDocumentMarkdown(item.body) +
       (item.bodyTruncated || item.bodyRedacted
         ? note(
             "正文或标题不完整或已脱敏，需在 GitHub 阅读原文，禁止提交当前评审。",
