@@ -91,9 +91,9 @@ export const existingOperations = Object.freeze({
   monitoringCheck: write("/monitoring/check", "updateMonitoring", {
     response: "monitor-check",
   }),
-  githubIssues: read("/workbench/github-issues"),
+  githubIssues: read("/workbench/github-issues", "github-list"),
   githubIssue: read("/workbench/github-issue", "github-detail"),
-  githubPrs: read("/workbench/github-prs"),
+  githubPrs: read("/workbench/github-prs", "github-list"),
   githubPr: read("/workbench/github-pr", "github-detail"),
   zentaoRead: read("/workbench/zentao"),
   recordsRead: read("/workbench/records"),

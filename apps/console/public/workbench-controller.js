@@ -1,6 +1,7 @@
 /** Request lifecycle for D-G workspaces. Late results cannot cross projects or sessions. */
 import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced } from "./workbench-model.js";
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
+import { githubWorkspace } from "./v20/api/contract.generated.js";
 
 export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,now=Date.now}){
   let generation=0,request;
@@ -22,10 +23,27 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   const isCurrent=(w,g)=>state.workbench===w&&generation===g&&w.scope===projectKey()&&state.view===w.view&&usable();
   const freshReview=()=>({role:"product",verdict:"changes-required",note:""});
+  function assertGithubSource(data) {
+    if (data.sync && data.sync.sourceInstanceId !== `github:${state.snapshot.project.repo}`)
+      throw Object.assign(new Error("GitHub 来源与当前项目不一致，请刷新后核对。"), { code: "GITHUB_SOURCE_CHANGED" });
+  }
   function clearSelection(w){
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
     w.reviewDraft=freshReview();
   }
+  function flagGithubReadError(w, error, part) {
+    w.githubReadError = { code: error.code || "REQUEST_FAILED", part };
+    if (["GITHUB_SOURCE_CHANGED", "WORKBENCH_UNCONFIGURED"].includes(error.code) ||
+        (part === "list" && [403, 404].includes(error.status))) {
+      w.data = null;
+      clearSelection(w);
+    } else if ([403, 404].includes(error.status)) {
+      const selected = w.selected;
+      clearSelection(w);
+      w.selected = selected; // The freshly read list is still usable.
+    }
+  }
+  const differentHead = (a, b) => a && b && a.toLowerCase() !== b.toLowerCase();
   async function sync(force=false){
     const w=ensure();
     if(!w||!usable()||state.pendingAction)return;
@@ -48,6 +66,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     request=controller;
     const read=(kind,params)=>api.readWorkbench(kind,params,{signal:controller.signal});
     w.loading=true;w.error="";render();
+    let readingGithub = null;
     try{
       if (taskTrace) {
         const data = await api.readAdvanced("trace", { workflow: historyTask }, { signal: controller.signal });
@@ -60,15 +79,31 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const data=await api.readAdvanced(kind,params,{signal:controller.signal});if(!isCurrent(w,g))return;w.data=data;
         if(kind==="jobs"&&w.advancedDetail?.id){const detail=await api.readAdvanced("job",{id:w.advancedDetail.id},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedDetail=detail;}
       }else if(w.view==="requirements"){
+        readingGithub = "list";
         const data=await read(w.tab,{page:w.page,state:w.githubState});
         if(!isCurrent(w,g))return;
+        assertGithubSource(data);
         w.data=data;
         const selected=(data.items||[]).find(x=>String(x.number)===String(w.selected))||(data.items||[])[0];
-        if(!selected){clearSelection(w);return;}
+        if(!selected){clearSelection(w);w.githubReadError=null;return;}
         if(String(selected.number)!==String(w.selected)){clearSelection(w);w.selected=String(selected.number);}
-        const detail=await read(w.tab==="github-prs"?"github-pr":"github-issue",{number:selected.number,page:w.commentPage});
-        if(!isCurrent(w,g))return;
         const old=w.detail?.item;
+        const pr = w.tab === "github-prs";
+        // A newer HEAD invalidates the previous projection even if the
+        // detail read fails. Conflicting observations are never shown as current.
+        if (pr && differentHead(old?.headSha, selected.headSha)) w.detail = null;
+        readingGithub = "detail";
+        const detail=await read(pr?"github-pr":"github-issue",{number:selected.number,page:w.commentPage});
+        if(!isCurrent(w,g))return;
+        assertGithubSource(detail);
+        if (detail.item.number !== selected.number)
+          throw Object.assign(new Error("GitHub 返回的详情不属于所选条目。"), { code: "INVALID_RESPONSE" });
+        if (pr && differentHead(detail.item.headSha, selected.headSha)) {
+          w.detail = null;
+          throw Object.assign(new Error("列表与详情的 PR 提交不一致，请刷新后核对。"), { code: "GITHUB_HEAD_CHANGED" });
+        }
+        w.githubReadError = null;
+        readingGithub = null;
         if(old&&(old.contractHash!==detail.item.contractHash||old.baselineSha!==detail.item.baselineSha)){
           // Never apply an opinion drafted for the previous contract to a new one.
           if(w.reviewDraft.note)w.error="需求版本已变化，原意见未自动提交，请重新阅读。";
@@ -99,6 +134,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         w.data = null;
         return;
       }
+      if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
       if(error.status===401){requireAuthentication(error);render();return;}
     }finally{
@@ -106,7 +142,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }
   }
   function reload(w){
-    w.page=1;w.detailPage=1;w.detailFilter="all";w.sampleIndex=null;w.data=null;clearSelection(w);
+    w.page=1;w.detailPage=1;w.detailFilter="all";w.sampleIndex=null;w.data=null;w.githubReadError=null;clearSelection(w);
     if(w.view==="trace"&&!isAdvanced(w.tab))render();else void sync(true);
   }
   function selectTask(id){
@@ -127,6 +163,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     event.preventDefault?.();
     if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
+    }else if(action==="wb-github-sync"&&w.view==="requirements"){
+      w.githubSyncOpen = !w.githubSyncOpen;
+      render();
     }else if(action==="wb-tab"){
       const tab=button.dataset.tab;
       if(!workbenchTabs[w.view].some(([id])=>id===tab)||w.tab===tab)return true;
@@ -134,11 +173,12 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       w.tab=tab;w.query="";w.status="all";w.historyKey="";w.advancedDraft={};w.advancedDetail=null;w.advancedUntil=null;w.advancedAfter=0;w.advancedCasePage=1;w.advancedRadarIndex=null;reload(w);
     }else if(action==="wb-page"){
       if(dirty(w))return true;
-      w.page=Math.min(100000,Math.max(1,Number(button.dataset.page)||1));clearSelection(w);
+      const maxPage = w.view === "requirements" ? githubWorkspace.maxPage : 100000;
+      w.page=Math.min(maxPage,Math.max(1,Number(button.dataset.page)||1));clearSelection(w);
       if((w.view==="trace"&&!isAdvanced(w.tab))||w.tab==="alerts")render();else{w.data=null;void sync(true);}
     }else if(action==="wb-comment-page"){
       if(dirty(w))return true;
-      w.commentPage=Math.min(100,Math.max(1,Number(button.dataset.page)||1));void sync(true);
+      w.commentPage=Math.min(githubWorkspace.maxPage,Math.max(1,Number(button.dataset.page)||1));void sync(true);
     }else if(action==="wb-select"){
       if(dirty(w)){w.error="请先保存或取消当前录入。";render();return true;}
       clearSelection(w);w.selected=button.dataset.id;
@@ -215,7 +255,12 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(!usable()||state.pendingAction||state.snapshot.storage?.status==="read-only")return;
     const result=await runMutation("workbench-save",()=>api.saveWorkbenchRecord(body),{
       onSuccess(){return false;},
-      onError(error){if(state.workbench===w)w.error=error.message;},
+      onError(error){
+        if (state.workbench !== w || w.scope !== projectKey()) return;
+        if (body.kind === "review" && ["GITHUB_FORBIDDEN", "GITHUB_NOT_VISIBLE", "GITHUB_RATE_LIMITED", "WORKBENCH_UNCONFIGURED", "WORKBENCH_NOT_FOUND", "UPSTREAM_UNAVAILABLE", "UPSTREAM_FORMAT"].includes(error.code))
+          flagGithubReadError(w, error, "detail");
+        w.error=error.message;
+      },
     });
     if(result&&state.workbench===w&&usable()){
       const selected=w.selected;
@@ -235,7 +280,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const payload=JSON.parse(w.draft.text);
         void save(w,{kind:w.tab,key:w.draft.key,expectedVersion:w.draft.expectedVersion,payload});
       }catch{w.error="请输入有效且符合大小限制的 JSON。";render();}
-    }else if(id==="wb-review-form"&&w.detail?.item&&w.reviews&&!w.loading){
+    }else if(id==="wb-review-form"&&w.detail?.item&&w.reviews&&!w.loading&&!w.githubReadError){
       const item=w.detail.item,d=w.reviewDraft;
       const current=w.reviews.items.find(x=>x.payload.role===d.role&&x.payload.contractHash===item.contractHash&&x.payload.baselineSha===item.baselineSha);
       void save(w,{kind:"review",expectedVersion:current?.version??0,payload:{issueNumber:item.number,contractHash:item.contractHash,baselineSha:item.baselineSha,role:d.role,verdict:d.verdict,note:d.note}});

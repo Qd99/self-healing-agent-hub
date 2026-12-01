@@ -7,9 +7,13 @@ export const upstreamError = () =>
   );
 
 class UpstreamHttpError extends Error {
-  constructor(status) {
+  constructor(status, headers) {
     super(`Upstream HTTP ${status}`);
     this.upstreamStatus = status;
+    this.rateLimit = readRateLimit(headers);
+    this.rateLimitHint =
+      /^0{1,9}$/.test(headers.get("x-ratelimit-remaining") ?? "") ||
+      /^\d{1,9}$/.test(headers.get("retry-after") ?? "");
   }
 }
 
@@ -101,9 +105,11 @@ export function createJsonReader({
               if (
                 !inactive &&
                 !redirected &&
-                [401, 403, 404].includes(response.status)
+                (typeof classifyHttpStatus === "function"
+                  ? classifyHttpStatus(response.status)
+                  : [401, 403, 404].includes(response.status))
               )
-                throw new UpstreamHttpError(response.status);
+                throw new UpstreamHttpError(response.status, response.headers);
             }
             throw upstreamError();
           }

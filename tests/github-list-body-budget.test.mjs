@@ -176,6 +176,33 @@ test("a GitHub list body beyond the declared budget is still refused", async () 
   );
 });
 
+test("429 stays an ordinary upstream failure for existing classified readers", async () => {
+  const reader = createJsonReader({
+    origin: "https://example.invalid",
+    classifyHttpStatus: true,
+    fetchImpl: async () => new Response(null, { status: 429 }),
+  });
+  try {
+    await assert.rejects(reader.get("https://example.invalid/status"), {
+      status: 502,
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+  } finally {
+    reader.close();
+  }
+});
+
+test("an oversized GitHub list fails instead of silently dropping items", async () => {
+  const connector = createWorkbenchConnectors({
+    env: { HUB_GITHUB_READ_ENABLED: "1" },
+    fetchImpl: async () =>
+      new Response(JSON.stringify(githubPage(Array(21).fill("body")))),
+  });
+  await assert.rejects(connector.read("github-issues", { project: p }), {
+    code: "UPSTREAM_FORMAT",
+  });
+});
+
 test("upstreamError keeps its status and code", () => {
   const error = upstreamError();
   assert.equal(error.status, 502);

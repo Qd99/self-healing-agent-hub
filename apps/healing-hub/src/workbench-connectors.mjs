@@ -1,6 +1,10 @@
 /** Bounded server-configured, read-only integrations. Remote content is data, never authorization. */
 import { createHash } from "node:crypto";
 import { createJsonReader } from "./bounded-json.mjs";
+import {
+  githubWorkspace,
+  isGithubWorkspaceRepo,
+} from "../../../packages/contract/src/validate.mjs";
 import { HealingError } from "./console-store.mjs";
 import { normalizeMonitoringConfig } from "../../console/public/monitoring-model.js";
 import { readSecret } from "./secrets.mjs";
@@ -53,6 +57,12 @@ function baseUrl(raw) {
 }
 const endpoint = (base, path) => new URL(base.replace(/\/$/, "") + path);
 const nextPage = (link) => typeof link === "string" && /rel="next"/.test(link);
+function githubPageRows(data) {
+  const rows = list(data);
+  if (rows.length > githubWorkspace.pageSize)
+    fail(502, "UPSTREAM_FORMAT", "GitHub 返回的记录数超出当前页范围。");
+  return rows;
+}
 export function createWorkbenchConnectors({
   env = process.env,
   fetchImpl = globalThis.fetch,
@@ -89,25 +99,70 @@ export function createWorkbenchConnectors({
   function github(snapshot) {
     if (env.HUB_GITHUB_READ_ENABLED !== "1") unavailable();
     const repo = snapshot.project.repo;
-    if (
-      !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(repo) ||
-      [".", ".."].includes(repo.split("/")[1])
-    )
-      invalid();
+    if (!isGithubWorkspaceRepo(repo)) invalid();
     const headers = {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "self-healing-agent-hub",
     };
     if (githubToken) headers.Authorization = "Bearer " + githubToken;
+    const reader = createJsonReader({
+      origin: "https://api.github.com",
+      headers,
+      fetchImpl,
+      maxBytes: githubMaxBytes,
+      classifyHttpStatus: (status) => [401, 403, 404, 429].includes(status),
+    });
+    let quota = null,
+      rateError;
     return {
       base: "https://api.github.com/repos/" + repo,
-      reader: createJsonReader({
-        origin: "https://api.github.com",
-        headers,
-        fetchImpl,
-        maxBytes: githubMaxBytes,
-      }),
+      close: reader.close,
+      async get(url) {
+        if (rateError) throw rateError;
+        try {
+          const response = await reader.get(url);
+          quota = response.rateLimit ?? quota;
+          return response;
+        } catch (error) {
+          const status = error.upstreamStatus;
+          if (status === 429 || (status === 403 && error.rateLimitHint)) {
+            quota = error.rateLimit;
+            rateError = new HealingError(
+              429,
+              "GITHUB_RATE_LIMITED",
+              "GitHub 已限制读取频率，请稍后刷新。",
+            );
+            throw rateError;
+          }
+          if (status === 401 || status === 403)
+            fail(
+              403,
+              "GITHUB_FORBIDDEN",
+              "GitHub 拒绝读取，请检查只读凭据、仓库权限或限流。",
+            );
+          if (status === 404)
+            fail(
+              404,
+              "GITHUB_NOT_VISIBLE",
+              "GitHub 资源不存在或对当前凭据不可见。",
+            );
+          throw error;
+        }
+      },
+      describe(data) {
+        const value = result("github", data);
+        return {
+          ...value,
+          sync: {
+            sourceInstanceId: "github:" + repo,
+            observedAt: value.observedAt,
+            scope: githubWorkspace.scope,
+            rateLimit: quota,
+            ...(rateError ? { rateLimited: true } : {}),
+          },
+        };
+      },
     };
   }
   const summary = (x) => {
@@ -127,27 +182,27 @@ export function createWorkbenchConnectors({
     };
   };
   async function githubList(snapshot, p, kind) {
-    const page = pos(p.get("page") || 1, 100),
+    const page = pos(p.get("page") || 1, githubWorkspace.maxPage),
       state = p.get("state") || "open";
     if (!["all", "open", "closed"].includes(state)) invalid();
-    const { base, reader } = github(snapshot);
+    const { base, get, close, describe } = github(snapshot);
     try {
       const url = endpoint(base, kind === "pr" ? "/pulls" : "/issues");
       url.search = new URLSearchParams({
         state,
         page: String(page),
-        per_page: "20",
+        per_page: String(githubWorkspace.pageSize),
         sort: "updated",
         direction: "desc",
       }).toString();
-      const { data, link } = await reader.get(url);
+      const { data, link } = await get(url);
       // GitHub issues pages include PRs. Do not claim filtered totals.
-      return result("github", {
+      return describe({
         page,
-        pageSize: 20,
+        pageSize: githubWorkspace.pageSize,
         hasMore: nextPage(link),
-        items: list(data)
-          .filter((x) => kind === "pr" || !x.pull_request)
+        items: githubPageRows(data)
+          .filter((x) => kind === "pr" || !x?.pull_request)
           .map((x) => ({
             ...summary(x),
             kind,
@@ -162,19 +217,25 @@ export function createWorkbenchConnectors({
           })),
       });
     } finally {
-      reader.close();
+      close();
     }
   }
   async function issue(snapshot, number, page = 1, kind = "issue") {
     number = pos(number);
-    page = pos(page, 100);
-    const { base, reader } = github(snapshot);
-    const sync = (rateLimit) => ({
-      sourceInstanceId: "github:" + snapshot.project.repo,
-      observedAt: new Date(clock()).toISOString(),
-      scope: "single-page",
-      rateLimit: rateLimit ?? null,
-    });
+    page = pos(page, githubWorkspace.maxPage);
+    const { base, get, close, describe } = github(snapshot);
+    const pageSize = githubWorkspace.pageSize;
+    // Only use Link as a coverage hint. Requests always use local paths.
+    const firstPage = async (path) => {
+      const url = endpoint(base, path);
+      url.searchParams.set("per_page", String(pageSize));
+      const { data, link } = await get(url);
+      const rows = list(data);
+      return {
+        rows: rows.slice(0, pageSize),
+        hasMore: nextPage(link) || rows.length > pageSize,
+      };
+    };
     // A read-only projection may degrade one sub-resource; it must never turn a
     // missing answer into a pass. Each failure is reported by its own state.
     const optional = async (read) => {
@@ -185,7 +246,7 @@ export function createWorkbenchConnectors({
       }
     };
     try {
-      const { data: x, rateLimit } = await reader.get(
+      const { data: x } = await get(
         endpoint(base, (kind === "pr" ? "/pulls/" : "/issues/") + number),
       );
       if (x?.number !== number || (kind === "issue" && x.pull_request))
@@ -198,12 +259,12 @@ export function createWorkbenchConnectors({
       const u = endpoint(base, "/issues/" + number + "/comments");
       u.search = new URLSearchParams({
         page: String(page),
-        per_page: "20",
+        per_page: String(pageSize),
       }).toString();
-      const { data: comments, link } = await reader.get(u);
+      const { data: comments, link } = await get(u);
       let baselineSha = null;
       if (kind === "issue") {
-        const { data: head } = await reader.get(
+        const { data: head } = await get(
           endpoint(
             base,
             "/commits/" + encodeURIComponent(snapshot.project.defaultBranch),
@@ -232,57 +293,41 @@ export function createWorkbenchConnectors({
       };
       if (kind === "pr") {
         const reviews = await optional(async () => {
-          const r = endpoint(base, "/pulls/" + number + "/reviews");
-          r.search = new URLSearchParams({ per_page: "20" }).toString();
-          const { data } = await reader.get(r);
-          return list(data)
-            .slice(0, 20)
-            .map((v) => ({
+          const { rows, hasMore } = await firstPage(`/pulls/${number}/reviews`);
+          return {
+            items: rows.map((v) => ({
               id: Number.isSafeInteger(v?.id) ? v.id : null,
               author: clean(v?.user?.login, 100),
-              state: [
-                "APPROVED",
-                "CHANGES_REQUESTED",
-                "COMMENTED",
-                "DISMISSED",
-                "PENDING",
-              ].includes(v?.state)
+              state: githubWorkspace.reviews.includes(v?.state)
                 ? v.state
                 : "unknown",
               body: clean(v?.body, 4000),
               submittedAt: clean(v?.submitted_at || v?.submittedAt, 80),
-            }));
+            })),
+            hasMore,
+          };
         });
         const files = await optional(async () => {
-          const r = endpoint(base, "/pulls/" + number + "/files");
-          r.search = new URLSearchParams({ per_page: "20" }).toString();
-          const { data, link: fileLink } = await reader.get(r);
+          const { rows, hasMore } = await firstPage(`/pulls/${number}/files`);
           return {
-            items: list(data)
-              .slice(0, 20)
-              .map((v) => ({
-                filename: clean(v?.filename, 400),
-                status: [
-                  "added",
-                  "removed",
-                  "modified",
-                  "renamed",
-                  "copied",
-                  "changed",
-                  "unchanged",
-                ].includes(v?.status)
-                  ? v.status
-                  : "unknown",
-                additions:
-                  Number.isSafeInteger(v?.additions) && v.additions >= 0
-                    ? v.additions
-                    : null,
-                deletions:
-                  Number.isSafeInteger(v?.deletions) && v.deletions >= 0
-                    ? v.deletions
-                    : null,
-              })),
-            hasMore: nextPage(fileLink),
+            items: rows.map((v) => ({
+              filename: clean(v?.filename, 400),
+              status: githubWorkspace.files.includes(v?.status)
+                ? v.status
+                : "unknown",
+              additions:
+                Number.isSafeInteger(v?.additions) && v.additions >= 0
+                  ? v.additions
+                  : null,
+              deletions:
+                Number.isSafeInteger(v?.deletions) && v.deletions >= 0
+                  ? v.deletions
+                  : null,
+            })),
+            hasMore:
+              hasMore ||
+              (Number.isSafeInteger(x.changed_files) &&
+                x.changed_files > rows.length),
           };
         });
         // Checks belong to one commit. A run for an older head must not be shown
@@ -293,75 +338,71 @@ export function createWorkbenchConnectors({
                 base,
                 "/commits/" + encodeURIComponent(item.headSha) + "/check-runs",
               );
-              r.search = new URLSearchParams({ per_page: "20" }).toString();
-              const { data } = await reader.get(r);
-              const runs = list(data?.check_runs).filter(
+              r.search = new URLSearchParams({
+                per_page: String(pageSize),
+                filter: "latest",
+              }).toString();
+              const { data, link: checkLink } = await get(r);
+              const rows = list(data?.check_runs);
+              const runs = rows.filter(
                 (v) =>
-                  typeof v?.head_sha === "string" &&
-                  v.head_sha.toLowerCase() === item.headSha,
+                  sha(v?.head_sha) && v.head_sha.toLowerCase() === item.headSha,
               );
+              const hasNext = nextPage(checkLink);
+              const reported = data.total_count;
+              // A count can't describe this HEAD when a row doesn't, or when
+              // GitHub reports a next page but the count claims there isn't one.
+              const total =
+                runs.length === rows.length &&
+                Number.isSafeInteger(reported) &&
+                reported >= rows.length &&
+                (!hasNext || reported > rows.length)
+                  ? reported
+                  : null;
+              const items = runs.slice(0, pageSize).map((v) => ({
+                id: Number.isSafeInteger(v?.id) ? v.id : null,
+                name: clean(v?.name, 200),
+                status: githubWorkspace.checkStatuses.includes(v?.status)
+                  ? v.status
+                  : "unknown",
+                conclusion: githubWorkspace.checkConclusions.includes(
+                  v?.conclusion,
+                )
+                  ? v.conclusion
+                  : null,
+                headSha: item.headSha,
+              }));
               return {
-                items: runs.slice(0, 20).map((v) => ({
-                  id: Number.isSafeInteger(v?.id) ? v.id : null,
-                  name: clean(v?.name, 200),
-                  status: [
-                    "queued",
-                    "in_progress",
-                    "completed",
-                    "waiting",
-                    "requested",
-                    "pending",
-                  ].includes(v?.status)
-                    ? v.status
-                    : "unknown",
-                  conclusion: [
-                    "success",
-                    "failure",
-                    "neutral",
-                    "cancelled",
-                    "skipped",
-                    "timed_out",
-                    "action_required",
-                    "stale",
-                  ].includes(v?.conclusion)
-                    ? v.conclusion
-                    : null,
-                  headSha: item.headSha,
-                })),
-                total: runs.length,
+                items,
+                total,
+                truncated: total === null || total > items.length,
               };
             })
-          : { value: null, state: item.headSha ? "unavailable" : "unbound" };
-        item.reviews = reviews.value ?? [];
+          : { value: null, state: "unbound" };
+        item.reviews = reviews.value?.items ?? [];
         item.reviewsState = reviews.state;
+        item.reviewsHasMore = reviews.value?.hasMore ?? false;
         item.files = files.value?.items ?? [];
         item.filesHasMore = files.value?.hasMore ?? false;
         item.filesState = files.state;
         item.checks = checks.value?.items ?? [];
         item.checksTotal = checks.value?.total ?? null;
         item.checksState = checks.state;
-        item.checksTruncated = Boolean(
-          checks.value &&
-          checks.value.total !== null &&
-          checks.value.total > checks.value.items.length,
-        );
+        item.checksTruncated = checks.value?.truncated ?? false;
       }
-      return result("github", {
+      return describe({
         item,
         page,
         hasMore: nextPage(link),
-        comments: list(comments)
-          .slice(0, 20)
-          .map((c) => ({
-            id: c.id,
-            author: clean(c.user?.login, 100),
-            body: clean(c.body, 8000),
-            at: clean(c.updated_at || c.created_at, 80),
-          })),
-        sync: sync(rateLimit),
+        comments: githubPageRows(comments).map((c) => ({
+          id: c.id,
+          author: clean(c.user?.login, 100),
+          body: clean(c.body, 8000),
+          at: clean(c.updated_at || c.created_at, 80),
+        })),
       });
     } finally {
-      reader.close();
+      close();
     }
   }
   async function zentao(p) {

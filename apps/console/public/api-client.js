@@ -1,5 +1,12 @@
 import { existingOperations, existingPath, operations, validateExisting } from "./v20/api/contract.generated.js";
 
+const githubReads = Object.freeze({
+  "github-issues": "githubIssues",
+  "github-prs": "githubPrs",
+  "github-issue": "githubIssue",
+  "github-pr": "githubPr",
+});
+
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
   constructor(
@@ -153,7 +160,7 @@ export function createApiClient({
     }
   }
   const taskPath = (id) => `/api/healing/tasks/${encodeURIComponent(id)}`;
-  async function jenkinsRead(operationId, query, options = {}) {
+  async function checkedRead(operationId, query, options = {}) {
     const { path } = existingOperations[operationId];
     const params = new URLSearchParams(Object.entries(query ?? {}).filter(([, value]) => value !== null && value !== undefined));
     const value = await request(path + (params.size ? "?" + params : ""), { ...options, operationId });
@@ -184,7 +191,9 @@ export function createApiClient({
     },
     getSnapshot: (options = {}) => request(operations.snapshotRead.path, options),
     readWorkbench(kind, params={}, options={}) {
-      if(!["github-issues","github-prs","github-issue","github-pr","zentao","metrics","alerts","records"].includes(kind))
+      if (Object.hasOwn(githubReads, kind))
+        return checkedRead(githubReads[kind], params, { ...options, acceptSnapshot: () => false });
+      if(!["zentao","metrics","alerts","records"].includes(kind))
         return Promise.reject(new ConsoleApiError("不支持的工作区查询。",{code:"INVALID_ACTION"}));
       const query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)]));
       return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);
@@ -217,9 +226,9 @@ export function createApiClient({
       const { path, method } = existingOperations[id];
       return validateExisting(id, await request(path, { method, signal, operationId: id }));
     },
-    getJenkinsBuilds: (options = {}) => jenkinsRead("jenkinsBuildsRead", {}, options),
-    getJenkinsBuildDetail: (query, options = {}) => jenkinsRead("jenkinsBuildDetailRead", query, options),
-    getJenkinsRuntime: (view, options = {}) => jenkinsRead("jenkinsRuntimeRead", { view }, options),
+    getJenkinsBuilds: (options = {}) => checkedRead("jenkinsBuildsRead", {}, options),
+    getJenkinsBuildDetail: (query, options = {}) => checkedRead("jenkinsBuildDetailRead", query, options),
+    getJenkinsRuntime: (view, options = {}) => checkedRead("jenkinsRuntimeRead", { view }, options),
     verifyTask: (id, body) =>
       request(`${taskPath(id)}/verification`, { method: "POST", body }),
     taskAction(id, action, body) {
