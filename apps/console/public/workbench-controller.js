@@ -29,6 +29,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   function clearSelection(w){
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
+    w.discussionOpen=false;w.commentQuery="";
     w.reviewDraft=freshReview();
   }
   function flagGithubReadError(w, error, part) {
@@ -47,6 +48,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   async function sync(force=false){
     const w=ensure();
     if(!w||!usable()||state.pendingAction)return;
+    if (!force && w.view === "requirements" && w.githubPaused) return;
     const taskTrace = w.view === "trace" && w.tab === "trace";
     const selected = taskTrace && state.snapshot.tasks.find(({ task }) => task.id === state.traceSelected);
     const historyTask = selected && !selected.observation?.events?.length ? selected.task.id : "";
@@ -166,6 +168,23 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }else if(action==="wb-github-sync"&&w.view==="requirements"){
       w.githubSyncOpen = !w.githubSyncOpen;
       render();
+    }else if(action==="wb-github-pause"&&w.view==="requirements"){
+      w.githubPaused = !w.githubPaused;
+      if (w.githubPaused) {
+        // Stop a request already in progress as well as future automatic reads.
+        generation++;
+        request?.abort();
+        request=undefined;
+        w.loading=false;
+      }
+      render();
+      if (!w.githubPaused && !dirty(w)) void sync(true);
+    }else if(action==="wb-discussion-toggle"&&w.view==="requirements"){
+      w.discussionOpen = !w.discussionOpen;
+      render();
+    }else if(action==="wb-comment-clear"&&w.view==="requirements"){
+      w.commentQuery="";
+      render();
     }else if(action==="wb-tab"){
       const tab=button.dataset.tab;
       if(!workbenchTabs[w.view].some(([id])=>id===tab)||w.tab===tab)return true;
@@ -216,6 +235,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(isAdvanced(w.tab)&&event.target?.closest?.("form[id^=adv-]")&&event.target.name&&event.target.name!=="confirm"){w.advancedDraft[event.target.name]=String(value??"");return true;}
     if(id==="adv-case-query"&&isAdvanced(w.tab)){w.advancedCaseQuery=String(value||"").slice(0,300);w.advancedCasePage=1;if(!event.isComposing)render();return true;}
     if(id==="wb-search"){w.query=String(value||"").slice(0,300);w.detailPage=1;if(w.view==="trace"||w.tab==="alerts")w.page=1;if(!event.isComposing)render();return true;}
+    if(id==="wb-comment-search"&&w.view==="requirements"){w.commentQuery=String(value||"").slice(0,300);if(!event.isComposing)render();return true;}
     if(id==="wb-review-note"){w.reviewDraft.note=String(value||"").slice(0,4000);return true;}
     if(w.draft&&id==="wb-key"){w.draft.key=String(value||"").slice(0,120);return true;}
     if(w.draft&&id==="wb-payload"){w.draft.text=String(value||"");return true;}

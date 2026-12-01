@@ -1085,6 +1085,44 @@ test("classic approval shortcuts keep the selected task through evidence, execut
   assert.deepEqual(requests, [{ path: "/api/healing/advanced/trace?workflow=task-a", method: "GET" }]);
 });
 
+function requirementsHarness() {
+  const requests = [];
+  let revision = 4;
+  const app = harness(async (path) => {
+    requests.push(path);
+    if (path === "/api/healing/snapshot") return json({ ...snapshot(), revision: ++revision });
+    if (path.includes("/github-issues?")) return json({ items: [{ number: 7, title: "Fixture issue" }] });
+    if (path.includes("/github-issue?")) return json({ item: { number: 7, title: "Fixture issue", body: "Body" }, comments: [] });
+    return json({ items: [] });
+  });
+  app.setSnapshot(snapshot());
+  app.state.loading = false;
+  app.go("requirements");
+  return { app, requests };
+}
+
+test("comment search receives the final IME text through the real application listener", async () => {
+  const { app, requests } = requirementsHarness();
+  await settle();
+  const reads = requests.length;
+  app.listeners.get("input")({ target: { id: "wb-comment-search", value: "ce" }, isComposing: true });
+  app.listeners.get("compositionend")({ target: { id: "wb-comment-search", value: "测试" } });
+  assert.equal(app.state.workbench.commentQuery, "测试");
+  assert.equal(requests.length, reads);
+});
+
+test("pausing GitHub workbench reads leaves the application snapshot polling active", async () => {
+  const { app, requests } = requirementsHarness();
+  await settle();
+  clickAction(app, "wb-github-pause");
+  const reads = requests.length;
+  app.poll();
+  await settle();
+  assert.equal(app.state.snapshot.revision, 5);
+  assert.deepEqual(requests.slice(reads), ["/api/healing/snapshot"]);
+  assert.equal(app.state.workbench.githubPaused, true);
+});
+
 test("workspace runtime reads follow the active tab and its filter is distinct from imported tasks", async () => {
   const { app, reads, runtimes } = jenkinsWorkspaceHarness();
   app.go("jenkins");

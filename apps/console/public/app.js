@@ -1036,7 +1036,7 @@ document.addEventListener("compositionend", (event) => {
     return;
   }
   if (jenkinsController.handleInput(event)) return;
-  if(event.target.id==="wb-search"&&workbenchController.handleInput(event))return;
+  if(["wb-search","wb-comment-search"].includes(event.target.id)&&workbenchController.handleInput(event))return;
   if (state.view === "jenkins" && event.target.id === "jenkins-search") {
     state.jenkinsQuery = event.target.value.slice(0, 200);
     state.jenkinsPage = 1;

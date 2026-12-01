@@ -24,6 +24,7 @@ import {
   isGithubWorkspaceRepo,
 } from "./v20/api/contract.generated.js";
 import { matchingText } from "./workbench-model.js";
+import { renderDiscussion } from "./workbench-discussion.js";
 
 const checksIncomplete = (item) =>
   item.checksState === "ready" &&
@@ -107,11 +108,22 @@ function githubSyncPanel(w) {
       "wb-github-sync",
       `id="wb-github-sync" aria-expanded="${Boolean(open)}" aria-controls="wb-github-sync-panel"`,
     ) +
-    `<span role="status">${uiStatus({ label: statusLabel, tone: failed || limited || missing || partial ? "warning" : "neutral" })}</span></div>` +
+    button(
+      w.githubPaused ? "恢复自动更新" : "暂停自动更新",
+      "wb-github-pause",
+      'id="wb-github-pause"',
+    ) +
+    `<div class="wb-read-status" role="status">${uiStatus({ label: statusLabel, tone: failed || limited || missing || partial ? "warning" : "neutral" })}${w.githubPaused ? uiStatus({ label: "自动更新已暂停", tone: "warning" }) : ""}</div></div>` +
     `<section id="wb-github-sync-panel" class="wb-reading ui-card" aria-labelledby="wb-github-sync"${open ? "" : " hidden"}>` +
     (open
       ? props([
           ["来源实例", observation?.sourceInstanceId],
+          [
+            "自动更新",
+            w.githubPaused
+              ? "已暂停；手动刷新可读取一次"
+              : "空闲时约 30 秒轮询",
+          ],
           ["列表范围", pageLabel(data?.page, data?.hasMore)],
           [
             "详情范围",
@@ -126,7 +138,7 @@ function githubSyncPanel(w) {
           ["配额重置（北京时间）", time(quota?.resetAt)],
         ]) +
         note(
-          "配额来自所示快照最近一次报告；只读取当前查询页，不是全仓同步。空闲时约 30 秒轮询，亦可手动刷新。",
+          "配额来自所示快照最近一次报告；只读取当前查询页，不是全仓同步。暂停仅影响本页 GitHub 自动读取，任务快照仍正常更新。",
         )
       : "") +
     "</section>"
@@ -401,29 +413,6 @@ export function renderRequirements(s, w) {
         form,
     );
   }
-  const comments = (detail.comments || [])
-    .map(
-      (c) =>
-        "<article><header><strong>" +
-        e(c.author || "未知") +
-        "</strong><time>" +
-        time(c.at) +
-        "</time></header>" +
-        prose(c.body) +
-        "</article>",
-    )
-    .join("");
-  body += section(
-    "讨论记录",
-    note("普通 Issue/PR 评论，约 30 秒轮询；不含行级审查线程。") +
-      '<div class="wb-comments">' +
-      (comments || empty("本页没有评论")) +
-      "</div>" +
-      pager(
-        detail.page || 1,
-        detail.hasMore && (detail.page || 1) < githubWorkspace.maxPage,
-        "wb-comment-page",
-      ),
-  );
+  body += renderDiscussion(s, w);
   return panel + split(list, body);
 }
