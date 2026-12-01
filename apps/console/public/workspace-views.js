@@ -131,14 +131,6 @@ export function renderWorkspaceAttention(tasks, state) {
     ${entries.length > 4 ? `<p class="v20-observation-note">还有 ${entries.length - 4} 条，可在任务列表查看。</p>` : ""}
   </section>`;
 }
-export function renderWorkspaceApprovalEvidence(entry, state) {
-  const p = entry.proposal;
-  const checks = (value) =>
-    Array.isArray(value) ? String(value.length) : "未提供";
-  return `<section class="v20-approval-evidence" aria-label="候选与证据"><header class="v20-section-head"><h3>候选与证据</h3>${uiStatus({ label: state.mode === "demo" ? "开发样例" : p ? "候选已回传" : "候选未提供" })}</header>
-    <dl class="v20-execution-facts"><div><dt>候选标识</dt><dd>${e(p?.id || "未提供")}</dd></div><div><dt>提交时间（北京时间）</dt><dd>${time(p?.submittedAt)}</dd></div><div><dt>通过 / 失败检查记录</dt><dd>${checks(entry.evidence?.checksPass)} / ${checks(entry.evidence?.checksFail)}</dd></div><div><dt>候选哈希</dt><dd class="mono">${e(p?.contentHash || "未提供")}</dd></div></dl>
-    <p class="v20-observation-note">候选证据不代表执行授权或最终执行成功。</p><div class="v20-evidence-actions">${uiButton({ label: "任务验证证据", icon: "ShieldCheck", action: "open-task", attrs: `data-id="${e(entry.task.id)}" data-tab="evidence"`, variant: "ghost" })}${uiButton({ label: "代码变更", icon: "FileDiff", action: "open-task", attrs: `data-id="${e(entry.task.id)}" data-tab="diff"`, variant: "ghost" })}</div></section>`;
-}
 export function renderWorkspaceEngines(state, engineName) {
   const s = state.snapshot,
     groups = new Map();

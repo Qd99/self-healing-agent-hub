@@ -101,6 +101,74 @@ test("an action proposal without a diff displays its submitted plan and evidence
   assert.match(renderApprovalPage(state), /尚无候选变更/);
 });
 
+test("the selected candidate and its evidence are readable in both approval presentations", () => {
+  const snapshot = createDemoSnapshot(NOW);
+  const entry = firstReview(snapshot);
+  const other = {
+    ...entry,
+    task: { ...entry.task, id: "other-task" },
+    proposal: { id: "other-proposal" },
+  };
+  snapshot.tasks = [other, entry];
+  snapshot.mode = "live";
+  snapshot.capabilities = { ...snapshot.capabilities, approve: false };
+  entry.approvalFlow.source = "server";
+  entry.proposal = {
+    id: "candidate<17>",
+    submittedAt: new Date(NOW).toISOString(),
+    contentHash: "f".repeat(64),
+  };
+  entry.evidence = { checksPass: ["typecheck", "test"], checksFail: [] };
+  const state = {
+    mode: "live",
+    snapshot,
+    approvalTaskId: entry.task.id,
+    approvalTab: "flow",
+  };
+  const panelOf = (html) =>
+    html.match(/<section[^>]*aria-label="候选与证据"[\s\S]*?<\/section>/)?.[0];
+  const classic = renderApprovalPage(state);
+  const panel = panelOf(classic);
+  assert.ok(panel);
+  assert.equal(
+    panelOf(renderApprovalPage({ ...state, presentation: "v20" })),
+    panel,
+  );
+  assert.ok(panel.includes("candidate&lt;17&gt;"));
+  assert.ok(panel.includes(entry.proposal.contentHash));
+  assert.match(panel, /18:00:00/);
+  assert.match(panel, /2 \/ 0/);
+  for (const tab of ["evidence", "diff"]) {
+    const links = [
+      ...classic.matchAll(
+        new RegExp(`data-action="open-task"[^>]*data-tab="${tab}"`, "g"),
+      ),
+    ];
+    assert.equal(links.length, 1);
+    assert.ok(links[0][0].includes(`data-id="${entry.task.id}"`));
+  }
+  assert.doesNotMatch(panel, /other-proposal/);
+  assert.match(classic, /value="approve-gate"[^>]*disabled/);
+  for (const approvalTab of ["history", "diff"])
+    assert.equal(
+      panelOf(renderApprovalPage({ ...state, approvalTab })),
+      undefined,
+    );
+});
+
+test("approval evidence does not assign leftover check counts to a missing candidate", () => {
+  const snapshot = createDemoSnapshot(NOW);
+  const entry = firstReview(snapshot);
+  snapshot.tasks = [entry];
+  snapshot.mode = "live";
+  delete entry.proposal;
+  entry.evidence = { checksPass: ["previous run"], checksFail: [] };
+  const html = renderApprovalPage({ mode: "live", snapshot });
+  assert.match(html, /候选未提供/);
+  assert.match(html, /未提供 \/ 未提供/);
+  assert.doesNotMatch(html, /候选已回传/);
+});
+
 test("approving the first human gate leaves the task waiting for execution authorization", () => {
   const original = createDemoSnapshot(NOW);
   const target = firstReview(original);

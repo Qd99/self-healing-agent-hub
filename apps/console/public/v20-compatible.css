@@ -294,8 +294,7 @@
 :root[data-console-ui="v20"] .v20-progress.is-compact { font-size: 10px; gap: 4px; }
 :root[data-console-ui="v20"] .v20-progress.is-compact progress { width: 43px; height: 4px; }
 :root[data-console-ui="v20"] .v20-progress-unknown { color: var(--muted); font-size: 10px; }
-:root[data-console-ui="v20"] .v20-execution-detail,
-:root[data-console-ui="v20"] .v20-approval-evidence { padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); margin-bottom: 16px; }
+:root[data-console-ui="v20"] .v20-execution-detail { padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); margin-bottom: 16px; }
 :root[data-console-ui="v20"] .v20-current-execution { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0; }
 :root[data-console-ui="v20"] .v20-current-icon { width: 30px; height: 30px; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue); border-radius: 6px; flex: none; }
 :root[data-console-ui="v20"] .v20-current-execution strong { font-size: 14px; font-weight: 600; }
@@ -310,7 +309,6 @@
 :root[data-console-ui="v20"] .v20-last-trace { display: grid; gap: 3px; border-top: 1px solid var(--line-soft); margin-top: 6px; padding-top: 9px; }
 :root[data-console-ui="v20"] .v20-last-trace span { color: var(--muted); font-size: 11px; }
 :root[data-console-ui="v20"] .v20-last-trace strong { font-size: 12px; overflow-wrap: anywhere; }
-:root[data-console-ui="v20"] .v20-approval-evidence { margin: 12px 14px; }
 :root[data-console-ui="v20"] .v20-evidence-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 :root[data-console-ui="v20"] .af-decision-panel { background: var(--subtle); }
 :root[data-console-ui="v20"] .af-inspector { border: 0; border-radius: 0; }

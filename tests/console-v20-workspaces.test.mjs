@@ -180,7 +180,7 @@ test("V20 uses real view data and opt-in layouts while the legacy shell remains 
     /v20-execution-detail/,
   );
   for (const [view, marker] of [
-    ["approvals", "v20-approval-evidence"],
+    ["approvals", 'aria-label="候选与证据"'],
     ["engines", "v20-engine-workspace"],
     ["activity", "activity-page-size"],
     ["settings", "v20-connection-context"],
