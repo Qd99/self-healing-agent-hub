@@ -45,7 +45,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }
   }
   const differentHead = (a, b) => a && b && a.toLowerCase() !== b.toLowerCase();
-  async function sync(force=false){
+  async function sync(force=false, { reuseGithubList = false } = {}){
     const w=ensure();
     if(!w||!usable()||state.pendingAction)return;
     if (!force && w.view === "requirements" && w.githubPaused) return;
@@ -82,7 +82,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         if(kind==="jobs"&&w.advancedDetail?.id){const detail=await api.readAdvanced("job",{id:w.advancedDetail.id},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedDetail=detail;}
       }else if(w.view==="requirements"){
         readingGithub = "list";
-        const data=await read(w.tab,{page:w.page,state:w.githubState});
+        const reuse = reuseGithubList && w.githubReadError?.part !== "list" &&
+          w.data?.items.some((item) => String(item.number) === String(w.selected));
+        const data = reuse ? w.data : await read(w.tab, { page: w.page, state: w.githubState });
         if(!isCurrent(w,g))return;
         assertGithubSource(data);
         w.data=data;
@@ -95,6 +97,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         // detail read fails. Conflicting observations are never shown as current.
         if (pr && differentHead(old?.headSha, selected.headSha)) w.detail = null;
         readingGithub = "detail";
+        if (!reuse) render(); // A slow detail must not block the new list.
         const detail=await read(pr?"github-pr":"github-issue",{number:selected.number,page:w.commentPage});
         if(!isCurrent(w,g))return;
         assertGithubSource(detail);
@@ -102,6 +105,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           throw Object.assign(new Error("GitHub 返回的详情不属于所选条目。"), { code: "INVALID_RESPONSE" });
         if (pr && differentHead(detail.item.headSha, selected.headSha)) {
           w.detail = null;
+          // Never stamp a new detail with an older list observation. Retry once
+          // with a fresh list; a conflicting fresh pair still fails closed.
+          if (reuse) return sync(true);
           throw Object.assign(new Error("列表与详情的 PR 提交不一致，请刷新后核对。"), { code: "GITHUB_HEAD_CHANGED" });
         }
         w.githubReadError = null;
@@ -197,11 +203,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if((w.view==="trace"&&!isAdvanced(w.tab))||w.tab==="alerts")render();else{w.data=null;void sync(true);}
     }else if(action==="wb-comment-page"){
       if(dirty(w))return true;
-      w.commentPage=Math.min(githubWorkspace.maxPage,Math.max(1,Number(button.dataset.page)||1));void sync(true);
+      w.commentPage=Math.min(githubWorkspace.maxPage,Math.max(1,Number(button.dataset.page)||1));void sync(true, { reuseGithubList: true });
     }else if(action==="wb-select"){
       if(dirty(w)){w.error="请先保存或取消当前录入。";render();return true;}
       clearSelection(w);w.selected=button.dataset.id;
-      if(w.view==="requirements")void sync(true);else render();
+      if(w.view==="requirements")void sync(true, { reuseGithubList: true });else render();
     }else if(action==="wb-detail-filter"){
       w.detailFilter=button.dataset.value;w.detailPage=1;render();
     }else if(action==="wb-detail-page"){

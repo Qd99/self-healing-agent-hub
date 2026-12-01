@@ -122,7 +122,7 @@ export function createWorkbenchConnectors({
         if (rateError) throw rateError;
         try {
           const response = await reader.get(url);
-          quota = response.rateLimit ?? quota;
+          if (!rateError) quota = response.rateLimit ?? quota;
           return response;
         } catch (error) {
           const status = error.upstreamStatus;
@@ -261,18 +261,21 @@ export function createWorkbenchConnectors({
         page: String(page),
         per_page: String(pageSize),
       }).toString();
-      const { data: comments, link } = await get(u);
-      let baselineSha = null;
-      if (kind === "issue") {
-        const { data: head } = await get(
-          endpoint(
-            base,
-            "/commits/" + encodeURIComponent(snapshot.project.defaultBranch),
-          ),
-        );
-        if (!sha(head?.sha)) fail(502, "UPSTREAM_FORMAT", "无法确认仓库基线。");
-        baselineSha = head.sha.toLowerCase();
-      }
+      const [{ data: comments, link }, baseline] = await Promise.all([
+        get(u),
+        kind === "issue"
+          ? get(
+              endpoint(
+                base,
+                "/commits/" +
+                  encodeURIComponent(snapshot.project.defaultBranch),
+              ),
+            )
+          : null,
+      ]);
+      if (kind === "issue" && !sha(baseline?.data?.sha))
+        fail(502, "UPSTREAM_FORMAT", "无法确认仓库基线。");
+      const baselineSha = baseline ? baseline.data.sha.toLowerCase() : null;
       const item = {
         ...summary(x),
         kind,
@@ -307,7 +310,7 @@ export function createWorkbenchConnectors({
             hasMore,
           };
         });
-        const files = await optional(async () => {
+        const filesRead = optional(async () => {
           const { rows, hasMore } = await firstPage(`/pulls/${number}/files`);
           return {
             items: rows.map((v) => ({
@@ -332,8 +335,8 @@ export function createWorkbenchConnectors({
         });
         // Checks belong to one commit. A run for an older head must not be shown
         // as the verdict for the current head.
-        const checks = item.headSha
-          ? await optional(async () => {
+        const checksRead = item.headSha
+          ? optional(async () => {
               const r = endpoint(
                 base,
                 "/commits/" + encodeURIComponent(item.headSha) + "/check-runs",
@@ -379,6 +382,7 @@ export function createWorkbenchConnectors({
               };
             })
           : { value: null, state: "unbound" };
+        const [files, checks] = await Promise.all([filesRead, checksRead]);
         item.reviews = reviews.value?.items ?? [];
         item.reviewsState = reviews.state;
         item.reviewsHasMore = reviews.value?.hasMore ?? false;
