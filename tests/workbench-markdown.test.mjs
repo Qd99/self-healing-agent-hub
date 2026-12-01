@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { renderDocumentMarkdown } from "../apps/console/public/workbench-markdown.js";
 
 const needles = [
@@ -11,6 +12,29 @@ const needles = [
   "![remote](https://example.invalid/tracker.png)",
   '[quote](https://example.invalid/a" onmouseover="alert(1))',
 ];
+test("the offline parser and license match the reviewed upstream distribution", async () => {
+  for (const [name, digest] of [
+    [
+      "marked-18.4.0.js",
+      "bf0068ef0cdeb934b4326fb2aa4fa76ef590537d967b24b9a9dd3bac38420371",
+    ],
+    [
+      "marked-LICENSE.txt",
+      "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c",
+    ],
+  ])
+    assert.equal(
+      createHash("sha256")
+        .update(
+          await readFile(
+            new URL(`../apps/console/public/vendor/${name}`, import.meta.url),
+          ),
+        )
+        .digest("hex"),
+      digest,
+    );
+});
+
 test("GitHub Markdown renders document headings, lists, task boxes, tables, quotes and fenced code", () => {
   const html = renderDocumentMarkdown(
     "# 标题\n\n正文 **加粗** 与 *强调*。\n\n- [x] 完成\n- [ ] 待办\n\n| REQ | AC |\n| --- | --- |\n| A | B |\n\n> 引用\n\n```js\nconst x = 1;\n```",

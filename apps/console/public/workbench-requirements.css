@@ -265,9 +265,113 @@
   align-items: start;
   gap: 24px;
 }
-.rw-document .wb-prose {
+.rw-document .wb-prose,
+.rw-markdown {
   max-width: 76ch;
   line-height: 1.7;
+}
+.rw-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 18px 0 8px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.rw-markdown h1 {
+  font-size: 19px;
+}
+.rw-markdown :is(p, ul, ol, blockquote) {
+  margin: 9px 0;
+}
+.rw-markdown :is(ul, ol) {
+  padding-left: 23px;
+}
+.rw-markdown li {
+  padding-left: 3px;
+}
+.rw-markdown input[type="checkbox"] {
+  margin-right: 7px;
+  pointer-events: none;
+}
+.rw-markdown blockquote {
+  padding: 2px 12px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+.rw-markdown pre {
+  padding: 12px;
+  overflow: auto;
+  border-radius: 5px;
+  background: var(--code);
+}
+.rw-markdown code {
+  overflow-wrap: anywhere;
+}
+.rw-markdown-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.rw-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.rw-markdown :is(th, td) {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.rw-editor {
+  display: grid;
+  gap: 10px;
+}
+.rw-editor textarea {
+  width: 100%;
+  min-height: 260px;
+  font-family: ui-monospace, monospace;
+  line-height: 1.6;
+  resize: vertical;
+}
+.rw-editor .rw-markdown {
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 5px;
+}
+.rw-editor-confirm {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+}
+.rw-editor-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.rw-editor-diff > div {
+  min-width: 0;
+}
+.rw-editor-diff pre {
+  overflow: auto;
+  max-height: 260px;
+  padding: 10px;
+  background: var(--code);
+  font:
+    11px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rw-editor-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+@media (max-width: 700px) {
+  .rw-editor-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .rw-properties {
   min-width: 0;

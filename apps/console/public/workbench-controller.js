@@ -30,6 +30,8 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function clearSelection(w){
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
     w.discussionOpen=false;w.commentQuery="";w.requirementSection="document";
+    w.issueDraft=null;w.issueEditing=false;w.editorBody="";w.editorMode="source";w.editorSaved=false;w.editorBaseHash="";w.editorBaseUpdatedAt="";
+    w.issueEditEnabled=false;w.issuePublishConfirm=false;w.issuePublishIntent=null;w.editorDraftVersion=0;w.issuePublishToken="";w.issuePublishRequestId=null;w.issuePublishReceipt=null;
     w.reviewDraft=freshReview();
   }
   function flagGithubReadError(w, error, part) {
@@ -120,6 +122,16 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         }
         w.detail=detail;
         if(w.tab==="github-issues"){
+          const saved = api.readIssueDraft ? await api.readIssueDraft({number:detail.item.number},{signal:controller.signal}) : {draft:null};
+          if(!isCurrent(w,g))return;
+          if(!w.issueEditing)w.issueDraft=saved.draft;
+          if(saved.pending)w.issuePublishReceipt=saved.pending;
+          if(w.issuePublishConfirm){w.issuePublishConfirm=false;w.issuePublishToken="";}
+          const editStatus=api.readIssueEditStatus ? await api.readIssueEditStatus({signal:controller.signal}) : {enabled:false};
+          if(!isCurrent(w,g))return;
+          w.issueEditEnabled=editStatus.enabled===true;
+          if(w.issueDraft && (w.issueDraft.baseHash !== detail.item.contractHash || w.issueDraft.baseUpdatedAt !== detail.item.updatedAt))
+            w.editorSaved=false;
           const reviews=await read("records",{kind:"review",issueNumber:detail.item.number,contractHash:detail.item.contractHash,baselineSha:detail.item.baselineSha,pageSize:20});
           if(!isCurrent(w,g))return;
           w.reviews=reviews;
@@ -161,7 +173,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       w.page=index>=0?Math.floor(index/12)+1:1;render();
     }
   }
-  const dirty=w=>Boolean(w.draft||w.reviewDraft.note);
+  const dirty=w=>Boolean(w.draft||w.reviewDraft.note||w.issueEditing&&w.editorBody!==(w.issueDraft?.body??w.detail?.item?.body));
   function handleClick(event,button){
     const action=button?.dataset?.action;
     if(action==="adv-open-workflow"&&state.view==="trace"){const w=ensure();w.tab="advanced-trace";w.advancedWorkflow=button.dataset.id;w.advancedAfter=0;w.advancedUntil=null;w.data=null;void sync(true);return true;}
@@ -199,6 +211,45 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }else if(action==="wb-comment-clear"&&w.view==="requirements"){
       w.commentQuery="";
       render();
+    }else if(action==="wb-editor-open"&&w.view==="requirements"&&w.tab==="github-issues"){
+      const issue=w.detail?.item;
+      if(!issue||issue.bodyTruncated||issue.bodyRedacted)return true;
+      w.issueEditing=true;w.editorBody=w.issueDraft?.body??issue.body;w.editorMode="source";w.editorSaved=false;
+      w.editorBaseHash=w.issueDraft?.baseHash??issue.contractHash;w.editorBaseUpdatedAt=w.issueDraft?.baseUpdatedAt??issue.updatedAt;
+      w.editorDraftVersion=w.issueDraft?.version??0;
+      if(w.issuePublishReceipt?.state==="unknown")w.issuePublishConfirm=true;
+      render();
+    }else if(action==="wb-editor-preview"&&w.issueEditing){
+      w.editorMode=w.editorMode==="preview"?"source":"preview";render();
+    }else if(action==="wb-editor-refresh"&&w.issueEditing){
+      void sync(true); // Keep unsaved input while rereading the actual GitHub Issue.
+    }else if(action==="wb-editor-rebase"&&w.issueEditing&&w.detail?.item){
+      const issue=w.detail.item;
+      if(issue.bodyTruncated||issue.bodyRedacted)return true;
+      w.editorBaseHash=issue.contractHash;w.editorBaseUpdatedAt=issue.updatedAt;
+      w.editorSaved=false;w.issuePublishConfirm=false;w.issuePublishRequestId=null;render();
+    }else if(action==="wb-editor-confirm"&&w.issueEditing){
+      const item=w.detail?.item;
+      if(w.issueEditEnabled&&!w.loading&&w.issuePublishReceipt?.state!=="unknown"&&item&&!item.bodyTruncated&&!item.bodyRedacted&&w.issueDraft&&w.issueDraft.body===w.editorBody&&
+        w.editorBaseHash===item.contractHash&&w.editorBaseUpdatedAt===item.updatedAt&&
+        w.issueDraft.baseHash===item.contractHash&&w.issueDraft.baseUpdatedAt===item.updatedAt&&w.issueDraft.body!==item.body){
+        w.issuePublishConfirm=true;w.issuePublishRequestId ||= crypto.randomUUID();
+        w.issuePublishIntent={number:item.number,draftVersion:w.issueDraft.version,requestId:w.issuePublishRequestId,body:w.issueDraft.body,original:item.body,baseUpdatedAt:item.updatedAt};
+        render();
+      }
+    }else if(action==="wb-editor-confirm-cancel"){
+      w.issuePublishConfirm=false;w.issuePublishToken="";render();
+    }else if(action==="wb-issue-reconcile"&&w.issuePublishReceipt?.state==="unknown"&&w.issuePublishToken){
+      const token=w.issuePublishToken;w.issuePublishToken="";
+      const issue=w.detail?.item.number,selection=w.selected;
+      void api.reconcileIssueDraft(w.issuePublishReceipt.requestId,token).then(result=>{
+        if(state.workbench!==w||w.selected!==selection||w.detail?.item.number!==issue)return;
+        w.issuePublishReceipt=result;
+        if(result.state==="verified"){w.issueEditing=false;w.issuePublishConfirm=false;void sync(true);}
+        render();
+      }).catch(error=>{if(state.workbench===w){w.error=error.message;render();}});
+    }else if(action==="wb-editor-cancel"&&w.issueEditing){
+      w.issueEditing=false;w.editorBody="";w.issuePublishToken="";w.issuePublishConfirm=false;render();
     }else if(action==="wb-tab"){
       const tab=button.dataset.tab;
       if(!workbenchTabs[w.view].some(([id])=>id===tab)||w.tab===tab)return true;
@@ -250,6 +301,8 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(id==="adv-case-query"&&isAdvanced(w.tab)){w.advancedCaseQuery=String(value||"").slice(0,300);w.advancedCasePage=1;if(!event.isComposing)render();return true;}
     if(id==="wb-search"){w.query=String(value||"").slice(0,300);w.detailPage=1;if(w.view==="trace"||w.tab==="alerts")w.page=1;if(!event.isComposing)render();return true;}
     if(id==="wb-comment-search"&&w.view==="requirements"){w.commentQuery=String(value||"").slice(0,300);if(!event.isComposing)render();return true;}
+    if(id==="wb-editor-body"&&w.issueEditing){w.editorBody=String(value??"").slice(0,24001);w.editorSaved=false;w.issuePublishConfirm=false;w.issuePublishRequestId=null;return true;}
+    if(id==="wb-editor-token"&&w.issuePublishConfirm){w.issuePublishToken=String(value??"").slice(0,256);return true;}
     if(id==="wb-review-note"){w.reviewDraft.note=String(value||"").slice(0,4000);return true;}
     if(w.draft&&id==="wb-key"){w.draft.key=String(value||"").slice(0,120);return true;}
     if(w.draft&&id==="wb-payload"){w.draft.text=String(value||"");return true;}
@@ -306,9 +359,31 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleSubmit(event){
     const w=ensure(),id=event.target?.id;
     if(w&&isAdvanced(w.tab)&&id?.startsWith("adv-")){event.preventDefault();void advancedSubmit(w,event.target);return true;}
-    if(!w||!["wb-record-form","wb-review-form"].includes(id))return false;
+    if(!w||!["wb-record-form","wb-review-form","wb-issue-draft-form","wb-issue-publish-form"].includes(id))return false;
     event.preventDefault();
-    if(id==="wb-record-form"&&w.draft&&recordTabs.has(w.tab)){
+    if(id==="wb-issue-publish-form"&&w.issuePublishConfirm&&w.issuePublishIntent&&w.issuePublishToken&&!w.loading&&
+       w.issuePublishReceipt?.state!=="unknown"&&event.target.elements?.confirm?.checked===true){
+      const token=w.issuePublishToken;w.issuePublishToken="";
+      const {number,draftVersion,requestId}=w.issuePublishIntent,selection=w.selected;
+      void (async()=>{
+        const result=await runMutation("issue-publish",()=>api.publishIssueDraft({number,draftVersion,requestId,confirm:true},token),{
+          onSuccess(){return false;},onError(error){if(state.workbench===w){w.error=error.message;w.issuePublishConfirm=false;render();}}
+        });
+        if(state.workbench!==w||w.selected!==selection||w.detail?.item.number!==number||!result)return;
+        w.issuePublishReceipt=result;
+        w.issuePublishConfirm=result.state==="unknown";
+        if(result.state==="verified"){w.issueEditing=false;w.issueDraft=null;await sync(true);}
+        render();
+      })();
+    }else if(id==="wb-issue-draft-form"&&w.issueEditing&&w.detail?.item&&!w.loading){
+      const item=w.detail.item;
+      if(w.editorBody.length>24000||item.bodyTruncated||item.bodyRedacted){w.error="草稿正文过长或来源不完整。";render();return true;}
+      const body={number:item.number,expectedVersion:w.editorDraftVersion,baseHash:w.editorBaseHash||item.contractHash,baseUpdatedAt:w.editorBaseUpdatedAt||item.updatedAt,body:w.editorBody};
+      void runMutation("issue-draft-save",()=>api.saveIssueDraft(body),{onSuccess(result){
+        if(state.workbench===w&&w.detail?.item.number===item.number){w.issueDraft=result.draft;w.editorDraftVersion=result.draft.version;w.editorSaved=w.editorBody===result.draft.body&&w.editorBaseHash===result.draft.baseHash&&w.editorBaseUpdatedAt===result.draft.baseUpdatedAt;render();}
+        return false;
+      },onError(error){if(state.workbench===w){w.error=error.message;render();}}});
+    }else if(id==="wb-record-form"&&w.draft&&recordTabs.has(w.tab)){
       try{
         if(w.draft.text.length>900*1024)throw Error("内容过长");
         const payload=JSON.parse(w.draft.text);

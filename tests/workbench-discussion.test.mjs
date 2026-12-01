@@ -51,6 +51,10 @@ function harness() {
   const api = createApiClient({
     fetch: (path, options) => {
       requests.push({ path, options });
+      if (path.includes("/issue-draft"))
+        return Promise.resolve(json({ draft: null, pending: null }));
+      if (path.includes("/issue-edit-status"))
+        return Promise.resolve(json({ enabled: false }));
       if (path.includes("/records"))
         return Promise.resolve(json({ items: [] }));
       if (/\/github-(?:prs|issues)\?/.test(path))

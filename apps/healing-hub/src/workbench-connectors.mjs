@@ -220,6 +220,35 @@ export function createWorkbenchConnectors({
       close();
     }
   }
+  function issueContent(x, kind = "issue") {
+    return {
+      ...summary(x),
+      kind,
+      body: clean(x.body, 24000),
+      bodyTruncated: typeof x.body === "string" && x.body.length > 24000,
+      bodyRedacted:
+        clean(x.body, 24000) !== (x.body ?? "").slice(0, 24000) ||
+        clean(x.title, 300) !== x.title,
+      contractHash: digest([x.title, x.body, x.state]),
+    };
+  }
+  async function issueSource(snapshot, number) {
+    number = pos(number);
+    const { base, get, close } = github(snapshot);
+    try {
+      const { data } = await get(endpoint(base, "/issues/" + number));
+      if (data?.number !== number || data.pull_request)
+        fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求。");
+      if (
+        typeof data.title !== "string" ||
+        !(data.body === null || typeof data.body === "string")
+      )
+        fail(502, "UPSTREAM_FORMAT", "GitHub 正文格式无效。");
+      return { item: issueContent(data) };
+    } finally {
+      close();
+    }
+  }
   async function issue(snapshot, number, page = 1, kind = "issue") {
     number = pos(number);
     page = pos(page, githubWorkspace.maxPage);
@@ -277,14 +306,7 @@ export function createWorkbenchConnectors({
         fail(502, "UPSTREAM_FORMAT", "无法确认仓库基线。");
       const baselineSha = baseline ? baseline.data.sha.toLowerCase() : null;
       const item = {
-        ...summary(x),
-        kind,
-        body: clean(x.body, 24000),
-        bodyTruncated: typeof x.body === "string" && x.body.length > 24000,
-        bodyRedacted:
-          clean(x.body, 24000) !== (x.body ?? "").slice(0, 24000) ||
-          clean(x.title, 300) !== x.title,
-        contractHash: digest([x.title, x.body, x.state]),
+        ...issueContent(x, kind),
         baselineSha,
         ...(kind === "pr"
           ? {
@@ -599,6 +621,7 @@ export function createWorkbenchConnectors({
   }
   return {
     issue,
+    issueSource,
     async read(kind, snapshot, p = new URLSearchParams()) {
       if (kind === "github-issues" || kind === "github-prs")
         return githubList(snapshot, p, kind === "github-prs" ? "pr" : "issue");

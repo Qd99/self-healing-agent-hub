@@ -2,6 +2,8 @@ import { API_PREFIX, existingOperations, operations } from "../../../packages/co
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
+import { createIssueDraftStore } from "./issue-draft-store.mjs";
+import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
@@ -299,6 +301,8 @@ export function createConsoleServer({
     clock,
   });
   const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
+  const issueDrafts=createIssueDraftStore({dataDir:storageRoot,clock});
+  const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
@@ -396,6 +400,40 @@ export function createConsoleServer({
         requireMethod(request, operations.snapshotRead.method);
         request.resume();
         json(response, 200, auth.decorate(await service.snapshot(), identity));
+        return;
+      }
+      if (route === existingOperations.issueEditStatus.route) {
+        requireMethod(request, "GET");request.resume();
+        json(response, 200, { enabled: issuePublisher.available() && identity.via === "session" });
+        return;
+      }
+      if (route === existingOperations.issuePublish.route) {
+        requireMethod(request, ["GET", "POST"]);
+        const current = await service.snapshot();
+        const project = current.project;
+        const editor = { ...identity, editorToken: request.headers["x-issue-editor-token"] };
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          if(current.storage?.status==="read-only") throw new ConsoleError(503,"STORE_READ_ONLY","主存储只读，暂停新的外部更新。");
+          json(response, 200, await issuePublisher.publish(project, editor, await readBody(request)));
+        } else {
+          request.resume();
+          const id = new URL(request.url, "http://localhost").searchParams.get("requestId");
+          json(response, 200, await issuePublisher.reconcile(project, editor, id));
+        }
+        return;
+      }
+      if (route === existingOperations.issueDraftRead.route) {
+        requireMethod(request, ["GET", "POST"]);
+        const snapshot = await service.snapshot();
+        if (request.method === "GET") {
+          request.resume();
+          const params = new URL(request.url, "http://localhost").searchParams;
+          json(response, 200, await issueDrafts.read(snapshot.project, Number(params.get("number"))));
+        } else {
+          auth.assertWrite(request, identity);
+          json(response, 200, await issueDrafts.save(snapshot.project, await readBody(request), identity.actor));
+        }
         return;
       }
       if(route==="/workbench/records"){
@@ -565,7 +603,7 @@ export function createConsoleServer({
   if(service.advanced.enabled&&integrationsEnv.HUB_METRICS_SAMPLING==="1")server.on("listening",()=>{void advancedMetrics.sample();sampleTimer=setInterval(()=>void advancedMetrics.sample(),60000);sampleTimer.unref();});
   server.on("close", () => {
     clearInterval(sampleTimer);
-    void closeService().catch(() => {});
+    void Promise.all([closeService(), issueDrafts.close()]).catch(() => {});
   });
   server.shutdown = () =>
     (shutdownPromise ||= (async () => {
@@ -575,7 +613,7 @@ export function createConsoleServer({
           server.closeIdleConnections?.();
         });
       }
-      await closeService();
+      await Promise.all([closeService(), issueDrafts.close()]);
     })());
   return server;
 }

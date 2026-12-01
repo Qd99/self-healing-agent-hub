@@ -46,7 +46,7 @@ export function createApiClient({
     uncertainRequests.clear();
   }
   function invalidateReads() { sessionGeneration += 1; }
-  async function request(path, { method = "GET", body, token, signal, acceptSnapshot, operationId } = {}) {
+  async function request(path, { method = "GET", body, token, signal, acceptSnapshot, operationId, editorToken } = {}) {
     if (method !== "GET" && token === undefined && !csrfToken)
       throw new ConsoleApiError("请先连接管理服务，再执行此操作。", {
         code: "CSRF_REQUIRED",
@@ -66,6 +66,11 @@ export function createApiClient({
       if (body !== undefined) headers["Content-Type"] = "application/json";
       if (token !== undefined) headers.Authorization = `Bearer ${token}`;
       else if (method !== "GET") headers["X-Heal-CSRF"] = csrfToken;
+      if (editorToken !== undefined) {
+        if (!path.startsWith("/api/healing/workbench/issue-publish"))
+          throw new ConsoleApiError("编辑凭据只能发送到 Issue 发布接口。", {code:"INVALID_ACTION"});
+        headers["X-Issue-Editor-Token"] = editorToken;
+      }
       const response = await fetchRequest(path, {
         method,
         headers,
@@ -199,6 +204,11 @@ export function createApiClient({
       return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);
     },
     saveWorkbenchRecord: body=>request("/api/healing/workbench/records",{method:"POST",body}),
+    readIssueDraft: (query,options={})=>checkedRead("issueDraftRead",query,options),
+    saveIssueDraft: body=>request(existingOperations.issueDraftSave.path,{method:"POST",body,operationId:"issueDraftSave"}).then(value=>validateExisting("issueDraftSave",value)),
+    readIssueEditStatus: options=>checkedRead("issueEditStatus",{},options),
+    publishIssueDraft: (body,editorToken)=>request(existingOperations.issuePublish.path,{method:"POST",body,editorToken,operationId:"issuePublish"}).then(value=>validateExisting("issuePublish",value)),
+    reconcileIssueDraft: (requestId,editorToken)=>checkedRead("issuePublicationRead",{requestId},{editorToken}),
     readAdvanced(kind,params={},options={}){
       if(!["profiles","trace","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
       return request("/api/healing/advanced/"+kind+"?"+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString(),options);

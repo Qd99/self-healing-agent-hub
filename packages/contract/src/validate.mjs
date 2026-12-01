@@ -372,6 +372,22 @@ export function validateExisting(action, value) {
           );
       }
       break;
+    case "issue-edit-status":
+      check(typeof value.enabled === "boolean");
+      break;
+    case "issue-draft":
+      check(value.draft === null || (record(value.draft) && positiveInteger(value.draft.number) && positiveInteger(value.draft.version) &&
+        boundedText(value.draft.body,24000) && text(value.draft.baseHash) && /^[a-f0-9]{64}$/.test(value.draft.baseHash) &&
+        date(value.draft.baseUpdatedAt) && date(value.draft.savedAt)));
+      if(value.pending!==undefined&&value.pending!==null)
+        check(record(value.pending)&&value.pending.state==="unknown"&&text(value.pending.requestId)&&positiveInteger(value.pending.number));
+      break;
+    case "issue-publication":
+      check(one(value.state,["unknown","verified","not-sent","rejected"])&&text(value.requestId)&&positiveInteger(value.number)&&date(value.at));
+      if(value.state==="verified")
+        check(record(value.issue)&&value.issue.number===value.number&&boundedText(value.issue.body,24000)&&one(value.issue.state,["open","closed"])&&date(value.issue.updatedAt));
+      else check(value.issue===null);
+      break;
     case "github-list":
       check(boundedGitHubPage(value.items, (item) =>
         record(item) && positiveInteger(item.number) && text(item.title) &&

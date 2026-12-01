@@ -225,10 +225,78 @@ function issueReview(state, w, item) {
   );
 }
 
-function renderDocument(item, pr) {
+function renderDocument(item, pr, w, state) {
+  const baseChanged =
+    w.issueEditing &&
+    (w.editorBaseHash !== item.contractHash ||
+      w.editorBaseUpdatedAt !== item.updatedAt);
+  const controls =
+    pr || state.mode !== "live" || item.bodyTruncated || item.bodyRedacted
+      ? ""
+      : `<div class="rw-page-actions">${button(w.issueEditing ? "退出编辑" : w.issueDraft ? "继续编辑草稿" : "编辑正文", w.issueEditing ? "wb-editor-cancel" : "wb-editor-open")}${w.issueDraft && (!w.issueEditing || w.issueDraft.body === w.editorBody) ? uiStatus({ label: "草稿已保存", tone: "neutral" }) : ""}</div>`;
+  const editing = !pr && w.issueEditing;
+  const editor = editing
+    ? `<form id="wb-issue-draft-form" class="rw-editor">
+    ${baseChanged ? note("GitHub 原文已变化；保留草稿，发布前必须核对差异并重新绑定版本。") : ""}
+    <div class="rw-page-actions">${button("重新读取 GitHub 原文", "wb-editor-refresh")}${baseChanged ? button("重新绑定当前原文（需再保存草稿）", "wb-editor-rebase") : ""}</div>
+    <div class="rw-page-actions">${button(w.editorMode === "preview" ? "返回源码" : "预览文档", "wb-editor-preview")}${w.editorSaved ? uiStatus({ label: "草稿已保存" }) : ""}</div>
+    ${w.editorMode === "preview" ? renderDocumentMarkdown(w.editorBody) : `<label for="wb-editor-body">Markdown 正文</label><textarea id="wb-editor-body" class="ui-textarea" maxlength="24000" rows="16">${e(w.editorBody)}</textarea>`}
+    <div class="rw-page-actions"><button type="submit" class="ui-button ui-button-primary"${w.editorBody.length > 24000 || state.pendingAction ? " disabled" : ""}>保存草稿（不写 GitHub）</button>${button("取消编辑", "wb-editor-cancel")}</div>
+  </form>`
+    : renderDocumentMarkdown(item.body);
+  const ready =
+    editing &&
+    w.issueEditEnabled &&
+    !w.loading &&
+    w.issuePublishReceipt?.state !== "unknown" &&
+    w.issueDraft &&
+    !baseChanged &&
+    w.issueDraft.baseHash === item.contractHash &&
+    w.issueDraft.baseUpdatedAt === item.updatedAt &&
+    w.issueDraft.body === w.editorBody &&
+    w.editorBody !== item.body;
+  const receipt =
+    w.issuePublishReceipt?.state === "unknown"
+      ? note(
+          "GitHub 更新结果尚未核对。此请求不会重发；输入编辑身份后只读回原 Issue 核对。",
+        )
+      : w.issuePublishReceipt?.state === "verified"
+        ? note("已从 GitHub 读回并核对正文与状态。")
+        : w.issuePublishReceipt?.state === "rejected"
+          ? note(
+              "GitHub 已拒绝本次更新；草稿保留。核对权限后重新保存草稿，再发起新的确认。",
+            )
+          : w.issuePublishReceipt?.state === "not-sent"
+            ? note("发出前核对失败，尚未写 GitHub；请刷新原文并核对差异。")
+            : "";
+  const intent = w.issuePublishIntent;
+  const publish =
+    ready && !w.issuePublishConfirm
+      ? button("对比并确认发布到 GitHub", "wb-editor-confirm")
+      : "";
+  const confirmation =
+    editing && w.issuePublishConfirm && w.issueDraft
+      ? `<form id="wb-issue-publish-form" class="rw-editor-confirm">
+    <h3>确认将草稿写入 GitHub Issue #${e(item.number)}</h3>
+    ${props([
+      ["仓库", state.snapshot?.project?.repo],
+      ["原文版本", intent?.baseUpdatedAt ?? item.updatedAt],
+      ["草稿版本", intent?.draftVersion ?? w.issueDraft.version],
+    ])}
+    <div class="rw-editor-diff"><div><h4>当前 GitHub 原文</h4><pre>${e(intent?.original ?? item.body)}</pre></div><div><h4>将提交的正文</h4><pre>${e(intent?.body ?? w.issueDraft.body)}</pre></div></div>
+    ${note("正文变化后旧评审不继承通过。GitHub 未提供该接口的原子版本校验；发出前再次核对，但其他编辑仍可能在间隙发生。")}
+    <label for="wb-editor-token">独立 Issue 编辑凭据</label><input id="wb-editor-token" class="ui-input" type="password" autocomplete="off" maxlength="256" required>
+    ${w.issuePublishReceipt?.state === "unknown" ? button("只读核对结果", "wb-issue-reconcile") : `<label class="rw-editor-check"><input type="checkbox" name="confirm" required> 我已核对仓库、Issue、差异和原文版本</label><button type="submit" class="ui-button ui-button-primary"${state.pendingAction || w.loading ? " disabled" : ""}>确认保存到 GitHub Issue</button>`}
+    ${button("返回草稿", "wb-editor-confirm-cancel")}
+  </form>`
+      : "";
   const body = section(
     pr ? "变更说明" : "正文",
-    renderDocumentMarkdown(item.body) +
+    controls +
+      editor +
+      publish +
+      receipt +
+      confirmation +
       (item.bodyTruncated || item.bodyRedacted
         ? note(
             "正文或标题不完整或已脱敏，需在 GitHub 阅读原文，禁止提交当前评审。",
@@ -281,7 +349,7 @@ function renderReader(state, w, pr, repo) {
         : issueReview(state, w, item)
       : active === "checks"
         ? renderPrChecks(item)
-        : renderDocument(item, pr);
+        : renderDocument(item, pr, w, state);
   return `<header class="rw-reader-heading"><div class="rw-reader-kicker"><span class="mono">${pr ? "Pull request" : "Issue"} #${e(item.number)}</span>${status(item.draft ? "Draft" : item.state)}</div>
     <h2>${e(item.title)}</h2><div class="rw-reader-meta">${e(item.author || "未知")} · ${time(item.updatedAt)}（北京时间） ${original}</div>
     ${pr ? `<div class="rw-branches"><code>${e(listItem?.headRef || "未提供")}</code>${icon("ArrowRight", 13)}<code>${e(item.baseRef || "未提供")}</code></div>` : ""}</header>

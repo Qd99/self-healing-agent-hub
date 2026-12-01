@@ -77,7 +77,6 @@ function blocks(tokens = [], depth = 0) {
           return `<blockquote>${blocks(token.tokens, depth + 1)}</blockquote>`;
         case "list":
           return `<${token.ordered ? "ol" : "ul"}>${(token.items || [])
-            .slice(0, 1000)
             .map(
               (item) =>
                 `<li>${item.task ? `<input type="checkbox" disabled${item.checked ? " checked" : ""}>` : ""}${blocks(
@@ -96,7 +95,6 @@ function blocks(tokens = [], depth = 0) {
           return `<div class="rw-markdown-table"><table><thead><tr>${cells(token.header || [], "th")}</tr></thead><tbody>${(
             token.rows || []
           )
-            .slice(0, 300)
             .map((row) => `<tr>${cells(row, "td")}</tr>`)
             .join("")}</tbody></table></div>`;
         }

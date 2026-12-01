@@ -1093,6 +1093,8 @@ function requirementsHarness() {
     if (path === "/api/healing/snapshot") return json({ ...snapshot(), revision: ++revision });
     if (path.includes("/github-issues?")) return json({ items: [{ number: 7, title: "Fixture issue" }] });
     if (path.includes("/github-issue?")) return json({ item: { number: 7, title: "Fixture issue", body: "Body" }, comments: [] });
+    if (path.includes("/issue-draft"))return json({draft:null,pending:null});
+    if (path.includes("/issue-edit-status"))return json({enabled:false});
     return json({ items: [] });
   });
   app.setSnapshot(snapshot());
