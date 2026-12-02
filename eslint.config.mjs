@@ -43,6 +43,16 @@ export default [
     languageOptions: { globals: globals.browser },
   },
   {
+    // Exact, checksum-pinned third-party parser. First-party code stays checked.
+    files: ["apps/console/public/vendor/marked-18.4.0.js"],
+    rules: {
+      "no-useless-escape": "off",
+      "no-control-regex": "off",
+      "no-cond-assign": "off",
+      "no-unused-vars": "off",
+    },
+  },
+  {
     files: ["apps/console/public/v20/**/*.js"],
     plugins: { architecture: { rules: { boundaries: consoleBoundaries } } },
     rules: { "architecture/boundaries": "error" },

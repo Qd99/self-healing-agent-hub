@@ -1,0 +1,3 @@
+# Preserve the exact checksum-pinned third-party distribution and its license.
+apps/console/public/vendor/marked-18.4.0.js
+apps/console/public/vendor/marked-LICENSE.txt

@@ -1,8 +1,13 @@
-/** Opt-in V20 components, using existing event handlers and API v1 snapshots. */
+/** Shared console workspace components, using the existing API v1 snapshots. */
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
 import { uiButton, uiEmpty, uiStatus, uiSearch } from "./ui.js";
-import { workspaceExecution, workspacePageNumbers } from "./workspace-model.js";
+import { note, props } from "./workbench-view-kit.js";
+import {
+  ACTIVITY_PAGE_SIZES,
+  workspaceExecution,
+  workspacePageNumbers,
+} from "./workspace-model.js";
 
 const time = (value) => {
   const date = new Date(value || "");
@@ -20,8 +25,8 @@ const time = (value) => {
 };
 const progress = (value, compact = false) =>
   value === null
-    ? '<span class="v20-progress-unknown">未回传进度</span>'
-    : `<span class="v20-progress ${compact ? "is-compact" : ""}"><progress max="100" value="${e(value)}" aria-label="服务端记录的任务进度"></progress><span>${e(value)}%</span></span>`;
+    ? '<span class="task-progress-unknown">未回传进度</span>'
+    : `<span class="task-progress-meter${compact ? " is-compact" : ""}"><progress max="100" value="${e(value)}" aria-label="服务端记录的任务进度"></progress><span>${e(value)}%</span></span>`;
 export function renderWorkspaceExecutionInline(entry, state) {
   const v = workspaceExecution(entry, state);
   return `<span class="v20-execution-inline" title="${e(v.message)}">${v.stale ? "快照 · " : ""}${e(v.label)}</span>`;
@@ -32,17 +37,37 @@ export function renderWorkspaceTaskProgress(entry, state) {
 export function renderWorkspaceExecutionDetail(entry, state) {
   const v = workspaceExecution(entry, state);
   const demo = state.mode === "demo";
-  return `<section class="v20-execution-detail" aria-label="当前执行记录">
-    <header class="v20-section-head"><h3>执行状态</h3>${uiStatus({ label: demo ? "开发样例" : v.stale ? "最近快照 · 非实时" : "服务端快照", tone: v.stale ? "warning" : "neutral" })}</header>
-    <div class="v20-current-execution"><span class="v20-current-icon">${icon(v.active ? "Activity" : v.attention ? "CircleAlert" : "Workflow", 17)}</span><div><strong>${e(v.label)}</strong><p>${e(v.message)}</p></div></div>
-    <div class="v20-execution-progress"><span>服务端进度</span>${progress(v.progress)}</div>
-    <dl class="v20-execution-facts"><div><dt>服务端阶段</dt><dd>${e(v.phase)}</dd></div><div><dt>租约 Worker</dt><dd>${e(v.workerId || "未提供")}</dd></div><div><dt>租约到期（北京时间）</dt><dd>${time(v.leaseExpiresAt)}${v.leaseExpired ? " · 已到期" : ""}</dd></div><div><dt>快照时间（北京时间）</dt><dd>${time(v.observedAt)}</dd></div></dl>
-    <p class="v20-observation-note">${demo ? "开发样例，不执行真实任务。" : "沿用现有 15 秒后台快照轮询；编辑、确认和断线时不强制刷新。Worker 心跳仍只续租；新版 Worker 可独立上报部分阶段与模型用量事件。"} </p>
-    ${v.lastStep ? `<div class="v20-last-trace"><span>最后列出的回传步骤 · ${v.traceCount} 项</span><strong>${e(v.lastStep.title)}</strong><span>${e(v.lastStep.status)} · 历史记录，不代表当前操作</span></div>` : '<p class="v20-observation-note">尚无回传步骤。</p>'}
-    <div class="v20-evidence-actions">${uiButton({ label: "全链路观测", icon: "Activity", action: "wb-open-trace", attrs: `data-id="${e(entry.task?.id ?? "")}"`, variant: "ghost" })}</div>
+  const source = demo
+    ? "开发样例"
+    : v.stale
+      ? "最近快照 · 非实时"
+      : v.observedAt
+        ? "服务端快照"
+        : "快照时间未提供";
+  const leaseLabel = {
+    missing: "未提供",
+    unverified: "缺少快照时间，未核对",
+    expired: "截至快照已到期",
+    valid: "截至快照未到期",
+  }[v.leaseState];
+  return `<section class="task-execution-detail" aria-label="当前执行记录">
+    <header class="spread"><h3>执行状态</h3>${uiStatus({ label: source, tone: v.stale ? "warning" : "neutral" })}</header>
+    <div class="row">${icon(v.active && v.observedAt ? "Activity" : v.attention ? "CircleAlert" : "Workflow", 17)}<strong>${e(v.label)}</strong></div>
+    ${note(v.message)}
+    <div class="spread task-execution-progress"><span>服务端进度</span>${progress(v.progress)}</div>
+    ${props([
+      ["服务端阶段", v.phase],
+      ["租约 Worker", v.workerId],
+      ["租约状态", leaseLabel],
+      ["租约到期（北京时间）", time(v.leaseExpiresAt)],
+      ["快照时间（北京时间）", time(v.observedAt)],
+    ])}
+    ${note(demo ? "开发样例，不执行真实任务。" : "租约以快照时刻为准。沿用现有 15 秒后台快照轮询；编辑、确认和断线时不强制刷新。Worker 心跳只续租，部分阶段与模型用量由 Worker 独立回传。")}
+    ${v.lastStep ? `<div class="task-execution-history"><span>最后列出的回传步骤 · ${v.traceCount} 项</span><strong>${e(v.lastStep.title)}</strong><span>${e(v.lastStep.status)} · 历史记录，不代表当前操作</span></div>` : note("尚无回传步骤。")}
+    ${uiButton({ label: "全链路观测", icon: "Activity", action: "wb-open-trace", attrs: `id="task-execution-open-trace" data-id="${e(entry.task?.id ?? "")}"`, variant: "ghost" })}
     ${
       entry.observation?.events?.length
-        ? `<div class="v20-last-trace"><span>近期观测 · 内存缓冲 · 非门禁证据</span>${entry.observation.events
+        ? `<div class="task-execution-history"><span>近期观测 · 内存缓冲 · 非门禁证据</span>${entry.observation.events
             .slice(-5)
             .map(
               (x) =>
@@ -54,25 +79,40 @@ export function renderWorkspaceExecutionDetail(entry, state) {
   </section>`;
 }
 
-export function renderWorkspacePager(list, prefix) {
+export function renderWorkspacePager(list, prefix, { classic = false } = {}) {
   if (!["task", "activity", "jenkins"].includes(prefix)) return "";
   const task = prefix === "task";
   const { page, pageCount, pageSize, start, end, total } = list;
   const sizeId = `${prefix}-page-size`;
   const action = `${prefix}-page`;
-  const sizes = prefix === "activity" ? [10, 15, 20, 50] : [10, 20, 50];
+  const sizes = prefix === "activity" ? ACTIVITY_PAGE_SIZES : [10, 20, 50];
+  const unit = task ? "项" : "条";
+  const label = task
+    ? "任务"
+    : prefix === "jenkins"
+      ? "Jenkins 导入记录"
+      : "操作记录";
+  const options = sizes
+    .map(
+      (size) =>
+        `<option value="${size}" ${size === pageSize ? "selected" : ""}>${size}${classic ? ` ${unit}` : ""}</option>`,
+    )
+    .join("");
+  const select = `<select class="ui-select-input" id="${sizeId}" name="${sizeId}">${options}</select>`;
   const edge = (prev) =>
-    `<button type="button" id="${prefix}-page-${prev ? "prev" : "next"}" class="ui-icon-button tl-icon-button" data-action="${action}" data-page="${prev ? Math.max(1, page - 1) : Math.min(pageCount, page + 1)}" aria-label="${prev ? "上一页" : "下一页"}" ${(prev ? page <= 1 : page >= pageCount) ? "disabled" : ""}>${icon(prev ? "ChevronLeft" : "ChevronRight", 15)}</button>`;
-  return `<footer class="v20-pager ${task ? "tl-pagination" : "adm-pagination"}"><div role="status" aria-live="polite">显示 ${start}–${end} 条，共 ${total} 条</div><div class="v20-pager-controls"><label class="v20-page-size" for="${sizeId}">每页 <select class="ui-select-input" id="${sizeId}" name="${sizeId}">${sizes.map((size) => `<option value="${size}" ${size === pageSize ? "selected" : ""}>${size}</option>`).join("")}</select></label><nav aria-label="${task ? "任务" : prefix === "jenkins" ? "Jenkins 导入记录" : "操作记录"}分页">${edge(true)}${workspacePageNumbers(
-    page,
-    pageCount,
-  )
+    `<button type="button" id="${prefix}-page-${prev ? "prev" : "next"}" class="ui-icon-button tl-icon-button" data-action="${action}" data-page="${prev ? Math.max(1, page - 1) : Math.min(pageCount, page + 1)}" aria-label="${prev ? "上一页" : "下一页"}" ${(prev ? page <= 1 : page >= pageCount) ? "disabled" : ""}>${prev && classic ? icon("ArrowLeft", 13) : icon(prev ? "ChevronLeft" : "ChevronRight", 15)}</button>`;
+  const pageButtons = workspacePageNumbers(page, pageCount)
     .map((number) =>
       number === "gap"
-        ? '<span aria-hidden="true">…</span>'
+        ? `<span${classic ? ' class="tl-page-gap"' : ""} aria-hidden="true">…</span>`
         : `<button type="button" id="${prefix}-page-${number}" class="ui-icon-button tl-page-button ${number === page ? "is-current" : ""}" data-action="${action}" data-page="${number}" aria-label="第 ${number} 页" ${number === page ? 'aria-current="page"' : ""}>${number}</button>`,
     )
-    .join("")}${edge(false)}</nav></div></footer>`;
+    .join("");
+  const nav = `<nav${classic ? ' class="tl-page-buttons"' : ""} aria-label="${label}分页">${edge(true)}${pageButtons}${edge(false)}</nav>`;
+  if (classic) {
+    return `<footer class="tl-pagination"><div class="tl-pagination-summary" role="status" aria-live="polite"><span><strong>${start}–${end}</strong> / ${total} ${unit}</span></div><div class="tl-pagination-controls"><label class="tl-page-size" for="${sizeId}"><span>每页</span>${select}</label>${nav}</div></footer>`;
+  }
+  return `<footer class="v20-pager ${task ? "tl-pagination" : "adm-pagination"}"><div role="status" aria-live="polite">显示 ${start}–${end} 条，共 ${total} 条</div><div class="v20-pager-controls"><label class="v20-page-size" for="${sizeId}">每页 ${select}</label>${nav}</div></footer>`;
 }
 
 export function renderWorkspaceAttention(tasks, state) {
@@ -111,14 +151,6 @@ export function renderWorkspaceAttention(tasks, state) {
     }
     ${entries.length > 4 ? `<p class="v20-observation-note">还有 ${entries.length - 4} 条，可在任务列表查看。</p>` : ""}
   </section>`;
-}
-export function renderWorkspaceApprovalEvidence(entry, state) {
-  const p = entry.proposal;
-  const checks = (value) =>
-    Array.isArray(value) ? String(value.length) : "未提供";
-  return `<section class="v20-approval-evidence" aria-label="候选与证据"><header class="v20-section-head"><h3>候选与证据</h3>${uiStatus({ label: state.mode === "demo" ? "开发样例" : p ? "候选已回传" : "候选未提供" })}</header>
-    <dl class="v20-execution-facts"><div><dt>候选标识</dt><dd>${e(p?.id || "未提供")}</dd></div><div><dt>提交时间（北京时间）</dt><dd>${time(p?.submittedAt)}</dd></div><div><dt>通过 / 失败检查记录</dt><dd>${checks(entry.evidence?.checksPass)} / ${checks(entry.evidence?.checksFail)}</dd></div><div><dt>候选哈希</dt><dd class="mono">${e(p?.contentHash || "未提供")}</dd></div></dl>
-    <p class="v20-observation-note">候选证据不代表执行授权或最终执行成功。</p><div class="v20-evidence-actions">${uiButton({ label: "任务验证证据", icon: "ShieldCheck", action: "open-task", attrs: `data-id="${e(entry.task.id)}" data-tab="evidence"`, variant: "ghost" })}${uiButton({ label: "代码变更", icon: "FileDiff", action: "open-task", attrs: `data-id="${e(entry.task.id)}" data-tab="diff"`, variant: "ghost" })}</div></section>`;
 }
 export function renderWorkspaceEngines(state, engineName) {
   const s = state.snapshot,

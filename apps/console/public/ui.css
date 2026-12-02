@@ -91,6 +91,21 @@
   --af-dot: #90a4d324;
   color-scheme: dark;
 }
+/* Requirements uses the accepted V20 reading palette; other pages retain their theme. */
+:root[data-view="requirements"] {
+  --paper: #f8f9fb;
+  --subtle: #f5f7fa;
+  --nav-active: #e6edf8;
+  --blue: #365786;
+  --blue-soft: #e6edf8;
+}
+:root[data-view="requirements"][data-theme="dark"] {
+  --paper: #191e26;
+  --subtle: #242b36;
+  --nav-active: #2b3b55;
+  --blue: #9db9e7;
+  --blue-soft: #2b3b55;
+}
 :root[data-sidebar="collapsed"] {
   --sidebar: 64px;
 }

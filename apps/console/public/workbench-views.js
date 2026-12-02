@@ -8,11 +8,11 @@ import { renderRecords,renderZentao } from "./workbench-record-views.js";
 import { renderMetrics } from "./workbench-metrics.js";
 export function renderWorkbenchPage(s){
   const w=s.workbench?.view===s.view&&s.workbench.scope===workbenchScope(s)?s.workbench:initialWorkbench(s.view);
+  if(s.view==="requirements")return renderRequirements(s,w);
   const observed=w.detail?.observedAt||w.data?.observedAt;
   let content;
   if(isAdvanced(w.tab))content=renderAdvanced(s,w);
   else if(s.view==="trace")content=renderTrace(s,w);
-  else if(s.view==="requirements")content=renderRequirements(s,w);
   else if(s.view==="metrics")content='<section class="ui-card wb-reading">'+renderMetrics(s,w)+'</section>';
   else if(w.tab==="zentao")content='<section class="ui-card wb-reading">'+renderZentao(s,w)+'</section>';
   else if(recordTabs.has(w.tab))content=renderRecords(s,w);

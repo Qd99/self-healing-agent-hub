@@ -1,6 +1,7 @@
 /** Request lifecycle for D-G workspaces. Late results cannot cross projects or sessions. */
-import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced } from "./workbench-model.js";
+import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced,requirementSections } from "./workbench-model.js";
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
+import { githubWorkspace } from "./v20/api/contract.generated.js";
 
 export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,now=Date.now}){
   let generation=0,request;
@@ -22,13 +23,34 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   const isCurrent=(w,g)=>state.workbench===w&&generation===g&&w.scope===projectKey()&&state.view===w.view&&usable();
   const freshReview=()=>({role:"product",verdict:"changes-required",note:""});
+  function assertGithubSource(data) {
+    if (data.sync && data.sync.sourceInstanceId !== `github:${state.snapshot.project.repo}`)
+      throw Object.assign(new Error("GitHub 来源与当前项目不一致，请刷新后核对。"), { code: "GITHUB_SOURCE_CHANGED" });
+  }
   function clearSelection(w){
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
+    w.discussionOpen=false;w.commentQuery="";w.requirementSection="document";
+    w.issueDraft=null;w.issueEditing=false;w.editorBody="";w.editorMode="source";w.editorSaved=false;w.editorBaseHash="";w.editorBaseUpdatedAt="";
+    w.issueEditEnabled=false;w.issuePublishConfirm=false;w.issuePublishIntent=null;w.editorDraftVersion=0;w.issuePublishToken="";w.issuePublishRequestId=null;w.issuePublishReceipt=null;
     w.reviewDraft=freshReview();
   }
-  async function sync(force=false){
+  function flagGithubReadError(w, error, part) {
+    w.githubReadError = { code: error.code || "REQUEST_FAILED", part };
+    if (["GITHUB_SOURCE_CHANGED", "WORKBENCH_UNCONFIGURED"].includes(error.code) ||
+        (part === "list" && [403, 404].includes(error.status))) {
+      w.data = null;
+      clearSelection(w);
+    } else if ([403, 404].includes(error.status)) {
+      const selected = w.selected;
+      clearSelection(w);
+      w.selected = selected; // The freshly read list is still usable.
+    }
+  }
+  const differentHead = (a, b) => a && b && a.toLowerCase() !== b.toLowerCase();
+  async function sync(force=false, { reuseGithubList = false } = {}){
     const w=ensure();
     if(!w||!usable()||state.pendingAction)return;
+    if (!force && w.view === "requirements" && w.githubPaused) return;
     const taskTrace = w.view === "trace" && w.tab === "trace";
     const selected = taskTrace && state.snapshot.tasks.find(({ task }) => task.id === state.traceSelected);
     const historyTask = selected && !selected.observation?.events?.length ? selected.task.id : "";
@@ -48,6 +70,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     request=controller;
     const read=(kind,params)=>api.readWorkbench(kind,params,{signal:controller.signal});
     w.loading=true;w.error="";render();
+    let readingGithub = null;
     try{
       if (taskTrace) {
         const data = await api.readAdvanced("trace", { workflow: historyTask }, { signal: controller.signal });
@@ -60,15 +83,37 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const data=await api.readAdvanced(kind,params,{signal:controller.signal});if(!isCurrent(w,g))return;w.data=data;
         if(kind==="jobs"&&w.advancedDetail?.id){const detail=await api.readAdvanced("job",{id:w.advancedDetail.id},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedDetail=detail;}
       }else if(w.view==="requirements"){
-        const data=await read(w.tab,{page:w.page,state:w.githubState});
+        readingGithub = "list";
+        const reuse = reuseGithubList && w.githubReadError?.part !== "list" &&
+          w.data?.items.some((item) => String(item.number) === String(w.selected));
+        const data = reuse ? w.data : await read(w.tab, { page: w.page, state: w.githubState });
         if(!isCurrent(w,g))return;
+        assertGithubSource(data);
         w.data=data;
         const selected=(data.items||[]).find(x=>String(x.number)===String(w.selected))||(data.items||[])[0];
-        if(!selected){clearSelection(w);return;}
+        if(!selected){clearSelection(w);w.githubReadError=null;return;}
         if(String(selected.number)!==String(w.selected)){clearSelection(w);w.selected=String(selected.number);}
-        const detail=await read(w.tab==="github-prs"?"github-pr":"github-issue",{number:selected.number,page:w.commentPage});
-        if(!isCurrent(w,g))return;
         const old=w.detail?.item;
+        const pr = w.tab === "github-prs";
+        // A newer HEAD invalidates the previous projection even if the
+        // detail read fails. Conflicting observations are never shown as current.
+        if (pr && differentHead(old?.headSha, selected.headSha)) w.detail = null;
+        readingGithub = "detail";
+        if (!reuse) render(); // A slow detail must not block the new list.
+        const detail=await read(pr?"github-pr":"github-issue",{number:selected.number,page:w.commentPage});
+        if(!isCurrent(w,g))return;
+        assertGithubSource(detail);
+        if (detail.item.number !== selected.number)
+          throw Object.assign(new Error("GitHub 返回的详情不属于所选条目。"), { code: "INVALID_RESPONSE" });
+        if (pr && differentHead(detail.item.headSha, selected.headSha)) {
+          w.detail = null;
+          // Never stamp a new detail with an older list observation. Retry once
+          // with a fresh list; a conflicting fresh pair still fails closed.
+          if (reuse) return sync(true);
+          throw Object.assign(new Error("列表与详情的 PR 提交不一致，请刷新后核对。"), { code: "GITHUB_HEAD_CHANGED" });
+        }
+        w.githubReadError = null;
+        readingGithub = null;
         if(old&&(old.contractHash!==detail.item.contractHash||old.baselineSha!==detail.item.baselineSha)){
           // Never apply an opinion drafted for the previous contract to a new one.
           if(w.reviewDraft.note)w.error="需求版本已变化，原意见未自动提交，请重新阅读。";
@@ -77,6 +122,16 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         }
         w.detail=detail;
         if(w.tab==="github-issues"){
+          const saved = api.readIssueDraft ? await api.readIssueDraft({number:detail.item.number},{signal:controller.signal}) : {draft:null};
+          if(!isCurrent(w,g))return;
+          if(!w.issueEditing)w.issueDraft=saved.draft;
+          if(saved.pending)w.issuePublishReceipt=saved.pending;
+          if(w.issuePublishConfirm){w.issuePublishConfirm=false;w.issuePublishToken="";}
+          const editStatus=api.readIssueEditStatus ? await api.readIssueEditStatus({signal:controller.signal}) : {enabled:false};
+          if(!isCurrent(w,g))return;
+          w.issueEditEnabled=editStatus.enabled===true;
+          if(w.issueDraft && (w.issueDraft.baseHash !== detail.item.contractHash || w.issueDraft.baseUpdatedAt !== detail.item.updatedAt))
+            w.editorSaved=false;
           const reviews=await read("records",{kind:"review",issueNumber:detail.item.number,contractHash:detail.item.contractHash,baselineSha:detail.item.baselineSha,pageSize:20});
           if(!isCurrent(w,g))return;
           w.reviews=reviews;
@@ -99,6 +154,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         w.data = null;
         return;
       }
+      if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
       if(error.status===401){requireAuthentication(error);render();return;}
     }finally{
@@ -106,7 +162,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }
   }
   function reload(w){
-    w.page=1;w.detailPage=1;w.detailFilter="all";w.sampleIndex=null;w.data=null;clearSelection(w);
+    w.page=1;w.detailPage=1;w.detailFilter="all";w.sampleIndex=null;w.data=null;w.githubReadError=null;clearSelection(w);
     if(w.view==="trace"&&!isAdvanced(w.tab))render();else void sync(true);
   }
   function selectTask(id){
@@ -117,7 +173,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       w.page=index>=0?Math.floor(index/12)+1:1;render();
     }
   }
-  const dirty=w=>Boolean(w.draft||w.reviewDraft.note);
+  const dirty=w=>Boolean(w.draft||w.reviewDraft.note||w.issueEditing&&w.editorBody!==(w.issueDraft?.body??w.detail?.item?.body));
   function handleClick(event,button){
     const action=button?.dataset?.action;
     if(action==="adv-open-workflow"&&state.view==="trace"){const w=ensure();w.tab="advanced-trace";w.advancedWorkflow=button.dataset.id;w.advancedAfter=0;w.advancedUntil=null;w.data=null;void sync(true);return true;}
@@ -127,6 +183,76 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     event.preventDefault?.();
     if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
+    }else if(action==="wb-retry-github-detail"&&w.view==="requirements"){
+      if(!w.loading&&!dirty(w)&&w.githubReadError?.part==="detail")
+        void sync(true,{reuseGithubList:true});
+    }else if(action==="wb-github-sync"&&w.view==="requirements"){
+      w.githubSyncOpen = !w.githubSyncOpen;
+      render();
+    }else if(action==="wb-github-pause"&&w.view==="requirements"){
+      w.githubPaused = !w.githubPaused;
+      if (w.githubPaused) {
+        // Stop a request already in progress as well as future automatic reads.
+        generation++;
+        request?.abort();
+        request=undefined;
+        w.loading=false;
+      }
+      render();
+      if (!w.githubPaused && !dirty(w)) void sync(true);
+    }else if(action==="wb-discussion-toggle"&&w.view==="requirements"){
+      w.discussionOpen = Boolean(w.detail) && !w.discussionOpen;
+      render();
+      if (!w.discussionOpen && button.id === "wb-discussion-close" && typeof document !== "undefined")
+        document.getElementById("wb-discussion-toggle")?.focus({ preventScroll: true });
+    }else if(action==="wb-requirement-section"&&w.view==="requirements"){
+      const value = button.dataset.value;
+      if (!requirementSections(w.tab).some(([id]) => id === value)) return true;
+      w.requirementSection = value;
+      if (w.tab === "github-prs" && value === "reviews") w.discussionOpen = Boolean(w.detail);
+      render();
+    }else if(action==="wb-comment-clear"&&w.view==="requirements"){
+      w.commentQuery="";
+      render();
+    }else if(action==="wb-editor-open"&&w.view==="requirements"&&w.tab==="github-issues"){
+      const issue=w.detail?.item;
+      if(!issue||issue.bodyTruncated||issue.bodyRedacted)return true;
+      w.issueEditing=true;w.editorBody=w.issueDraft?.body??issue.body;w.editorMode="source";w.editorSaved=false;
+      w.editorBaseHash=w.issueDraft?.baseHash??issue.contractHash;w.editorBaseUpdatedAt=w.issueDraft?.baseUpdatedAt??issue.updatedAt;
+      w.editorDraftVersion=w.issueDraft?.version??0;
+      if(w.issuePublishReceipt?.state==="unknown")w.issuePublishConfirm=true;
+      render();
+    }else if(action==="wb-editor-preview"&&w.issueEditing){
+      w.editorMode=w.editorMode==="preview"?"source":"preview";render();
+    }else if(action==="wb-editor-refresh"&&w.issueEditing){
+      void sync(true); // Keep unsaved input while rereading the actual GitHub Issue.
+    }else if(action==="wb-editor-rebase"&&w.issueEditing&&w.detail?.item){
+      const issue=w.detail.item;
+      if(issue.bodyTruncated||issue.bodyRedacted)return true;
+      w.editorBaseHash=issue.contractHash;w.editorBaseUpdatedAt=issue.updatedAt;
+      w.editorSaved=false;w.issuePublishConfirm=false;w.issuePublishRequestId=null;render();
+    }else if(action==="wb-editor-confirm"&&w.issueEditing){
+      const item=w.detail?.item;
+      if(w.issueEditEnabled&&!w.loading&&w.issuePublishReceipt?.state!=="unknown"&&item&&!item.bodyTruncated&&!item.bodyRedacted&&w.issueDraft&&w.issueDraft.body===w.editorBody&&
+        w.editorBaseHash===item.contractHash&&w.editorBaseUpdatedAt===item.updatedAt&&
+        w.issueDraft.baseHash===item.contractHash&&w.issueDraft.baseUpdatedAt===item.updatedAt&&w.issueDraft.body!==item.body){
+        w.issuePublishConfirm=true;w.issuePublishRequestId ||= crypto.randomUUID();
+        w.issuePublishIntent={number:item.number,draftVersion:w.issueDraft.version,requestId:w.issuePublishRequestId,body:w.issueDraft.body,original:item.body,baseUpdatedAt:item.updatedAt};
+        render();
+      }
+    }else if(action==="wb-editor-confirm-cancel"){
+      w.issuePublishConfirm=false;w.issuePublishToken="";render();
+    }else if(action==="wb-issue-reconcile"&&w.issuePublishReceipt?.state==="unknown"&&w.issuePublishToken){
+      const token=w.issuePublishToken;w.issuePublishToken="";
+      const issue=w.detail?.item.number,selection=w.selected;
+      void api.reconcileIssueDraft(w.issuePublishReceipt.requestId,token).then(result=>{
+        if(state.workbench!==w||w.selected!==selection||w.detail?.item.number!==issue)return;
+        w.issuePublishReceipt=result;
+        if(result.state==="verified"){w.issueEditing=false;w.issuePublishConfirm=false;void sync(true);}
+        render();
+      }).catch(error=>{if(state.workbench===w){w.error=error.message;render();}});
+    }else if(action==="wb-editor-cancel"&&w.issueEditing){
+      w.issueEditing=false;w.editorBody="";w.issuePublishToken="";w.issuePublishConfirm=false;render();
     }else if(action==="wb-tab"){
       const tab=button.dataset.tab;
       if(!workbenchTabs[w.view].some(([id])=>id===tab)||w.tab===tab)return true;
@@ -134,15 +260,16 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       w.tab=tab;w.query="";w.status="all";w.historyKey="";w.advancedDraft={};w.advancedDetail=null;w.advancedUntil=null;w.advancedAfter=0;w.advancedCasePage=1;w.advancedRadarIndex=null;reload(w);
     }else if(action==="wb-page"){
       if(dirty(w))return true;
-      w.page=Math.min(100000,Math.max(1,Number(button.dataset.page)||1));clearSelection(w);
+      const maxPage = w.view === "requirements" ? githubWorkspace.maxPage : 100000;
+      w.page=Math.min(maxPage,Math.max(1,Number(button.dataset.page)||1));clearSelection(w);
       if((w.view==="trace"&&!isAdvanced(w.tab))||w.tab==="alerts")render();else{w.data=null;void sync(true);}
     }else if(action==="wb-comment-page"){
       if(dirty(w))return true;
-      w.commentPage=Math.min(100,Math.max(1,Number(button.dataset.page)||1));void sync(true);
+      w.commentPage=Math.min(githubWorkspace.maxPage,Math.max(1,Number(button.dataset.page)||1));void sync(true, { reuseGithubList: true });
     }else if(action==="wb-select"){
       if(dirty(w)){w.error="请先保存或取消当前录入。";render();return true;}
       clearSelection(w);w.selected=button.dataset.id;
-      if(w.view==="requirements")void sync(true);else render();
+      if(w.view==="requirements")void sync(true, { reuseGithubList: true });else render();
     }else if(action==="wb-detail-filter"){
       w.detailFilter=button.dataset.value;w.detailPage=1;render();
     }else if(action==="wb-detail-page"){
@@ -176,6 +303,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(isAdvanced(w.tab)&&event.target?.closest?.("form[id^=adv-]")&&event.target.name&&event.target.name!=="confirm"){w.advancedDraft[event.target.name]=String(value??"");return true;}
     if(id==="adv-case-query"&&isAdvanced(w.tab)){w.advancedCaseQuery=String(value||"").slice(0,300);w.advancedCasePage=1;if(!event.isComposing)render();return true;}
     if(id==="wb-search"){w.query=String(value||"").slice(0,300);w.detailPage=1;if(w.view==="trace"||w.tab==="alerts")w.page=1;if(!event.isComposing)render();return true;}
+    if(id==="wb-comment-search"&&w.view==="requirements"){w.commentQuery=String(value||"").slice(0,300);if(!event.isComposing)render();return true;}
+    if(id==="wb-editor-body"&&w.issueEditing){w.editorBody=String(value??"").slice(0,24001);w.editorSaved=false;w.issuePublishConfirm=false;w.issuePublishRequestId=null;return true;}
+    if(id==="wb-editor-token"&&w.issuePublishConfirm){w.issuePublishToken=String(value??"").slice(0,256);return true;}
     if(id==="wb-review-note"){w.reviewDraft.note=String(value||"").slice(0,4000);return true;}
     if(w.draft&&id==="wb-key"){w.draft.key=String(value||"").slice(0,120);return true;}
     if(w.draft&&id==="wb-payload"){w.draft.text=String(value||"");return true;}
@@ -215,7 +345,12 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(!usable()||state.pendingAction||state.snapshot.storage?.status==="read-only")return;
     const result=await runMutation("workbench-save",()=>api.saveWorkbenchRecord(body),{
       onSuccess(){return false;},
-      onError(error){if(state.workbench===w)w.error=error.message;},
+      onError(error){
+        if (state.workbench !== w || w.scope !== projectKey()) return;
+        if (body.kind === "review" && ["GITHUB_FORBIDDEN", "GITHUB_NOT_VISIBLE", "GITHUB_RATE_LIMITED", "WORKBENCH_UNCONFIGURED", "WORKBENCH_NOT_FOUND", "UPSTREAM_UNAVAILABLE", "UPSTREAM_FORMAT"].includes(error.code))
+          flagGithubReadError(w, error, "detail");
+        w.error=error.message;
+      },
     });
     if(result&&state.workbench===w&&usable()){
       const selected=w.selected;
@@ -227,15 +362,37 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleSubmit(event){
     const w=ensure(),id=event.target?.id;
     if(w&&isAdvanced(w.tab)&&id?.startsWith("adv-")){event.preventDefault();void advancedSubmit(w,event.target);return true;}
-    if(!w||!["wb-record-form","wb-review-form"].includes(id))return false;
+    if(!w||!["wb-record-form","wb-review-form","wb-issue-draft-form","wb-issue-publish-form"].includes(id))return false;
     event.preventDefault();
-    if(id==="wb-record-form"&&w.draft&&recordTabs.has(w.tab)){
+    if(id==="wb-issue-publish-form"&&w.issuePublishConfirm&&w.issuePublishIntent&&w.issuePublishToken&&!w.loading&&
+       w.issuePublishReceipt?.state!=="unknown"&&event.target.elements?.confirm?.checked===true){
+      const token=w.issuePublishToken;w.issuePublishToken="";
+      const {number,draftVersion,requestId}=w.issuePublishIntent,selection=w.selected;
+      void (async()=>{
+        const result=await runMutation("issue-publish",()=>api.publishIssueDraft({number,draftVersion,requestId,confirm:true},token),{
+          onSuccess(){return false;},onError(error){if(state.workbench===w){w.error=error.message;w.issuePublishConfirm=false;render();}}
+        });
+        if(state.workbench!==w||w.selected!==selection||w.detail?.item.number!==number||!result)return;
+        w.issuePublishReceipt=result;
+        w.issuePublishConfirm=result.state==="unknown";
+        if(result.state==="verified"){w.issueEditing=false;w.issueDraft=null;await sync(true);}
+        render();
+      })();
+    }else if(id==="wb-issue-draft-form"&&w.issueEditing&&w.detail?.item&&!w.loading){
+      const item=w.detail.item;
+      if(w.editorBody.length>24000||item.bodyTruncated||item.bodyRedacted){w.error="草稿正文过长或来源不完整。";render();return true;}
+      const body={number:item.number,expectedVersion:w.editorDraftVersion,baseHash:w.editorBaseHash||item.contractHash,baseUpdatedAt:w.editorBaseUpdatedAt||item.updatedAt,body:w.editorBody};
+      void runMutation("issue-draft-save",()=>api.saveIssueDraft(body),{onSuccess(result){
+        if(state.workbench===w&&w.detail?.item.number===item.number){w.issueDraft=result.draft;w.editorDraftVersion=result.draft.version;w.editorSaved=w.editorBody===result.draft.body&&w.editorBaseHash===result.draft.baseHash&&w.editorBaseUpdatedAt===result.draft.baseUpdatedAt;render();}
+        return false;
+      },onError(error){if(state.workbench===w){w.error=error.message;render();}}});
+    }else if(id==="wb-record-form"&&w.draft&&recordTabs.has(w.tab)){
       try{
         if(w.draft.text.length>900*1024)throw Error("内容过长");
         const payload=JSON.parse(w.draft.text);
         void save(w,{kind:w.tab,key:w.draft.key,expectedVersion:w.draft.expectedVersion,payload});
       }catch{w.error="请输入有效且符合大小限制的 JSON。";render();}
-    }else if(id==="wb-review-form"&&w.detail?.item&&w.reviews&&!w.loading){
+    }else if(id==="wb-review-form"&&w.detail?.item&&w.reviews&&!w.loading&&!w.githubReadError){
       const item=w.detail.item,d=w.reviewDraft;
       const current=w.reviews.items.find(x=>x.payload.role===d.role&&x.payload.contractHash===item.contractHash&&x.payload.baselineSha===item.baselineSha);
       void save(w,{kind:"review",expectedVersion:current?.version??0,payload:{issueNumber:item.number,contractHash:item.contractHash,baselineSha:item.baselineSha,role:d.role,verdict:d.verdict,note:d.note}});

@@ -92,10 +92,15 @@ export const existingOperations = Object.freeze({
   monitoringCheck: write("/monitoring/check", "updateMonitoring", {
     response: "monitor-check",
   }),
-  githubIssues: read("/workbench/github-issues"),
+  githubIssues: read("/workbench/github-issues", "github-list"),
   githubIssue: read("/workbench/github-issue", "github-detail"),
-  githubPrs: read("/workbench/github-prs"),
+  githubPrs: read("/workbench/github-prs", "github-list"),
   githubPr: read("/workbench/github-pr", "github-detail"),
+  issueDraftRead: read("/workbench/issue-draft", "issue-draft"),
+  issueDraftSave: write("/workbench/issue-draft", "saveIssueDraft", { response: "issue-draft" }),
+  issueEditStatus: read("/workbench/issue-edit-status", "issue-edit-status"),
+  issuePublish: write("/workbench/issue-publish", "editIssue", { response: "issue-publication" }),
+  issuePublicationRead: read("/workbench/issue-publish", "issue-publication"),
   zentaoRead: read("/workbench/zentao"),
   recordsRead: read("/workbench/records"),
   metricsRead: read("/workbench/metrics", "series"),
@@ -282,6 +287,86 @@ const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
 const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
+export const githubWorkspace = Object.freeze({
+  pageSize: 20,
+  maxPage: 100,
+  issueListReadTimeoutMs: 18_000,
+  scope: "single-page",
+  reviews: Object.freeze([
+    "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING", "unknown",
+  ]),
+  files: Object.freeze([
+    "added", "removed", "modified", "renamed", "copied", "changed", "unchanged", "unknown",
+  ]),
+  checkStatuses: Object.freeze([
+    "queued", "in_progress", "completed", "waiting", "requested", "pending", "unknown",
+  ]),
+  checkConclusions: Object.freeze([
+    "success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure",
+  ]),
+});
+
+export const isGithubWorkspaceRepo = (value) =>
+  text(value) &&
+  /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(value) &&
+  ![".", ".."].includes(value.split("/")[1]);
+
+const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
+const boundedText = (value, limit) => text(value) && value.length <= limit;
+const boundedGitHubPage = (items, validate) =>
+  Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
+
+function githubPage(value) {
+  if (value.page !== undefined)
+    check(positiveInteger(value.page) && value.page <= githubWorkspace.maxPage);
+  if (value.hasMore !== undefined) check(typeof value.hasMore === "boolean");
+  if (value.sync === undefined) return;
+  const { sync } = value;
+  check(
+    record(sync) && text(sync.sourceInstanceId) && sync.sourceInstanceId.startsWith("github:") &&
+    isGithubWorkspaceRepo(sync.sourceInstanceId.slice(7)) && date(sync.observedAt) &&
+    sync.scope === githubWorkspace.scope &&
+    (value.observedAt === undefined || date(value.observedAt)) &&
+    (sync.rateLimited === undefined || typeof sync.rateLimited === "boolean"),
+  );
+  const { rateLimit } = sync;
+  check(rateLimit === null || (record(rateLimit) && integer(rateLimit.remaining) &&
+    integer(rateLimit.resetAt) && rateLimit.resetAt <= 8.64e15));
+}
+
+function githubResource(rows, state, hasMore, validate, states = ["ready", "unavailable"]) {
+  if (rows !== undefined) check(boundedGitHubPage(rows, validate));
+  if (state !== undefined)
+    check(one(state, states) && Array.isArray(rows) && (state === "ready" || !rows.length));
+  if (hasMore !== undefined)
+    check(typeof hasMore === "boolean" && (!hasMore || state === "ready"));
+}
+
+function githubDetail(value) {
+  const { item } = value;
+  check(record(item) && positiveInteger(item.number) && text(item.title) && text(item.body) &&
+    boundedGitHubPage(value.comments, record));
+  if (item.headSha !== undefined) check(item.headSha === null || githubHead(item.headSha));
+  // Optional fields preserve older readers, but a supplied field must validate.
+  githubResource(item.reviews, item.reviewsState, item.reviewsHasMore, (row) =>
+    record(row) && boundedText(row.author, 100) && one(row.state, githubWorkspace.reviews) &&
+    boundedText(row.body, 4000) && boundedText(row.submittedAt, 80));
+  githubResource(item.files, item.filesState, item.filesHasMore, (row) =>
+    record(row) && boundedText(row.filename, 400) && one(row.status, githubWorkspace.files) &&
+    nullableInteger(row.additions) && nullableInteger(row.deletions));
+  githubResource(item.checks, item.checksState, item.checksTruncated, (row) =>
+    record(row) && boundedText(row.name, 200) && one(row.status, githubWorkspace.checkStatuses) &&
+    (row.conclusion === null || one(row.conclusion, githubWorkspace.checkConclusions)) &&
+    githubHead(row.headSha) && row.headSha === item.headSha,
+  ["ready", "unavailable", "unbound"]);
+  if (item.checksState === "ready") check(githubHead(item.headSha));
+  if (item.checksTotal !== undefined && item.checksTotal !== null)
+    check(item.checksState === "ready" && integer(item.checksTotal) &&
+      item.checksTotal >= item.checks.length &&
+      item.checksTruncated === (item.checksTotal > item.checks.length));
+  githubPage(value);
+}
+
 function jenkinsBinding(value) {
   check(nonempty(value.projectId) && date(value.observedAt) &&
     new Date(value.observedAt).toISOString() === value.observedAt &&
@@ -426,15 +511,30 @@ export function validateExisting(action, value) {
           );
       }
       break;
+    case "issue-edit-status":
+      check(typeof value.enabled === "boolean");
+      break;
+    case "issue-draft":
+      check(value.draft === null || (record(value.draft) && positiveInteger(value.draft.number) && positiveInteger(value.draft.version) &&
+        boundedText(value.draft.body,24000) && text(value.draft.baseHash) && /^[a-f0-9]{64}$/.test(value.draft.baseHash) &&
+        date(value.draft.baseUpdatedAt) && date(value.draft.savedAt)));
+      if(value.pending!==undefined&&value.pending!==null)
+        check(record(value.pending)&&value.pending.state==="unknown"&&text(value.pending.requestId)&&positiveInteger(value.pending.number));
+      break;
+    case "issue-publication":
+      check(one(value.state,["unknown","verified","not-sent","rejected"])&&text(value.requestId)&&positiveInteger(value.number)&&date(value.at));
+      if(value.state==="verified")
+        check(record(value.issue)&&value.issue.number===value.number&&boundedText(value.issue.body,24000)&&one(value.issue.state,["open","closed"])&&date(value.issue.updatedAt));
+      else check(value.issue===null);
+      break;
+    case "github-list":
+      check(boundedGitHubPage(value.items, (item) =>
+        record(item) && positiveInteger(item.number) && text(item.title) &&
+        (item.headSha === undefined || item.headSha === null || githubHead(item.headSha))));
+      githubPage(value);
+      break;
     case "github-detail":
-      check(
-        record(value.item) &&
-          integer(value.item.number) &&
-          text(value.item.title) &&
-          text(value.item.body) &&
-          Array.isArray(value.comments) &&
-          value.comments.every(record),
-      );
+      githubDetail(value);
       break;
     case "series":
       check(

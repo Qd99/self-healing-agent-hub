@@ -7,14 +7,31 @@ export const upstreamError = () =>
   );
 
 class UpstreamHttpError extends Error {
-  constructor(status) {
+  constructor(status, headers) {
     super(`Upstream HTTP ${status}`);
     this.upstreamStatus = status;
+    this.rateLimit = readRateLimit(headers);
+    this.rateLimitHint =
+      /^0{1,9}$/.test(headers.get("x-ratelimit-remaining") ?? "") ||
+      /^\d{1,9}$/.test(headers.get("retry-after") ?? "");
   }
 }
 
 /** The default budget every read shares unless a caller declares a larger one. */
 export const defaultMaxBytes = 262144;
+
+/**
+ * Upstream quota headers are advisory metadata, not content. Only the two
+ * numeric GitHub-style fields are exposed, and a malformed pair reads as
+ * "unknown" instead of a fabricated zero.
+ */
+function readRateLimit(headers) {
+  const remaining = headers.get("x-ratelimit-remaining");
+  const reset = headers.get("x-ratelimit-reset");
+  if (!/^\d{1,9}$/.test(remaining ?? "") || !/^\d{1,12}$/.test(reset ?? ""))
+    return null;
+  return { remaining: Number(remaining), resetAt: Number(reset) * 1000 };
+}
 
 /**
  * One budget/deadline covers the entire logical read, including every page.
@@ -28,14 +45,17 @@ export function createJsonReader({
   fetchImpl = globalThis.fetch,
   origin,
   headers = {},
-  timeoutMs = 10000,
+  maxTimeoutMs = 10_000,
+  timeoutMs = maxTimeoutMs,
   classifyHttpStatus = false,
   maxBytes = defaultMaxBytes,
 }) {
   let count = 0,
     total = 0;
+  if (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < 1)
+    throw new TypeError("maxTimeoutMs must be a positive safe integer.");
   const controller = new AbortController();
-  const budgetMs = Math.min(timeoutMs, 10000);
+  const budgetMs = Math.min(timeoutMs, maxTimeoutMs);
   const expiresAt = performance.now() + budgetMs;
   const expired = () =>
     controller.signal.aborted || performance.now() >= expiresAt;
@@ -53,7 +73,7 @@ export function createJsonReader({
     rejectDeadline(upstreamError());
   }, budgetMs);
   deadline.catch(() => {});
-  async function get(url) {
+  async function get(url, { etag } = {}) {
     try {
       const target = new URL(url);
       if (
@@ -69,7 +89,7 @@ export function createJsonReader({
         (async () => {
           const response = await fetchImpl(target.href, {
             method: "GET",
-            headers,
+            headers: etag ? { ...headers, "If-None-Match": etag } : headers,
             redirect: "error",
             signal: controller.signal,
           });
@@ -77,6 +97,11 @@ export function createJsonReader({
             response.redirected ||
             (response.url && new URL(response.url).origin !== origin);
           const inactive = expired();
+          if (!inactive && !redirected && etag && response.status === 304)
+            return {
+              notModified: true,
+              rateLimit: readRateLimit(response.headers),
+            };
           if (
             inactive ||
             redirected ||
@@ -88,9 +113,11 @@ export function createJsonReader({
               if (
                 !inactive &&
                 !redirected &&
-                [401, 403, 404].includes(response.status)
+                (typeof classifyHttpStatus === "function"
+                  ? classifyHttpStatus(response.status)
+                  : [401, 403, 404].includes(response.status))
               )
-                throw new UpstreamHttpError(response.status);
+                throw new UpstreamHttpError(response.status, response.headers);
             }
             throw upstreamError();
           }
@@ -109,6 +136,8 @@ export function createJsonReader({
           return {
             data: JSON.parse(Buffer.concat(chunks).toString("utf8")),
             link: response.headers.get("link"),
+            etag: response.headers.get("etag"),
+            rateLimit: readRateLimit(response.headers),
           };
         })(),
       ]);

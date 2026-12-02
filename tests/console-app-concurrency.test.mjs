@@ -669,8 +669,8 @@ function ciSnapshot(revision = 4) {
   });
   return value;
 }
-function clickAction(app, action, id) {
-  const button = { dataset: { action, id } };
+function clickAction(app, action, id, tab) {
+  const button = { dataset: { action, id, tab } };
   app.listeners.get("click")({
     target: {
       closest: (selector) => (selector === "[data-action]" ? button : null),
@@ -1052,6 +1052,77 @@ test("task drawer restores the triggering control after polling replaced the DOM
   app.document.getElementById = (id) => id === original.id ? { focus() { focused = true; } } : null;
   app.restoreFocus();
   assert.equal(focused, true);
+});
+
+test("classic approval shortcuts keep the selected task through evidence, execution, and trace", async () => {
+  const current = ciSnapshot();
+  const item = current.tasks[0];
+  item.reviewState = "approved";
+  item.evidence = { checksPass: ["candidate-check"], checksFail: [] };
+  item.result.evidence = { checksPass: ["execution-check"], checksFail: [] };
+  const requests = [];
+  const app = harness(async (path, { method }) => {
+    requests.push({ path, method });
+    return json({ items: [] });
+  });
+  app.setSnapshot(current);
+  app.go("approvals");
+  const classic = renderShell({ ...app.state, loading: false, presentation: "legacy" });
+  const shortcut = classic.match(/<button[^>]*id="af-candidate-evidence"[^>]*data-id="([^"]+)"[^>]*data-tab="([^"]+)"/);
+  assert.ok(shortcut);
+  assert.equal(shortcut[1], "task-a");
+  clickAction(app, "open-task", shortcut[1], shortcut[2]);
+  assert.equal(app.state.selectedTask, "task-a");
+  assert.equal(app.state.detailTab, "evidence");
+  assert.match(app.detailDialog.innerHTML, /候选方案验证证据[\s\S]*candidate-check[\s\S]*执行结果证据[\s\S]*execution-check/);
+  clickAction(app, "detail-tab", undefined, "trace");
+  assert.match(app.detailDialog.innerHTML, /当前执行记录[\s\S]*租约状态/);
+  clickAction(app, "wb-open-trace", "task-a");
+  assert.equal(app.state.view, "trace");
+  assert.equal(app.state.traceSelected, "task-a");
+  assert.equal(app.detailDialog.open, false);
+  await settle();
+  assert.deepEqual(requests, [{ path: "/api/healing/advanced/trace?workflow=task-a", method: "GET" }]);
+});
+
+function requirementsHarness() {
+  const requests = [];
+  let revision = 4;
+  const app = harness(async (path) => {
+    requests.push(path);
+    if (path === "/api/healing/snapshot") return json({ ...snapshot(), revision: ++revision });
+    if (path.includes("/github-issues?")) return json({ items: [{ number: 7, title: "Fixture issue" }] });
+    if (path.includes("/github-issue?")) return json({ item: { number: 7, title: "Fixture issue", body: "Body" }, comments: [] });
+    if (path.includes("/issue-draft"))return json({draft:null,pending:null});
+    if (path.includes("/issue-edit-status"))return json({enabled:false});
+    return json({ items: [] });
+  });
+  app.setSnapshot(snapshot());
+  app.state.loading = false;
+  app.go("requirements");
+  return { app, requests };
+}
+
+test("comment search receives the final IME text through the real application listener", async () => {
+  const { app, requests } = requirementsHarness();
+  await settle();
+  const reads = requests.length;
+  app.listeners.get("input")({ target: { id: "wb-comment-search", value: "ce" }, isComposing: true });
+  app.listeners.get("compositionend")({ target: { id: "wb-comment-search", value: "测试" } });
+  assert.equal(app.state.workbench.commentQuery, "测试");
+  assert.equal(requests.length, reads);
+});
+
+test("pausing GitHub workbench reads leaves the application snapshot polling active", async () => {
+  const { app, requests } = requirementsHarness();
+  await settle();
+  clickAction(app, "wb-github-pause");
+  const reads = requests.length;
+  app.poll();
+  await settle();
+  assert.equal(app.state.snapshot.revision, 5);
+  assert.deepEqual(requests.slice(reads), ["/api/healing/snapshot"]);
+  assert.equal(app.state.workbench.githubPaused, true);
 });
 
 test("workspace runtime reads follow the active tab and its filter is distinct from imported tasks", async () => {
