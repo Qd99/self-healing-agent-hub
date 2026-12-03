@@ -1,0 +1,275 @@
+/**
+ * Jenkins CI workspace/stage read, Jenkins failure build import, and
+ * independent GitHub PR verification workflows for the Healing Hub.
+ */
+import { randomUUID } from "node:crypto";
+import { createJenkinsWorkspaceRead } from "./jenkins-workspace-read.mjs";
+import { verificationTarget } from "./github-verification.mjs";
+import {
+  checkRevision,
+  commandFingerprint,
+  copy,
+  fail,
+  invalid,
+  object,
+  taskFor,
+} from "./console-domain.mjs";
+
+export function createCiVerificationService({
+  clock,
+  loadConfig,
+  integrations,
+  mutate,
+  newTask,
+  audit,
+}) {
+  const readJenkinsWorkspaceImpl = createJenkinsWorkspaceRead(clock);
+
+  async function jenkinsWorkspaceConnection() {
+    const { project } = await loadConfig();
+    const { jenkins } = await integrations();
+    return jenkins.workspaceConnection(project);
+  }
+
+  // One read budget per Hub process. Configuration is reloaded before joining.
+  let stageRead;
+  async function coalesceStageRead(key, read) {
+    if (stageRead) {
+      if (stageRead.key === key) return stageRead.promise;
+      fail(
+        503,
+        "JENKINS_STAGES_BUSY",
+        "正在读取另一来源的 Jenkins 阶段，请稍后刷新。",
+      );
+    }
+    const promise = read();
+    stageRead = { key, promise };
+    try {
+      return await promise;
+    } finally {
+      stageRead = undefined;
+    }
+  }
+
+  return {
+    async readJenkinsStages() {
+      const { project } = await loadConfig();
+      const integration = await integrations();
+      return integration.jenkins.readLatestStages(project, coalesceStageRead);
+    },
+
+    async readJenkinsWorkspace(action, query) {
+      const connection = await jenkinsWorkspaceConnection();
+      const result = await readJenkinsWorkspaceImpl(connection, action, query);
+      if (
+        !connection.scope ||
+        (query.view === "nodes" && !connection.capacityApproved)
+      )
+        return result;
+      // A reload can revoke access while the bounded read is in flight.
+      const current = await jenkinsWorkspaceConnection();
+      if (
+        current.scope !== connection.scope ||
+        (result.nodes &&
+          connection.capacityApproved &&
+          !current.capacityApproved) ||
+        (query.part === "parameters" &&
+          current.scmScope !== connection.scmScope)
+      )
+        fail(
+          409,
+          "JENKINS_SOURCE_CHANGED",
+          "Jenkins 来源或读取授权已变更，请刷新工作区。",
+        );
+      return result;
+    },
+
+    async importJenkinsBuild(body, actor) {
+      object(body);
+      if (
+        Object.keys(body).some(
+          (key) => !["sourceId", "buildNumber", "requestId"].includes(key),
+        )
+      )
+        invalid();
+      const integration = await integrations();
+      const read = await integration.jenkins.readBuild(body);
+      return mutate(actor, (state, config, identity, time) => {
+        if (read.outcome === "ignored")
+          return {
+            changed: false,
+            value: {
+              outcome: "ignored",
+              message: "构建已完成且不是失败，无需导入。",
+            },
+          };
+        const source = read.source;
+        const existing = state.tasks.find(
+          (item) =>
+            !item.task.payload.context.retryOf &&
+            item.task.payload.context.source?.eventId === source.eventId,
+        );
+        if (existing) {
+          const original = existing.task.payload.context.source;
+          if (
+            ["repo", "branch", "commitSha", "sourceId"].some(
+              (k) => original[k] !== source[k],
+            )
+          )
+            fail(409, "SOURCE_CONFLICT", "同一构建事件的来源发生冲突。");
+          return {
+            changed: false,
+            value: {
+              taskId: existing.task.id,
+              outcome: "duplicate",
+              message: "此失败构建已导入。",
+            },
+          };
+        }
+        if (
+          source.repo !== config.project.repo ||
+          source.branch !== config.project.defaultBranch
+        )
+          fail(422, "SOURCE_MISMATCH", "Jenkins 来源与项目仓库或分支不一致。");
+        const entry = newTask(
+          state,
+          config,
+          {
+            title: `Jenkins ${source.jobName} #${source.buildNumber} 失败`,
+            type: "ci-failure",
+            priority: "high",
+            branch: source.branch,
+          },
+          identity,
+          time.toISOString(),
+          undefined,
+          source,
+        );
+        if (entry.routingRule.processor.action !== "create-pr")
+          fail(
+            422,
+            "INVALID_ROUTE",
+            "Jenkins 修复来源需要明确的 create-pr 路由。",
+          );
+        return {
+          changed: true,
+          value: {
+            taskId: entry.task.id,
+            outcome: "created",
+            message: "已导入固定失败提交，等待执行器诊断。",
+          },
+        };
+      });
+    },
+
+    async verifyResult(id, body, actor) {
+      object(body);
+      if (Object.keys(body).some((key) => key !== "expectedRevision"))
+        invalid();
+      const attemptId = randomUUID();
+      let input, fingerprint;
+      await mutate(
+        actor,
+        (state, config, identity, time) => {
+          if (!config.integrations.snapshot.verification.configured)
+            fail(422, "VERIFICATION_UNAVAILABLE", "独立核验未配置或不可用。");
+          const entry = taskFor(state, id);
+          checkRevision(body.expectedRevision, entry.revision);
+          if (
+            entry.proposal?.version !== 2 ||
+            !entry.verificationPolicy ||
+            !entry.result?.changes?.pr ||
+            !entry.result?.changes?.commit
+          )
+            fail(
+              422,
+              "VERIFICATION_UNAVAILABLE",
+              "任务尚无可独立核验的 v2 PR 回执。",
+            );
+          input = copy({
+            task: entry.task,
+            proposal: entry.proposal,
+            diff: entry.diff,
+            result: entry.result,
+            policy: entry.verificationPolicy,
+          });
+          fingerprint = commandFingerprint(
+            "verification",
+            verificationTarget(input),
+          );
+          entry.revision += 1;
+          entry.verificationAttempt = {
+            id: attemptId,
+            fingerprint,
+            revision: entry.revision,
+          };
+          if (entry.verification)
+            entry.verification = {
+              ...entry.verification,
+              status: "stale",
+              message: "新的独立核验正在进行。",
+            };
+          audit(
+            state,
+            "verification-start",
+            "已开始独立只读核验。",
+            identity,
+            time.toISOString(),
+            id,
+          );
+          return { changed: true, value: {} };
+        },
+        false,
+      );
+      // Every remote read is outside the serialized persistent transaction.
+      const integration = await integrations();
+      let verification = await integration.verifier.verify(input);
+      return mutate(actor, (state, config, identity, time) => {
+        const entry = taskFor(state, id),
+          attempt = entry.verificationAttempt;
+        if (
+          attempt?.id !== attemptId ||
+          attempt.fingerprint !== fingerprint ||
+          attempt.revision !== entry.revision ||
+          commandFingerprint(
+            "verification",
+            verificationTarget({
+              task: entry.task,
+              proposal: entry.proposal,
+              result: entry.result,
+              policy: entry.verificationPolicy,
+            }),
+          ) !== fingerprint
+        )
+          return {
+            changed: false,
+            value: { message: "核验目标已更新，此次过期结果未保存。" },
+          };
+        if (!config.integrations.snapshot.verification.configured)
+          verification = {
+            ...verification,
+            status: "error",
+            message: "独立核验配置在查询期间已禁用。",
+          };
+        entry.verification = verification;
+        delete entry.verificationAttempt;
+        entry.revision += 1;
+        audit(
+          state,
+          "verification",
+          verification.message,
+          identity,
+          time.toISOString(),
+          id,
+        );
+        return {
+          changed: true,
+          value: {
+            verification: copy(verification),
+            message: verification.message,
+          },
+        };
+      });
+    },
+  };
+}

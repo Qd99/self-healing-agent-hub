@@ -1,0 +1,677 @@
+/**
+ * Authenticated Worker lease, heartbeat, proposal, completion, and
+ * cancellation-acknowledgment protocol for the Healing Hub control plane.
+ */
+import { randomUUID } from "node:crypto";
+import {
+  normalizeCandidateV2,
+  validateCandidatePathV2,
+} from "../../../packages/framework/src/candidate.mjs";
+import { approvedKnowledge } from "./advanced-model.mjs";
+import {
+  ROUTE_ACTIONS,
+  actionDiff,
+  activeLease,
+  branchName,
+  candidateHash,
+  commandFingerprint,
+  conflict,
+  copy,
+  createApprovalGates,
+  diagnosticEvidence,
+  entryCandidateHash,
+  fail,
+  failureResult,
+  hasSideEffects,
+  invalid,
+  object,
+  proposalKind,
+  publicTask,
+  readCandidate,
+  readDiff,
+  readEvidence,
+  readResult,
+  readTrace,
+  requiredEvidence,
+  retryAncestors,
+  taskFor,
+  text,
+  validateCompletionBinding,
+  validatePaths,
+  validateSuccessfulResult,
+} from "./console-domain.mjs";
+
+function refreshWorker(state, entry, actor, at) {
+  const lease = entry.lease ?? entry.terminalLease;
+  const registered = state.workers.find(
+    (item) =>
+      item.workerId === lease.workerId &&
+      item.actorId === actor.id &&
+      item.engineId === entry.engineId,
+  );
+  if (registered) registered.lastSeenAt = at;
+}
+
+function receiptContext(state, id, body, actor, kind) {
+  object(body);
+  const entry = taskFor(state, id);
+  const lease = entry.lease ?? entry.terminalLease;
+  if (
+    !lease ||
+    lease.id !== text(body.leaseId, 100) ||
+    lease.actorId !== actor.id ||
+    (actor.workerId && actor.workerId !== lease.workerId)
+  )
+    conflict("执行器回执不属于当前执行器或已知租约。");
+  const fingerprint = commandFingerprint(kind, body);
+  const previous = entry.receipts?.find(
+    (receipt) => receipt.kind === kind && receipt.fingerprint === fingerprint,
+  );
+  if (previous)
+    return { replay: { changed: false, value: copy(previous.response) } };
+  if (
+    !entry.lease &&
+    !(
+      ["failed", "cancelled"].includes(entry.status.status) &&
+      entry.interruption
+    )
+  )
+    conflict("终态执行结果不能由另一份完成回执覆盖。");
+  if ((entry.receipts?.length ?? 0) >= 10)
+    fail(
+      409,
+      "RECEIPT_LIMIT",
+      "此任务的回执数量已达上限，请由管理员核对现有证据。",
+    );
+  return { entry, lease, fingerprint, late: !entry.lease };
+}
+
+function rememberReceipt(
+  entry,
+  kind,
+  fingerprint,
+  lease,
+  result,
+  response,
+  at,
+) {
+  if (entry.verification)
+    entry.verification = {
+      ...entry.verification,
+      status: "stale",
+      message: "收到新执行回执，请重新核验。",
+    };
+  delete entry.verificationAttempt;
+  entry.terminalLease = copy(lease);
+  (entry.receipts ??= []).push({
+    kind,
+    fingerprint,
+    receivedAt: at,
+    response: copy(response),
+    ...(result ? { result: copy(result) } : {}),
+  });
+}
+
+export function createWorkerProtocol({
+  leaseMs,
+  integrationsEnv,
+  advanced,
+  loadConfig,
+  workerMutation,
+  monitoringFor,
+  audit,
+  history,
+  cancelFlow,
+  markReconciliation,
+}) {
+  return {
+    async claim(body, actor) {
+      const response = await workerMutation(
+        actor,
+        async (state, config, identity, time) => {
+          object(body);
+          const engineId = text(body.engineId, 120);
+          const workerId = text(body.workerId, 120);
+          if (identity.workerId && identity.workerId !== workerId)
+            fail(403, "WORKER_ID_MISMATCH", "执行器标识与认证身份不匹配。");
+          if (!config.engines.some((engine) => engine.id === engineId))
+            fail(422, "ENGINE_UNAVAILABLE", "指定引擎尚未配置。");
+          const repo =
+            body.repo === undefined ? undefined : text(body.repo, 200);
+          const branch =
+            body.branch === undefined ? undefined : branchName(body.branch);
+          if (repo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+            invalid();
+          const filters = {};
+          for (const key of [
+            "actions",
+            "sourceKinds",
+            "candidateVersions",
+            "phases",
+          ])
+            if (body[key] !== undefined) {
+              if (
+                !Array.isArray(body[key]) ||
+                !body[key].length ||
+                body[key].length > 20
+              )
+                invalid();
+              filters[key] = body[key];
+            }
+          if (
+            filters.actions?.some((v) => !ROUTE_ACTIONS.has(v)) ||
+            filters.sourceKinds?.some((v) => v !== "jenkins") ||
+            filters.candidateVersions?.some((v) => ![1, 2].includes(v)) ||
+            filters.phases?.some((v) => !["diagnose", "execute"].includes(v))
+          )
+            invalid();
+          const at = time.toISOString();
+          const registered = state.workers.find(
+            (item) =>
+              item.workerId === workerId &&
+              item.actorId === identity.id &&
+              item.engineId === engineId,
+          );
+          if (registered) registered.lastSeenAt = at;
+          else {
+            if (state.workers.length >= 1000)
+              fail(503, "STORE_FULL", "执行器注册记录已达到存储上限。");
+            state.workers.push({
+              workerId,
+              actorId: identity.id,
+              engineId,
+              lastSeenAt: at,
+            });
+            audit(
+              state,
+              "worker-connected",
+              "已认证的执行器已注册到引擎。",
+              identity,
+              at,
+            );
+          }
+          const candidates = [...state.tasks]
+            .reverse()
+            .filter(
+              (task) =>
+                task.engineId === engineId &&
+                (repo === undefined || task.task.payload.repo === repo) &&
+                (branch === undefined || task.task.payload.branch === branch) &&
+                (!filters.actions ||
+                  filters.actions.includes(
+                    task.routingRule.processor.action,
+                  )) &&
+                (!filters.sourceKinds ||
+                  filters.sourceKinds.includes(
+                    task.task.payload.context.source?.kind,
+                  )) &&
+                (!filters.candidateVersions ||
+                  filters.candidateVersions.includes(
+                    task.task.payload.context.source?.kind === "jenkins"
+                      ? 2
+                      : 1,
+                  )) &&
+                (!filters.phases ||
+                  filters.phases.includes(task.executionPhase)) &&
+                (task.task.payload.context.source?.kind !== "jenkins" ||
+                  filters.candidateVersions?.includes(2)) &&
+                (task.proposal?.version !== 2 ||
+                  task.executionPhase !== "execute" ||
+                  (task.proposalSubmission?.workerId === workerId &&
+                    task.proposalSubmission?.actorId === identity.id)) &&
+                task.status.status === "pending" &&
+                !task.lease &&
+                !task.cancellationRequested &&
+                !retryAncestors(state, task).some(
+                  (parent) => parent.reconciliation?.status === "required",
+                ) &&
+                (task.executionPhase === "diagnose" ||
+                  (task.executionPhase === "execute" &&
+                    task.reviewState === "approved" &&
+                    task.approvalFlow?.gates.every(
+                      (gate) => gate.status === "approved",
+                    ))),
+            );
+          let entry;
+          for (const candidate of candidates) {
+            if (candidate.task.payload.repo !== config.project.repo) continue;
+            if (
+              candidate.executionPhase === "execute" &&
+              candidate.proposal?.version === 2 &&
+              integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
+            ) {
+              if (
+                (await advanced.gate(config.project, candidate)).verdict !==
+                "pass"
+              )
+                continue;
+            }
+            entry = candidate;
+            break;
+          }
+          if (!entry) return { changed: true, value: { task: null } };
+          entry.lease = {
+            id: randomUUID(),
+            phase: entry.executionPhase,
+            workerId,
+            actorId: identity.id,
+            claimedAt: at,
+            expiresAt: new Date(time.getTime() + leaseMs).toISOString(),
+          };
+          entry.status = {
+            ...entry.status,
+            status: "running",
+            startedAt: entry.status.startedAt ?? at,
+            message:
+              entry.executionPhase === "execute"
+                ? "执行器正在执行已批准的候选方案。"
+                : "执行器正在诊断任务。",
+          };
+          entry.revision += 1;
+          audit(
+            state,
+            "running",
+            entry.status.message,
+            identity,
+            at,
+            entry.task.id,
+          );
+          return {
+            changed: true,
+            value: {
+              task: publicTask(entry),
+              lease: {
+                id: entry.lease.id,
+                phase: entry.lease.phase,
+                expiresAt: entry.lease.expiresAt,
+              },
+              context: {
+                safety: copy(entry.safety),
+                rule: copy(entry.routingRule),
+                monitoring: monitoringFor(config, state),
+                ...(entry.lease.phase === "execute" &&
+                entry.proposal?.version === 2 &&
+                integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
+                  ? { qaGateRequired: true }
+                  : {}),
+                ...(entry.lease.phase === "diagnose" &&
+                integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
+                  ? {
+                      knowledge: approvedKnowledge(
+                        state.workbenchRecords,
+                        config.project,
+                        entry.task.payload.context.commitSha,
+                        [
+                          entry.title,
+                          entry.task.type,
+                          ...(entry.task.payload.files || []),
+                        ].join(" "),
+                      ),
+                    }
+                  : {}),
+              },
+            },
+          };
+        },
+      );
+      if (advanced.enabled && response.task && response.context?.knowledge) {
+        const project = await loadConfig()
+          .then((c) => c.project)
+          .catch(() => null);
+        if (project?.repo === response.task.task.payload.repo)
+          void advanced
+            .recordKnowledge(
+              project,
+              response.task.task.id,
+              response.lease.id,
+              response.context.knowledge,
+            )
+            .catch(() => {});
+      }
+      return response;
+    },
+
+    heartbeat(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        const entry = activeLease(state, id, body, identity, undefined, true);
+        entry.lease.expiresAt = new Date(
+          time.getTime() + leaseMs,
+        ).toISOString();
+        refreshWorker(state, entry, identity, time.toISOString());
+        // Lease renewals do not invalidate a human task action's revision.
+        return {
+          changed: true,
+          value: {
+            message: "执行器租约已续期。",
+            taskId: id,
+            cancelRequested: entry.cancellationRequested,
+            lease: {
+              id: entry.lease.id,
+              phase: entry.lease.phase,
+              expiresAt: entry.lease.expiresAt,
+            },
+          },
+        };
+      });
+    },
+
+    proposal(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        object(body);
+        const existing = taskFor(state, id);
+        if (body.submissionId !== undefined && existing.proposalSubmission) {
+          const previous = existing.proposalSubmission;
+          if (
+            previous.submissionId === body.submissionId &&
+            previous.actorId === identity.id &&
+            (body.workerId === undefined ||
+              previous.workerId === body.workerId) &&
+            (!identity.workerId || identity.workerId === previous.workerId) &&
+            previous.leaseId === body.leaseId
+          ) {
+            if (previous.fingerprint !== commandFingerprint("proposal", body))
+              fail(
+                409,
+                "IDEMPOTENCY_CONFLICT",
+                "此候选提交标识已用于不同内容。",
+              );
+            return { changed: false, value: copy(previous.response) };
+          }
+        }
+        const entry = activeLease(state, id, body, identity, "diagnose");
+        const candidate =
+          body.candidate === undefined
+            ? undefined
+            : readCandidate(body.candidate, entry);
+        if (entry.task.payload.context.source?.kind === "jenkins" && !candidate)
+          fail(422, "CANDIDATE_MISMATCH", "Jenkins 来源需要 v2 候选。");
+        if (candidate) {
+          text(body.submissionId, 128);
+          if (
+            body.workerId !== undefined &&
+            body.workerId !== entry.lease.workerId
+          )
+            fail(403, "WORKER_ID_MISMATCH", "候选提交的执行器与租约不一致。");
+        }
+        const kind = proposalKind(entry);
+        let summary, diff, evidence;
+        if (candidate) {
+          try {
+            ({ summary, diff, evidence } = normalizeCandidateV2(body));
+            for (const item of diff) validateCandidatePathV2(item.path);
+          } catch {
+            invalid();
+          }
+          validatePaths(
+            diff.map((item) => item.path),
+            entry.safety,
+          );
+        } else {
+          // v1 keeps its existing normalization and protocol behavior.
+          summary = text(body.summary, 4000);
+          diff =
+            kind === "code-change"
+              ? readDiff(body.diff, entry.safety)
+              : actionDiff(body.diff);
+          evidence = readEvidence(body.evidence);
+        }
+        if (kind === "code-change") requiredEvidence(evidence, entry.safety);
+        else diagnosticEvidence(evidence);
+        const trace = readTrace(body.trace);
+        const at = time.toISOString();
+        refreshWorker(state, entry, identity, at);
+        entry.diff = diff;
+        entry.task.payload.files = diff.map((item) => item.path);
+        entry.evidence = evidence;
+        entry.proposal = {
+          id: randomUUID(),
+          kind,
+          summary,
+          submittedAt: at,
+          contentHash: candidateHash(diff, evidence),
+          ...(candidate ? { version: 2, candidate } : {}),
+        };
+        entry.proposal.contentHash = entryCandidateHash(entry);
+        const response = {
+          message: "已收到候选方案，等待代码审阅。",
+          taskId: id,
+          ...(candidate
+            ? {
+                proposal: {
+                  id: entry.proposal.id,
+                  version: 2,
+                  contentHash: entry.proposal.contentHash,
+                  candidate: copy(candidate),
+                },
+              }
+            : {}),
+        };
+        if (candidate)
+          entry.proposalSubmission = {
+            submissionId: body.submissionId,
+            actorId: identity.id,
+            workerId: entry.lease.workerId,
+            leaseId: entry.lease.id,
+            fingerprint: commandFingerprint("proposal", body),
+            response: copy(response),
+          };
+        entry.trace.push(...trace, {
+          id: randomUUID(),
+          title: "候选方案已校验",
+          kind: "check",
+          status: "completed",
+          detail:
+            kind === "code-change"
+              ? "管理服务已校验必需检查证据、文件数量及保护路径。"
+              : "管理服务已记录诊断证据，并确认操作方案不包含代码变更。",
+        });
+        entry.approvalFlow = {
+          schemaVersion: 1,
+          source: "server",
+          round: 1,
+          status: "pending",
+          checks: {
+            plan: { status: "completed", detail: summary, at },
+            quality: {
+              status: "completed",
+              detail:
+                kind === "code-change"
+                  ? "执行器已回传全部必需检查的通过证据。"
+                  : "诊断证据已记录，无代码变更，不代表检查通过。",
+              at,
+            },
+            safety: {
+              status: "completed",
+              detail:
+                kind === "code-change"
+                  ? "管理服务已校验文件数量及保护路径。"
+                  : "管理服务已确认操作方案不包含代码变更。",
+              at,
+            },
+          },
+          gates: createApprovalGates(),
+          history: [],
+        };
+        history(
+          entry,
+          "submitted",
+          "code-review",
+          "候选方案已提交审批。",
+          identity,
+          at,
+        );
+        entry.reviewState = "pending";
+        entry.executionPhase = "review";
+        entry.status = {
+          ...entry.status,
+          status: "pending",
+          message: "已收到候选方案，等待代码审阅。",
+        };
+        entry.revision += 1;
+        delete entry.lease;
+        audit(
+          state,
+          "proposal",
+          "执行器已提交通过校验的候选方案，等待两级审批。",
+          identity,
+          at,
+          id,
+        );
+        return {
+          changed: true,
+          value: response,
+        };
+      });
+    },
+
+    complete(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        const context = receiptContext(state, id, body, identity, "complete");
+        if (context.replay) return context.replay;
+        const { entry, lease, fingerprint, late } = context;
+        validateCompletionBinding(entry, body, lease);
+        const at = time.toISOString();
+        const result = readResult(body.result, entry, lease, at);
+        const interrupted = late || entry.cancellationRequested;
+        // Interrupted reports record facts only; they never authorize or resume an action.
+        if (!interrupted) validateSuccessfulResult(result, entry, lease);
+        refreshWorker(state, entry, identity, at);
+        entry.result = result;
+        if (!late) {
+          entry.status = {
+            ...entry.status,
+            status: entry.cancellationRequested
+              ? "cancelled"
+              : result.success
+                ? result.action === "skipped"
+                  ? "skipped"
+                  : "completed"
+                : "failed",
+            completedAt: at,
+            progress:
+              !interrupted && result.success ? 100 : entry.status.progress,
+            message: entry.cancellationRequested
+              ? "执行已中断，回执已保存，请核对外部操作。"
+              : result.success
+                ? "执行器已报告执行成功。"
+                : "执行器已报告失败。",
+          };
+        } else {
+          entry.status.message =
+            "已补录迟到回执，任务终态保持不变，请核对外部操作。";
+        }
+        if (
+          (interrupted && lease.phase === "execute") ||
+          (!result.success && lease.phase === "execute") ||
+          (interrupted && hasSideEffects(result)) ||
+          (!result.success && hasSideEffects(result))
+        ) {
+          markReconciliation(
+            state,
+            entry,
+            "执行中断或失败，外部操作结果需要核对。",
+            at,
+            identity,
+          );
+        }
+        entry.executionPhase = "done";
+        entry.revision += 1;
+        if (entry.cancellationRequested && !late)
+          cancelFlow(entry, identity, at);
+        const response = { message: entry.status.message, taskId: id };
+        rememberReceipt(
+          entry,
+          "complete",
+          fingerprint,
+          lease,
+          result,
+          response,
+          at,
+        );
+        delete entry.lease;
+        audit(
+          state,
+          late ? "late-result" : entry.status.status,
+          entry.status.message,
+          identity,
+          at,
+          id,
+          entry.reconciliation?.status === "required"
+            ? "warning"
+            : result.success
+              ? "success"
+              : "error",
+        );
+        return { changed: true, value: response };
+      });
+    },
+
+    acknowledgeCancellation(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        const context = receiptContext(state, id, body, identity, "cancelled");
+        if (context.replay) return context.replay;
+        const { entry, lease, fingerprint, late } = context;
+        if (body.result !== undefined)
+          validateCompletionBinding(entry, body, lease);
+        if (!entry.cancellationRequested) conflict("此任务尚未请求取消。");
+        const at = time.toISOString();
+        const result =
+          body.result === undefined
+            ? undefined
+            : readResult(body.result, entry, lease, at);
+        refreshWorker(state, entry, identity, at);
+        if (result) entry.result = result;
+        else if (!entry.result)
+          entry.result = failureResult(
+            entry,
+            "CANCELLED",
+            "执行器已确认停止，未提供执行回执。",
+            at,
+          );
+        if (!late) {
+          entry.status = {
+            ...entry.status,
+            status: "cancelled",
+            completedAt: at,
+            message: "执行器已确认取消。",
+          };
+          cancelFlow(entry, identity, at);
+        } else entry.status.message = "已补录取消确认，任务终态保持不变。";
+        if (
+          (!late || result) &&
+          (lease.phase === "execute" || hasSideEffects(result))
+        )
+          markReconciliation(
+            state,
+            entry,
+            "执行器已停止，请核对取消前可能发生的外部操作。",
+            at,
+            identity,
+          );
+        entry.executionPhase = "done";
+        entry.revision += 1;
+        const response = { message: entry.status.message, taskId: id };
+        rememberReceipt(
+          entry,
+          "cancelled",
+          fingerprint,
+          lease,
+          result,
+          response,
+          at,
+        );
+        delete entry.lease;
+        audit(
+          state,
+          "cancelled",
+          entry.status.message,
+          identity,
+          at,
+          id,
+          "warning",
+        );
+        return { changed: true, value: response };
+      });
+    },
+  };
+}

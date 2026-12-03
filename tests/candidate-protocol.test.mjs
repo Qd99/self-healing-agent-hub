@@ -198,3 +198,21 @@ test("v2 normalization rejects unknown identity data rather than dropping it", a
   for (const summary of ["\n \t", "Fix\u0000", "x".repeat(4001)])
     assert.throws(() => m.hashCandidateV2({ ...input, summary }), /summary/i);
 });
+
+test("matchesProtectedPath enforces directory prefix, glob, and bare segment rules", async () => {
+  const { matchesProtectedPath } = await import(
+    "../packages/framework/src/candidate.mjs"
+  );
+  assert.equal(matchesProtectedPath("deploy/prod.yaml", ["deploy/"]), true);
+  assert.equal(matchesProtectedPath("src/deploy/prod.yaml", ["deploy/"]), false);
+  assert.equal(matchesProtectedPath("config/.env.local", [".env.*"]), true);
+  assert.equal(matchesProtectedPath("app/secret.env", ["*.env"]), true);
+  assert.equal(
+    matchesProtectedPath(".github/workflows/ci.yml", [".github/**"]),
+    true,
+  );
+  assert.equal(matchesProtectedPath("src/a1.js", ["src/a?.js"]), true);
+  assert.equal(matchesProtectedPath("src/a12.js", ["src/a?.js"]), false);
+  assert.equal(matchesProtectedPath("src/app.js", ["deploy/", "*.env"]), false);
+  assert.equal(matchesProtectedPath("src/app.js", []), false);
+});

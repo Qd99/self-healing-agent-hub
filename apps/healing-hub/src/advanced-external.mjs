@@ -1,3 +1,4 @@
+import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
 import { createJsonReader } from "./bounded-json.mjs";
 import { validateJenkinsConfig } from "./jenkins-source.mjs";
 import { HealingError } from "./console-store.mjs";
@@ -6,7 +7,7 @@ const disabled=()=>{throw new HealingError(422,"ADVANCED_INTEGRATION_DISABLED","
 const positive=v=>{const n=Number(v);integer(n,1,1e9);return n;};
 const prose=(v,max)=>{if(typeof v!=="string"||!v.trim()||v.length>max||/(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|bearer\s+\S+|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+)/i.test(v))bad();return v;};
 function base(raw){let u;try{u=new URL(raw);}catch{disabled();}
-  if(u.username||u.password||u.search||u.hash||!(u.protocol==="https:"||(u.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(u.hostname))))disabled();
+  if(u.username||u.password||u.search||u.hash||!isHttpsOrLoopbackHttp(u))disabled();
   return u.href.replace(/\/$/,"");
 }
 async function writeJson(fetchImpl,url,headers,body){

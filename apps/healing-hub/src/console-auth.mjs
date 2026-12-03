@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isLoopbackAddress } from "../../../packages/framework/src/network.mjs";
 
 const COOKIE = "heal_session";
 const digest = (value) => createHash("sha256").update(value).digest();
@@ -28,15 +29,7 @@ function cookieValue(request) {
   return values.length === 1 ? values[0].slice(COOKIE.length + 1) : "";
 }
 
-export function isLoopback(host) {
-  return [
-    "localhost",
-    "127.0.0.1",
-    "::1",
-    "[::1]",
-    "::ffff:127.0.0.1",
-  ].includes(String(host).toLowerCase());
-}
+export const isLoopback = isLoopbackAddress;
 
 /** Sessions never contain the configured operator or worker token. */
 export function createConsoleAuth({

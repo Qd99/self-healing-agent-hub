@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendWorkbenchRecord, listWorkbenchRecords, validateWorkbenchRecords, normalizeWorkbenchPayload } from "../apps/healing-hub/src/workbench-records.mjs";
-import { createObservationBuffer, normalizeObservation } from "../apps/healing-hub/src/workbench-observation.mjs";
+import { createObservationBuffer, normalizeObservation, observationStages } from "../apps/healing-hub/src/workbench-observation.mjs";
 import { createWorkbenchConnectors } from "../apps/healing-hub/src/workbench-connectors.mjs";
 import { reportSummary, evaluationSummary, metricPlot, workbenchScope } from "../apps/console/public/workbench-model.js";
 const p={id:"a",repo:"owner/repo"}, at="2026-11-24T00:00:00.000Z", sha="a".repeat(40), hash="b".repeat(64);
@@ -103,4 +103,23 @@ test("a task without observation events produces no waterfall spans", async () =
   );
   assert.deepEqual(observationSpans({}).spans, []);
   assert.deepEqual(observationSpans(null).spans, []);
+});
+
+test("console stageLabels covers every Hub observation stage without drift", async () => {
+  const { stageLabels } = await import(
+    "../apps/console/public/workbench-model.js"
+  );
+  for (const stage of observationStages) {
+    assert.equal(
+      Object.hasOwn(stageLabels, stage) &&
+        typeof stageLabels[stage] === "string" &&
+        stageLabels[stage].trim().length > 0,
+      true,
+      `Missing stageLabels entry for Hub observation stage "${stage}"`,
+    );
+  }
+  assert.deepEqual(
+    Object.keys(stageLabels).sort(),
+    [...observationStages].sort(),
+  );
 });

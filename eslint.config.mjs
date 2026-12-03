@@ -1,6 +1,7 @@
 import js from "@eslint/js";
 import globals from "globals";
 import consoleBoundaries from "./scripts/eslint/console-boundaries.mjs";
+import repoBoundaries from "./scripts/eslint/repo-boundaries.mjs";
 
 export default [
   {
@@ -41,6 +42,19 @@ export default [
   {
     files: ["apps/console/public/**/*.js"],
     languageOptions: { globals: globals.browser },
+  },
+  {
+    files: [
+      "packages/framework/src/**/*.mjs",
+      "packages/contract/src/**/*.mjs",
+      "apps/healing-hub/src/**/*.{js,mjs,cjs}",
+      "apps/healing-worker/src/**/*.{js,mjs,cjs}",
+      "apps/console/public/**/*.{js,mjs}",
+    ],
+    plugins: {
+      "repo-architecture": { rules: { boundaries: repoBoundaries } },
+    },
+    rules: { "repo-architecture/boundaries": "error" },
   },
   {
     // Exact, checksum-pinned third-party parser. First-party code stays checked.

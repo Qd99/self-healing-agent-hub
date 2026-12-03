@@ -6,6 +6,7 @@
  * records, and reports the upstream snapshot time so the UI can label staleness.
  */
 import { createHash } from "node:crypto";
+import { isLoopbackHostname } from "../../../packages/framework/src/network.mjs";
 import { HealingError } from "./console-store.mjs";
 
 const fail = (status, code, message) => {
@@ -15,7 +16,6 @@ const unconfigured = () =>
   fail(422, "WORKBENCH_UNCONFIGURED", "此数据源尚未配置或未启用。");
 
 /** Loopback-only plain HTTP by default; the Autoloop dashboard rejects non-local callers. */
-const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
 function autoloopBase(raw) {
   if (typeof raw !== "string" || !raw.trim()) unconfigured();
   let url;
@@ -31,7 +31,7 @@ function autoloopBase(raw) {
     url.search ||
     url.hash ||
     url.pathname !== "/" ||
-    !loopback.has(url.hostname)
+    !isLoopbackHostname(url.hostname)
   )
     unconfigured();
   return url.origin;

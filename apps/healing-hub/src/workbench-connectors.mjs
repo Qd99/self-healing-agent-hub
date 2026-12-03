@@ -1,5 +1,6 @@
 /** Bounded server-configured, read-only integrations. Remote content is data, never authorization. */
 import { createHash } from "node:crypto";
+import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
 import { createJsonReader } from "./bounded-json.mjs";
 import {
   githubWorkspace,
@@ -41,17 +42,7 @@ function baseUrl(raw) {
   } catch {
     unavailable();
   }
-  if (
-    u.username ||
-    u.password ||
-    u.search ||
-    u.hash ||
-    !(
-      u.protocol === "https:" ||
-      (u.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname))
-    )
-  )
+  if (u.username || u.password || u.search || u.hash || !isHttpsOrLoopbackHttp(u))
     unavailable();
   return u.href.replace(/\/$/, "");
 }

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
+import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
 function fail(field) {
   throw new Error(`Invalid worker configuration: ${field}`);
 }
@@ -35,17 +36,7 @@ function url(v, n) {
   } catch {
     fail(n);
   }
-  if (
-    u.username ||
-    u.password ||
-    u.hash ||
-    !(
-      u.protocol === "https:" ||
-      (u.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname))
-    )
-  )
-    fail(n);
+  if (u.username || u.password || u.hash || !isHttpsOrLoopbackHttp(u)) fail(n);
   return u;
 }
 export function resolveConfig(
