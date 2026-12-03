@@ -1,5 +1,6 @@
-import { escapeHtml as e } from "./model.js";
-import { uiButton, uiStatus } from "./ui.js";
+import { escapeHtml as e, formatDuration } from "./model.js";
+import { uiButton, uiEmpty, uiStatus } from "./ui.js";
+import { icon } from "./icons.js";
 
 const actionNames = {
   committed: "已提交修复",
@@ -32,6 +33,58 @@ function artifacts(result, repo) {
 function resultBody(result, repo) {
   const error = result.error;
   return `<div class="task-result-heading">${uiStatus({ label: actionNames[result.action] || result.action || "已收到执行回执", tone: result.success === false ? "error" : "neutral" })}${typeof result.success === "boolean" ? `<span class="muted">${result.success ? "Agent 报告成功" : "Agent 报告失败"}</span>` : ""}</div>${error ? `<div class="detail-callout task-final-error"><strong>实际失败原因${error.code ? ` · ${e(error.code)}` : ""}</strong><p>${e(error.message || "执行器未提供具体原因")}</p>${error.suggestedAction ? `<p>建议：${e(error.suggestedAction)}</p>` : ""}</div>` : ""}${artifacts(result, repo)}`;
+}
+
+function evidenceSection(label, evidence, reference = "") {
+  const checkRows = (checks, pass) =>
+    (Array.isArray(checks) ? checks : [])
+      .map(
+        (check) =>
+          `<div class="evidence-row ${pass ? "green" : "red"}">${icon(pass ? "Check" : "X")}<code>${e(check)}</code></div>`,
+      )
+      .join("");
+  return `<section class="evidence-section" aria-label="${e(label)}">
+    <h3>${e(label)}</h3>${reference ? `<p class="status-caption">候选标识：${e(reference)}</p>` : ""}
+    <h4>修复前</h4><p class="detail-callout">${e(evidence.beforeState?.summary || JSON.stringify(evidence.beforeState) || "未提供")}</p>
+    <h4>修复后检查</h4><p class="detail-callout">${e(evidence.afterState?.summary || JSON.stringify(evidence.afterState) || "未提供")}</p>
+    <h4>检查结果</h4>${checkRows(evidence.checksPass, true) + checkRows(evidence.checksFail, false) || '<p class="muted">没有检查结果</p>'}
+  </section>`;
+}
+
+export function renderTaskEvidence(item) {
+  const proposal = item.proposal?.id;
+  const result = item.result;
+  const timings = result?.timings;
+  const records = [
+    proposal && item.evidence
+      ? evidenceSection("候选方案验证证据", item.evidence, proposal)
+      : "",
+    result?.evidence ? evidenceSection("执行结果证据", result.evidence) : "",
+    !proposal && !result?.evidence && item.evidence
+      ? evidenceSection("任务验证证据（未绑定候选）", item.evidence)
+      : "",
+  ].join("");
+  if (!records) return uiEmpty({ icon: "ListTodo", title: "验证证据尚未生成" });
+  return (
+    records +
+    (!result
+      ? '<p class="status-caption">执行结果尚未回传</p>'
+      : !result.evidence
+        ? '<p class="status-caption">执行结果未附验证证据</p>'
+        : "") +
+    (timings
+      ? `<section class="evidence-section"><h3>执行耗时</h3>${Object.entries(
+          timings.stages || {},
+        )
+          .map(
+            ([name, ms]) =>
+              `<div class="metric-row"><span>${e(name)}</span><span>${formatDuration(ms)}</span></div>`,
+          )
+          .join(
+            "",
+          )}<div class="metric-row"><span>合计</span><span>${formatDuration(timings.durationMs)}</span></div></section>`
+      : "")
+  );
 }
 
 export function renderTaskFeedback(item) {

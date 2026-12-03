@@ -1,4 +1,11 @@
-import { existingOperations, existingPath, operations, validateExisting } from "./v20/api/contract.generated.js";
+import { existingOperations, existingPath, githubWorkspace, operations, validateExisting } from "./v20/api/contract.generated.js";
+
+const githubReads = Object.freeze({
+  "github-issues": "githubIssues",
+  "github-prs": "githubPrs",
+  "github-issue": "githubIssue",
+  "github-pr": "githubPr",
+});
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
@@ -16,7 +23,7 @@ export class ConsoleApiError extends Error {
 
 export function createApiClient({
   fetch: fetchRequest = globalThis.fetch,
-  timeoutMs = 10000,
+  timeoutMs,
   validateResponse = () => {},
 } = {}) {
   let csrfToken = "";
@@ -39,13 +46,16 @@ export function createApiClient({
     uncertainRequests.clear();
   }
   function invalidateReads() { sessionGeneration += 1; }
-  async function request(path, { method = "GET", body, token, signal, acceptSnapshot, operationId } = {}) {
+  async function request(path, { method = "GET", body, token, signal, acceptSnapshot, operationId, editorToken } = {}) {
     if (method !== "GET" && token === undefined && !csrfToken)
       throw new ConsoleApiError("请先连接管理服务，再执行此操作。", {
         code: "CSRF_REQUIRED",
       });
     const generation = sessionGeneration;
     const controller = new AbortController();
+    const budgetMs = timeoutMs ?? (operationId === "githubIssues"
+      ? githubWorkspace.issueListReadTimeoutMs + 2_000
+      : 10_000);
     let timedOut = false;
     const abort = () => controller.abort();
     if (signal?.aborted) controller.abort();
@@ -53,12 +63,17 @@ export function createApiClient({
     const timeout = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    }, budgetMs);
     try {
       const headers = { Accept: "application/json" };
       if (body !== undefined) headers["Content-Type"] = "application/json";
       if (token !== undefined) headers.Authorization = `Bearer ${token}`;
       else if (method !== "GET") headers["X-Heal-CSRF"] = csrfToken;
+      if (editorToken !== undefined) {
+        if (!path.startsWith("/api/healing/workbench/issue-publish"))
+          throw new ConsoleApiError("编辑凭据只能发送到 Issue 发布接口。", {code:"INVALID_ACTION"});
+        headers["X-Issue-Editor-Token"] = editorToken;
+      }
       const response = await fetchRequest(path, {
         method,
         headers,
@@ -108,7 +123,7 @@ export function createApiClient({
         if (!timedOut) throw error;
         throw new ConsoleApiError(
           method === "GET"
-            ? "连接超过 10 秒，请检查管理服务。"
+            ? `连接超过 ${Math.ceil(budgetMs / 1000)} 秒，请检查管理服务。`
             : "请求结果尚未确认，请刷新后核对。",
           { code: "TIMEOUT" },
         );
@@ -153,7 +168,7 @@ export function createApiClient({
     }
   }
   const taskPath = (id) => `/api/healing/tasks/${encodeURIComponent(id)}`;
-  async function jenkinsRead(operationId, query, options = {}) {
+  async function checkedRead(operationId, query, options = {}) {
     const { path } = existingOperations[operationId];
     const params = new URLSearchParams(Object.entries(query ?? {}).filter(([, value]) => value !== null && value !== undefined));
     const value = await request(path + (params.size ? "?" + params : ""), { ...options, operationId });
@@ -184,12 +199,19 @@ export function createApiClient({
     },
     getSnapshot: (options = {}) => request(operations.snapshotRead.path, options),
     readWorkbench(kind, params={}, options={}) {
-      if(!["github-issues","github-prs","github-issue","github-pr","zentao","metrics","alerts","records"].includes(kind))
+      if (Object.hasOwn(githubReads, kind))
+        return checkedRead(githubReads[kind], params, { ...options, acceptSnapshot: () => false });
+      if(!["zentao","metrics","alerts","records"].includes(kind))
         return Promise.reject(new ConsoleApiError("不支持的工作区查询。",{code:"INVALID_ACTION"}));
       const query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)]));
       return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);
     },
     saveWorkbenchRecord: body=>request("/api/healing/workbench/records",{method:"POST",body}),
+    readIssueDraft: (query,options={})=>checkedRead("issueDraftRead",query,options),
+    saveIssueDraft: body=>request(existingOperations.issueDraftSave.path,{method:"POST",body,operationId:"issueDraftSave"}).then(value=>validateExisting("issueDraftSave",value)),
+    readIssueEditStatus: options=>checkedRead("issueEditStatus",{},options),
+    publishIssueDraft: (body,editorToken)=>request(existingOperations.issuePublish.path,{method:"POST",body,editorToken,operationId:"issuePublish"}).then(value=>validateExisting("issuePublish",value)),
+    reconcileIssueDraft: (requestId,editorToken)=>checkedRead("issuePublicationRead",{requestId},{editorToken}),
     readAdvanced(kind,params={},options={}){
       if(!["profiles","trace","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
       return request("/api/healing/advanced/"+kind+"?"+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString(),options);
@@ -217,9 +239,9 @@ export function createApiClient({
       const { path, method } = existingOperations[id];
       return validateExisting(id, await request(path, { method, signal, operationId: id }));
     },
-    getJenkinsBuilds: (options = {}) => jenkinsRead("jenkinsBuildsRead", {}, options),
-    getJenkinsBuildDetail: (query, options = {}) => jenkinsRead("jenkinsBuildDetailRead", query, options),
-    getJenkinsRuntime: (view, options = {}) => jenkinsRead("jenkinsRuntimeRead", { view }, options),
+    getJenkinsBuilds: (options = {}) => checkedRead("jenkinsBuildsRead", {}, options),
+    getJenkinsBuildDetail: (query, options = {}) => checkedRead("jenkinsBuildDetailRead", query, options),
+    getJenkinsRuntime: (view, options = {}) => checkedRead("jenkinsRuntimeRead", { view }, options),
     verifyTask: (id, body) =>
       request(`${taskPath(id)}/verification`, { method: "POST", body }),
     taskAction(id, action, body) {

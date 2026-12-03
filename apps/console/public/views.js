@@ -24,7 +24,11 @@ import {
 } from "./administration-views.js";
 import { filterActivities } from "./administration-model.js";
 import { uiButton, uiStatus, uiEmpty, uiSelect } from "./ui.js";
-import { renderTaskFeedback, renderReconciliation } from "./task-feedback.js";
+import {
+  renderTaskEvidence,
+  renderTaskFeedback,
+  renderReconciliation,
+} from "./task-feedback.js";
 import {
   renderCiImport,
   renderTaskSource,
@@ -161,7 +165,7 @@ function renderPage(s) {
     s.error && s.snapshot
       ? `<p class="ui-section-note" role="status">${icon("CircleAlert", 14)}${e(s.error)} 当前显示最近一次读取的数据。</p>`
       : "";
-  return (s.view === "trace" ? "" : header) + stale + views[s.view](s);
+  return (["trace", "requirements"].includes(s.view) ? "" : header) + stale + views[s.view](s);
 }
 function connectionError() {
   return `<section class="ui-card connection-unavailable">${uiEmpty({
@@ -232,22 +236,8 @@ export function renderTaskDetail(item, s) {
             .join("")
         : empty("暂时没有代码变更", "诊断完成后会显示候选修复。")) +
       `<p class="status-caption">${s.mode === "demo" ? "虚构代码片段，仅用于预览。" : "服务端返回的变更内容。"} 行号为片段行号。</p>`;
-  else if (tab === "evidence") {
-    const evidence = item.result?.evidence || item.evidence;
-    const timings = item.result?.timings;
-    body = evidence
-      ? `${!item.result ? '<p class="status-caption">候选方案验证证据 · 执行结果尚未回传</p>' : ""}<section class="evidence-section"><h3>修复前</h3><p class="detail-callout">${e(evidence.beforeState?.summary || JSON.stringify(evidence.beforeState))}</p><h3>修复后</h3><p class="detail-callout">${e(evidence.afterState?.summary || JSON.stringify(evidence.afterState))}</p></section><section class="evidence-section"><h3>检查结果</h3>${(evidence.checksPass || []).map((c) => `<div class="evidence-row green">${icon("Check")}<code>${e(c)}</code></div>`).join("")}${(evidence.checksFail || []).map((c) => `<div class="evidence-row red">${icon("X")}<code>${e(c)}</code></div>`).join("")}${!(evidence.checksPass?.length || evidence.checksFail?.length) ? '<p class="muted">没有检查结果</p>' : ""}</section><section class="evidence-section"><h3>耗时</h3>${Object.entries(
-          timings?.stages || {},
-        )
-          .map(
-            ([name, ms]) =>
-              `<div class="metric-row"><span>${e(name)}</span><span>${formatDuration(ms)}</span></div>`,
-          )
-          .join(
-            "",
-          )}<div class="metric-row"><span>合计</span><span>${formatDuration(timings?.durationMs)}</span></div></section>`
-      : empty("验证证据尚未生成");
-  } else
+  else if (tab === "evidence") body = renderTaskEvidence(item);
+  else
     body = item.result?.logs?.length
       ? `<div class="log-lines">${e(item.result.logs.join("\n\n"))}</div>`
       : empty("暂无执行日志");
@@ -278,7 +268,7 @@ export function renderTaskDetail(item, s) {
     )
     .join(
       "",
-    )}</div><div class="detail-content">${renderTaskFeedback(item)}${renderTaskVerification(item, s)}${renderReconciliation(item, s)}${isV20(s) && tab === "trace" ? renderWorkspaceExecutionDetail(item, s) : ""}${tab === "trace" ? renderTaskSource(item) : ""}${body}</div><div class="detail-bottom"><small>${s.mode === "demo" ? "演示操作 · 不会提交真实变更" : item.execution?.cancelRequested ? "已请求取消，等待 Agent 确认停止" : "操作与执行证据由管理服务保存"}</small><div class="row">${buttons}</div></div>`;
+    )}</div><div class="detail-content">${renderTaskFeedback(item)}${renderTaskVerification(item, s)}${renderReconciliation(item, s)}${tab === "trace" ? renderWorkspaceExecutionDetail(item, s) : ""}${tab === "trace" ? renderTaskSource(item) : ""}${body}</div><div class="detail-bottom"><small>${s.mode === "demo" ? "演示操作 · 不会提交真实变更" : item.execution?.cancelRequested ? "已请求取消，等待 Agent 确认停止" : "操作与执行证据由管理服务保存"}</small><div class="row">${buttons}</div></div>`;
 }
 
 export function renderCreate(s) {

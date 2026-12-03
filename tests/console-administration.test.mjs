@@ -342,6 +342,183 @@ function activityControllerHarness(overrides = {}) {
   return { state, controller, opened, messages, renders };
 }
 
+test("all three audit filters are immediately available in the same toolbar as search", () => {
+  const { state } = activityControllerHarness();
+  const html = administrationViews.renderActivityPage(state);
+  const toolbar = html.match(
+    /<div class="ui-toolbar adm-toolbar adm-audit-toolbar">([\s\S]*?)<\/div>/,
+  )?.[1];
+  assert.ok(toolbar, "the activity search toolbar is rendered");
+  assert.deepEqual(
+    Array.from(
+      toolbar.matchAll(/<(?:input|select)\b[^>]*\bid="(activity-[^"]+)"/g),
+      (item) => item[1],
+    ),
+    ["activity-search", "activity-category", "activity-level", "activity-days"],
+  );
+  for (const [id, label] of [
+    ["category", "操作类型"],
+    ["level", "记录级别"],
+    ["days", "操作时间"],
+  ]) {
+    assert.match(
+      toolbar,
+      new RegExp(`<select[^>]*id="activity-${id}"[^>]*aria-label="${label}"`),
+    );
+  }
+  assert.doesNotMatch(html, /activity-filter-(?:toggle|panel)/);
+  assert.equal(state.activityPage, 2);
+});
+
+test("audit chips remove only their selected condition and preserve search and page size", () => {
+  const { state, controller } = activityControllerHarness({
+    activityFilters: {
+      query: "操作员",
+      category: "tasks",
+      level: "info",
+      days: 0,
+    },
+    activityPageSize: 20,
+  });
+  const before = administrationViews.renderActivityPage(state);
+  assert.equal(
+    (before.match(/data-action="activity-filter-remove"/g) || []).length,
+    2,
+  );
+  assert.match(before, /aria-label="移除操作类型筛选：任务操作"/);
+  assert.match(before, /aria-label="移除记录级别筛选：信息"/);
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        dataset: { action: "activity-filter-remove", field: "level" },
+      },
+    ),
+    true,
+  );
+  const after = administrationViews.renderActivityPage(state);
+  assert.equal(
+    (after.match(/data-action="activity-filter-remove"/g) || []).length,
+    1,
+  );
+  assert.doesNotMatch(after, /aria-label="移除记录级别筛选/);
+  assert.match(after, /aria-label="移除操作类型筛选：任务操作"/);
+  assert.deepEqual(state.activityFilters, {
+    query: "操作员",
+    category: "tasks",
+    level: "all",
+    days: 0,
+  });
+  assert.equal(state.activityPage, 1);
+  assert.equal(state.activityPageSize, 20);
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        dataset: { action: "activity-filter-remove", field: "__proto__" },
+      },
+    ),
+    false,
+  );
+  const exported = JSON.parse(
+    exportActivitiesJSON(state.snapshot, state.activityFilters, { now: NOW }),
+  );
+  assert.equal(exported.count, 31);
+});
+
+test("inline audit filters reset independently of the management session", () => {
+  const { state, controller } = activityControllerHarness();
+  controller.handleChange({ target: { id: "activity-days", value: "7" } });
+  assert.equal(state.activityFilters.days, 7);
+  assert.equal(state.activityPage, 1);
+  const filtered = administrationViews.renderActivityPage(state);
+  assert.match(filtered, /aria-label="移除操作时间筛选：近 7 天"/);
+  controller.handleClick({}, { dataset: { action: "activity-reset" } });
+  const cleared = administrationViews.renderActivityPage(state);
+  assert.doesNotMatch(cleared, /aria-label="移除.*筛选/);
+  assert.match(cleared, /id="activity-days"[^>]*aria-label="操作时间"/);
+  assert.doesNotMatch(cleared, /activity-filter-(?:toggle|panel)/);
+  controller.reset();
+  assert.equal(state.activityFilters.days, 0);
+  assert.match(
+    administrationViews.renderActivityPage(state),
+    /value="0"\s+selected/,
+  );
+});
+
+test("classic activity groups the compact size control and numbered navigation in the task-list footer", () => {
+  const { state, controller } = activityControllerHarness({
+    presentation: "legacy",
+  });
+  const initial = administrationViews.renderActivityPage(state);
+  // These classes attach the existing task-list CSS, including its narrow layout.
+  const pager = initial.match(
+    /<footer class="tl-pagination">([\s\S]*?)<\/footer>/,
+  )?.[1];
+  assert.ok(pager, "the activity footer uses the task-list pagination layout");
+  const [summary, controls] = pager.split(
+    '<div class="tl-pagination-controls">',
+  );
+  assert.match(summary, /role="status"[^>]*aria-live="polite"/);
+  assert.match(summary, /<strong>16–30<\/strong> \/ 31 条/);
+  assert.ok(
+    controls,
+    "the page-size select and navigation share a compact group",
+  );
+  const choices = controls.match(
+    /<label class="tl-page-size"[^>]*>[\s\S]*?<select\b[^>]*\bid="activity-page-size"[^>]*>([\s\S]*?)<\/select>/,
+  )?.[1];
+  assert.ok(choices, "the select inherits the task-list page-size styling");
+  assert.deepEqual(
+    Array.from(choices.matchAll(/<option value="(\d+)"/g), (m) => m[1]),
+    ["10", "15", "20", "50"],
+  );
+  assert.match(choices, /value="15"\s+selected/);
+  assert.match(
+    controls,
+    /<nav class="tl-page-buttons" aria-label="操作记录分页">/,
+  );
+  assert.match(controls, /id="activity-page-2"[^>]*aria-current="page"/);
+
+  assert.equal(
+    controller.handleChange({
+      target: { id: "activity-page-size", value: "20" },
+    }),
+    true,
+  );
+  const resized = administrationViews.renderActivityPage(state);
+  assert.match(resized, /value="20"\s+selected/);
+  assert.match(resized, /<strong>1–20<\/strong> \/ 31 条/);
+  assert.match(resized, /data-id="record-20"/);
+  assert.doesNotMatch(resized, /data-id="record-21"/);
+  assert.match(
+    resized,
+    /id="activity-page-prev"[^>]*aria-label="上一页"[^>]*disabled/,
+  );
+  assert.match(resized, /id="activity-page-next"[^>]*aria-label="下一页"/);
+  assert.match(resized, /id="activity-page-1"[^>]*aria-current="page"/);
+  assert.match(
+    resized,
+    /id="activity-page-2"[^>]*data-action="activity-page"[^>]*data-page="2"/,
+  );
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        id: "activity-page-2",
+        dataset: { action: "activity-page", page: "2" },
+      },
+    ),
+    true,
+  );
+  const last = administrationViews.renderActivityPage(state);
+  assert.match(last, /<strong>21–31<\/strong> \/ 31 条/);
+  assert.match(
+    last,
+    /id="activity-page-next"[^>]*aria-label="下一页"[^>]*disabled/,
+  );
+});
+
 test("changing an activity filter returns to page one, including composed search input", () => {
   const h = activityControllerHarness();
   assert.equal(
@@ -388,6 +565,40 @@ test("activity controller bounds page navigation and reconciles when refreshed r
     { dataset: { action: "activity-page", page: "NaN" } },
   );
   assert.equal(h.state.activityPage, 1);
+});
+
+test("when a pagination arrow becomes disabled, focus stays in the same pager", (t) => {
+  const { controller, state } = activityControllerHarness();
+  const previousDocument = globalThis.document;
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  const focused = [];
+  const activeArrow = { focus: () => focused.push("previous in this pager") };
+  const next = {
+    disabled: true,
+    focus() {},
+    closest: (selector) =>
+      selector === "nav" ? { querySelector: () => activeArrow } : null,
+  };
+  globalThis.document = {
+    activeElement: null,
+    getElementById: (id) => (id === "activity-page-next" ? next : null),
+    querySelector: () => null,
+  };
+  assert.equal(
+    controller.handleClick(
+      {},
+      {
+        id: "activity-page-next",
+        dataset: { action: "activity-page", page: "3" },
+      },
+    ),
+    true,
+  );
+  assert.equal(state.activityPage, 3);
+  assert.deepEqual(focused, ["previous in this pager"]);
 });
 
 test("activity detail opening rejects stale records and places return focus on the row action", () => {

@@ -382,6 +382,34 @@
 .af-review-body {
   min-width: 0;
 }
+.af-candidate-evidence {
+  margin: 12px 14px;
+  border: 1px solid var(--af-line);
+  border-radius: 8px;
+  background: var(--af-surface);
+}
+.af-candidate-evidence .ui-section-header {
+  padding: 12px 14px;
+  flex-wrap: wrap;
+}
+.af-candidate-evidence h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.af-candidate-evidence .ui-config-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  padding: 0 14px;
+}
+.af-candidate-evidence .ui-config-grid > div {
+  padding: 10px 0;
+}
+.af-candidate-evidence dd {
+  overflow-wrap: anywhere;
+}
+.af-candidate-evidence .ui-section-note {
+  padding: 8px 14px;
+}
 .af-flow {
   border-bottom: 1px solid var(--af-line);
   background: var(--af-subtle);
@@ -836,11 +864,9 @@
 }
 .af-evidence-links {
   display: flex;
-  gap: 13px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding-top: 19px;
-  margin-top: 18px;
-  border-top: 1px solid var(--af-line);
+  padding: 0 14px 12px;
 }
 .af-evidence-links button,
 .af-text-button {

@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { operations } from "../../packages/contract/src/console-p1.mjs";
-import { validateResponse } from "../../packages/contract/src/validate.mjs";
+import {
+  validateExisting,
+  validateResponse,
+} from "../../packages/contract/src/validate.mjs";
+import { createApiClient } from "../../apps/console/public/api-client.js";
 import {
   renderContract,
   checkContract,
@@ -112,4 +116,113 @@ test("generated browser contract is deterministic and drift is rejected", async 
   await writeFile(file, expected);
   await checkContract(file);
   assert.doesNotMatch(expected, /node:|\/worker\/|\/advanced\/runner|otlp/);
+});
+
+const githubDetail = {
+  item: { number: 1, title: "PR", body: "" },
+  comments: [],
+};
+const githubSha = "a".repeat(40);
+const githubSync = {
+  sourceInstanceId: "github:owner/project",
+  observedAt: "2026-12-01T00:00:00.000Z",
+  scope: "single-page",
+  rateLimit: { remaining: 0, resetAt: 1796083200000 },
+};
+const githubClient = (body) =>
+  createApiClient({
+    fetch: async () =>
+      new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      }),
+  });
+
+test("GitHub projection is additive for old detail and list responses", async () => {
+  assert.deepEqual(
+    await githubClient(githubDetail).readWorkbench("github-pr", { number: 1 }),
+    githubDetail,
+  );
+  const withSync = {
+    ...githubDetail,
+    observedAt: "2026-12-01T00:00:00.001Z",
+    sync: githubSync,
+  };
+  assert.deepEqual(
+    await githubClient(withSync).readWorkbench("github-issue", { number: 1 }),
+    withSync,
+  );
+  assert.deepEqual(
+    await githubClient({ items: [] }).readWorkbench("github-prs"),
+    { items: [] },
+  );
+});
+
+for (const [name, item] of [
+  ["review array", { reviews: {} }],
+  ["file array", { files: null }],
+  ["check array", { checks: false }],
+  ["check status", { checks: [], checksState: "passed" }],
+  [
+    "failure with file rows",
+    {
+      filesState: "unavailable",
+      files: [{ filename: "a", status: "added", additions: 1, deletions: 0 }],
+    },
+  ],
+  [
+    "check bound to old HEAD",
+    {
+      headSha: githubSha,
+      checks: [
+        {
+          name: "CI",
+          status: "completed",
+          conclusion: "success",
+          headSha: "b".repeat(40),
+        },
+      ],
+    },
+  ],
+  [
+    "contradictory check coverage",
+    {
+      headSha: githubSha,
+      checksState: "ready",
+      checks: [],
+      checksTotal: 12,
+      checksTruncated: false,
+    },
+  ],
+]) {
+  test(`GitHub detail rejects malformed ${name} on both validator and classic read`, async () => {
+    const body = { ...githubDetail, item: { ...githubDetail.item, ...item } };
+    assert.throws(() => validateExisting("githubPr", body), {
+      code: "INVALID_RESPONSE",
+    });
+    await assert.rejects(
+      githubClient(body).readWorkbench("github-pr", { number: 1 }),
+      { code: "INVALID_RESPONSE" },
+    );
+  });
+}
+
+test("GitHub list and detail reject misleading synchronization metadata", async () => {
+  for (const sync of [
+    { ...githubSync, observedAt: "not a timestamp" },
+    { ...githubSync, scope: "entire-repository" },
+    { ...githubSync, rateLimit: { remaining: -1, resetAt: 1796083200000 } },
+    { ...githubSync, rateLimit: { remaining: 0, resetAt: 9007199254740991 } },
+    { ...githubSync, rateLimited: "false" },
+  ]) {
+    await assert.rejects(
+      githubClient({ ...githubDetail, sync }).readWorkbench("github-pr", {
+        number: 1,
+      }),
+      { code: "INVALID_RESPONSE" },
+    );
+    await assert.rejects(
+      githubClient({ items: [], sync }).readWorkbench("github-issues"),
+      { code: "INVALID_RESPONSE" },
+    );
+  }
 });

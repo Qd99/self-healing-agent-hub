@@ -38,8 +38,9 @@ export function uiSelect({
   className = "",
   disabled = false,
   attrs = "",
+  showLabel = false,
 } = {}) {
-  return `<label class="ui-select ${e(className)}" for="${e(id)}"><span class="sr-only">${e(label)}</span><select class="ui-select-input" id="${e(id)}" aria-label="${e(label)}" ${disabled ? "disabled" : ""} ${attrs}>${options.map((option) => `<option value="${e(option.value)}" ${String(option.value) === String(value) ? "selected" : ""}>${e(option.label)}</option>`).join("")}</select></label>`;
+  return `<label class="ui-select ${e(className)}" for="${e(id)}"><span class="${showLabel ? "ui-select-label" : "sr-only"}">${e(label)}</span><select class="ui-select-input" id="${e(id)}" aria-label="${e(label)}" ${disabled ? "disabled" : ""} ${attrs}>${options.map((option) => `<option value="${e(option.value)}" ${String(option.value) === String(value) ? "selected" : ""}>${e(option.label)}</option>`).join("")}</select></label>`;
 }
 
 export function uiStatus({

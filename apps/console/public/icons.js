@@ -629,6 +629,7 @@ const icons = {
       },
     ],
   ],
+  ListFilter: [["path", { d: "M4 6h16M7 12h10m-7 6h4" }]],
   SlidersHorizontal: [
     [
       "path",
