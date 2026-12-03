@@ -9,6 +9,7 @@ import {
   pager,
   props,
   prose,
+  repoLink,
   section,
   status,
   time,
@@ -18,10 +19,8 @@ import {
 } from "./workbench-view-kit.js";
 import { icon } from "./icons.js";
 import { renderDocumentMarkdown } from "./workbench-markdown.js";
-import {
-  githubWorkspace,
-  isGithubWorkspaceRepo,
-} from "./v20/api/contract.generated.js";
+import { githubWorkspace } from "./v20/api/contract.generated.js";
+import { renderIntake } from "./intake.js";
 import {
   matchingText,
   requirementPaneKey,
@@ -120,11 +119,6 @@ function githubSync(w) {
         : ""
     }</section>`,
   };
-}
-
-function repoLink(repo, label, path = "", className = "") {
-  if (!isGithubWorkspaceRepo(repo)) return "";
-  return `<a class="${className}" href="https://github.com/${e(repo)}${path}" target="_blank" rel="noopener noreferrer">${label}${icon("ArrowUpRight", 12)}</a>`;
 }
 
 function tabs(items, active, action, title, className = "") {
@@ -350,7 +344,9 @@ function renderReader(state, w, pr, repo) {
         : issueReview(state, w, item)
       : active === "checks"
         ? renderPrChecks(item)
-        : renderDocument(item, pr, w, state);
+        : active === "intake"
+          ? renderIntake(state)
+          : renderDocument(item, pr, w, state);
   return `<header class="rw-reader-heading"><div class="rw-reader-kicker"><span class="mono">${pr ? "Pull request" : "Issue"} #${e(item.number)}</span>${status(item.draft ? "Draft" : item.state)}</div>
     <h2>${e(item.title)}</h2><div class="rw-reader-meta">${e(item.author || "未知")} · ${time(item.updatedAt)}（北京时间） ${original}</div>
     ${pr ? `<div class="rw-branches"><code>${e(listItem?.headRef || "未提供")}</code>${icon("ArrowRight", 13)}<code>${e(item.baseRef || "未提供")}</code></div>` : ""}</header>

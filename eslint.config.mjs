@@ -29,6 +29,7 @@ export default [
     files: [
       "apps/healing-hub/**/*.{js,mjs,cjs}",
       "apps/healing-worker/**/*.{js,mjs,cjs}",
+      "apps/autoloop-intake/**/*.mjs",
       "packages/framework/**/*.mjs",
       "packages/contract/**/*.mjs",
       "apps/console/test/**/*.mjs",

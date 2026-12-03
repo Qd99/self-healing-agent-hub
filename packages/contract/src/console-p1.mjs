@@ -114,10 +114,26 @@ export const existingOperations = Object.freeze({
   runnerRead: dashboardRead("/api/console/runner", "runner"),
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
+  intakeRead: read("/workbench/intake", "intake"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
   jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
+});
+
+export const intakeSpec = Object.freeze({
+  path: "/intake/v1",
+  maxBytes: 128 * 1024,
+  maxFacts: 64,
+  maxPage: 50,
+  id: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/,
+  hash: /^[a-f0-9]{64}$/,
+  job: /^[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/,
+  reviewStates: Object.freeze(["recorded", "open-unconfirmed", "open-delivered"]),
+  cursor: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+  states: Object.freeze([
+    "queued", "retrying", "claimed", "unknown", "stopping", "done", "nothing", "cancelled",
+  ]),
 });
 
 export function existingPath(action, id) {

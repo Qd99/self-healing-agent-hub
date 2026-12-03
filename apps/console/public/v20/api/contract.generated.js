@@ -115,10 +115,26 @@ export const existingOperations = Object.freeze({
   runnerRead: dashboardRead("/api/console/runner", "runner"),
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
+  intakeRead: read("/workbench/intake", "intake"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
   jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
+});
+
+export const intakeSpec = Object.freeze({
+  path: "/intake/v1",
+  maxBytes: 128 * 1024,
+  maxFacts: 64,
+  maxPage: 50,
+  id: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/,
+  hash: /^[a-f0-9]{64}$/,
+  job: /^[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/,
+  reviewStates: Object.freeze(["recorded", "open-unconfirmed", "open-delivered"]),
+  cursor: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+  states: Object.freeze([
+    "queued", "retrying", "claimed", "unknown", "stopping", "done", "nothing", "cancelled",
+  ]),
 });
 
 export function existingPath(action, id) {
@@ -445,6 +461,49 @@ function jenkinsRuntime(value) {
   if (view === "summary") check(queue.items.length === 0 && nodes.items.length === 0);
 }
 
+export function validateIntakePage(value, { source = false } = {}) {
+  const keys = (object, allowed) => record(object) && Object.keys(object).every((key) => allowed.includes(key));
+  const valid = (pattern, s) => text(s) && pattern.test(s);
+  const positive = (n) => integer(n) && n > 0;
+  const stamp = (s) => text(s) && s.length <= 32 && date(s);
+  const fields = ["instance", "project", "repoId", "seq", "observedAt", "coverage", "truncated", "nextCursor", "items"];
+  check(keys(value, source ? fields : [...fields, "currentVersion"]));
+  check(valid(intakeSpec.id, value.instance) && valid(intakeSpec.id, value.project) && positive(value.repoId) && integer(value.seq));
+  check(stamp(value.observedAt) && value.coverage === "limited" && typeof value.truncated === "boolean" &&
+    (value.nextCursor === null || valid(intakeSpec.cursor, value.nextCursor)) &&
+    (value.currentVersion == null || valid(intakeSpec.hash, value.currentVersion)) &&
+    Array.isArray(value.items) && value.items.length <= intakeSpec.maxPage);
+  const issues = new Set(), observations = new Set();
+  for (const item of value.items) {
+    if (item?.kind === "ciBuildObservation") {
+      const allowed = ["kind", "id", "jobName", "buildNumber", "at"];
+      check(keys(item, source ? [...allowed, "buildDigest"] : allowed) && positive(item.id) && !observations.has(item.id) &&
+        positive(item.buildNumber) && valid(intakeSpec.job, item.jobName) && item.jobName.length <= 150 && stamp(item.at) &&
+        (!source || valid(intakeSpec.hash, item.buildDigest)));
+      observations.add(item.id);
+      continue;
+    }
+    check(keys(item, ["issueNumber", "facts"]) && positive(item.issueNumber) && !issues.has(item.issueNumber) &&
+      Array.isArray(item.facts) && item.facts.length > 0 && item.facts.length <= intakeSpec.maxFacts);
+    issues.add(item.issueNumber);
+    const facts = new Set();
+    for (const fact of item.facts) {
+      check(record(fact) && positive(fact.id) && stamp(fact.at));
+      const base = ["kind", "id", "at"];
+      if (fact.kind === "historicalAnswer") check(keys(fact, base));
+      else if (fact.kind === "historicalReview")
+        check(keys(fact, [...base, "reviewSha", "state"]) && valid(intakeSpec.hash, fact.reviewSha) && one(fact.state, intakeSpec.reviewStates));
+      else check(valid(intakeSpec.hash, fact.version) && (fact.kind === "event"
+        ? keys(fact, [...base, "version"])
+        : fact.kind === "run" && keys(fact, [...base, "version", "state"]) && one(fact.state, intakeSpec.states)));
+      const key = `${fact.kind}:${fact.id}`;
+      check(!facts.has(key));
+      facts.add(key);
+    }
+  }
+  return value;
+}
+
 export function validateExisting(action, value) {
   check(Object.hasOwn(existingOperations, action) && record(value));
   switch (existingOperations[action].response) {
@@ -572,6 +631,9 @@ export function validateExisting(action, value) {
           text(value.bot) &&
           text(value.user),
       );
+      break;
+    case "intake":
+      validateIntakePage(value);
       break;
     case "autoloop":
       // The Autoloop projection is a snapshot of the live workbench ledger:

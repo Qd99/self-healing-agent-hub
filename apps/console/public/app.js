@@ -1,4 +1,5 @@
 import { createWorkbenchController } from "./workbench-controller.js";
+import { createIntakeController } from "./intake.js";
 import { createApiClient } from "./api-client.js";
 import { createDemoSnapshot, applyDemoAction } from "./data.js";
 import { createTaskController } from "./task-controller.js";
@@ -132,6 +133,7 @@ const jenkinsController = createJenkinsWorkspaceController({
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
 const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
+const intakeController = createIntakeController({ state, api, render });
 const flowResizeObserver = new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
 });
@@ -226,6 +228,7 @@ function render() {
         replacement.setSelectionRange(...selection);
       } catch {}
   }
+  queueMicrotask(() => void intakeController.sync());
 }
 function toast(message, tone = "neutral") {
   clearTimeout(toastTimer);
@@ -656,6 +659,7 @@ async function authenticate(form) {
   state.authPending = true;
   state.authError = "";
   jenkinsController.reset();
+  intakeController.reset();
   render();
   try {
     const result = await api.createSession(token);
@@ -715,6 +719,7 @@ document.addEventListener("click", (event) => {
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (!button || button.disabled) return;
+  if (intakeController.handleClick(button)) return;
   if(workbenchController.handleClick(event,button))return;
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;

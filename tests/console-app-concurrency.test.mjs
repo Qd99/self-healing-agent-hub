@@ -1,4 +1,5 @@
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
+import { createIntakeController } from "../apps/console/public/intake.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -110,6 +111,8 @@ function harness(fetch) {
     createCiController,
     createJenkinsWorkspaceController,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
+    createIntakeController: (options) => createIntakeController({ ...options, render() {} }),
+    queueMicrotask,
     installInteractionFeedback() {},
     pages,
     renderCreate,

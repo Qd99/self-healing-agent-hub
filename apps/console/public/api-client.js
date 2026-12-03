@@ -210,6 +210,7 @@ export function createApiClient({
     readIssueDraft: (query,options={})=>checkedRead("issueDraftRead",query,options),
     saveIssueDraft: body=>request(existingOperations.issueDraftSave.path,{method:"POST",body,operationId:"issueDraftSave"}).then(value=>validateExisting("issueDraftSave",value)),
     readIssueEditStatus: options=>checkedRead("issueEditStatus",{},options),
+    readIntake: (query, options = {}) => checkedRead("intakeRead", query, { ...options, acceptSnapshot: () => false }),
     publishIssueDraft: (body,editorToken)=>request(existingOperations.issuePublish.path,{method:"POST",body,editorToken,operationId:"issuePublish"}).then(value=>validateExisting("issuePublish",value)),
     reconcileIssueDraft: (requestId,editorToken)=>checkedRead("issuePublicationRead",{requestId},{editorToken}),
     readAdvanced(kind,params={},options={}){

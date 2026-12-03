@@ -1,7 +1,12 @@
 import { escapeHtml as e } from "./model.js";
 import { uiButton,uiSelect,uiSearch,uiStatus,uiEmpty } from "./ui.js";
 import { icon } from "./icons.js";
+import { isGithubWorkspaceRepo } from "./v20/api/contract.generated.js";
 export {e,uiSelect,uiSearch,uiStatus};
+export function repoLink(repo, label, path = "", className = "") {
+  if (!isGithubWorkspaceRepo(repo)) return "";
+  return `<a class="${className}" href="https://github.com/${e(repo)}${path}" target="_blank" rel="noopener noreferrer">${label}${icon("ArrowUpRight", 12)}</a>`;
+}
 const names={pass:"通过",fail:"失败",skip:"跳过",error:"异常",timeout:"超时",cancelled:"取消",unknown:"未知",candidate:"候选",approved:"已审核",stale:"已失效",rejected:"已拒绝",adopt:"采纳建议",optimize:"优化",implemented:"已实现","in-progress":"开发中",reject:"不采纳",insufficient:"证据不足",firing:"触发",pending:"等待",open:"开放",closed:"关闭",product:"产品",development:"开发",testing:"测试","changes-required":"需修改",blocked:"阻塞",baseline:"基线",returned:"返回",start:"开始",observed:"已观测"};
 export const label=v=>Object.hasOwn(names,v)?names[v]:String(v||"未提供");
 export const tone=v=>["pass","approved"].includes(v)?"success":["fail","error","timeout","rejected"].includes(v)?"error":["pending","blocked","changes-required","stale","firing"].includes(v)?"warning":"neutral";

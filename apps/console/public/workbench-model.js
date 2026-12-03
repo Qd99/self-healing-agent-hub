@@ -9,7 +9,7 @@ export const workbenchTabs=Object.freeze({
 export const recordTabs=new Set(["case-map","test-plan","test-run","knowledge","evaluation","radar"]);
 export const requirementSections = (tab) => tab === "github-prs"
   ? [["document", "概览"], ["reviews", "审查与讨论"], ["checks", "检查"]]
-  : [["document", "需求"], ["reviews", "三方评审"]];
+  : [["document", "需求"], ["reviews", "三方评审"], ["intake", "接单进度"]];
 export const requirementPaneKey = (workbench, ...identity) =>
   JSON.stringify([workbench.scope, workbench.tab, ...identity]);
 // Include monitoring configuration identity so old responses cannot be labeled with new settings.

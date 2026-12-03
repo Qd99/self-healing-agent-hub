@@ -256,13 +256,21 @@ export function createWorkbenchConnectors({
       contractHash: digest([x.title, x.body, x.state]),
     };
   }
-  async function issueSource(snapshot, number) {
+  async function issueSource(snapshot, number, { repositoryId } = {}) {
     number = pos(number);
     const { base, get, close } = github(snapshot);
     try {
+      if (repositoryId !== undefined) {
+        const { data: repo } = await get(base);
+        if (repo?.id !== repositoryId || typeof repo.full_name !== "string" ||
+            repo.full_name.toLowerCase() !== snapshot.project.repo.toLowerCase())
+          fail(502, "UPSTREAM_FORMAT", "GitHub 仓库身份与接单来源不一致。");
+      }
       const { data } = await get(endpoint(base, "/issues/" + number));
       if (data?.number !== number || data.pull_request)
         fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求。");
+      if (repositoryId !== undefined && (data.repository_url !== base || !["open", "closed"].includes(data.state)))
+        fail(502, "UPSTREAM_FORMAT", "GitHub 需求身份与接单来源不一致。");
       if (
         typeof data.title !== "string" ||
         !(data.body === null || typeof data.body === "string")

@@ -21,6 +21,7 @@ import {
   verificationTarget,
 } from "./github-verification.mjs";
 import { createHash, randomUUID } from "node:crypto";
+import { intakeBuildDigest } from "../../../packages/contract/src/intake.mjs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConsoleStore, HealingError } from "./console-store.mjs";
@@ -1944,6 +1945,27 @@ export function createHealingService({
           },
         };
       });
+    },
+    async intakeProject() {
+      return (await loadConsoleConfiguration(root)).project;
+    },
+    async intakeBuilds(project) {
+      const current = (await loadConsoleConfiguration(root)).project;
+      if (current.id !== project.id || current.repo !== project.repo)
+        fail(403, "INTAKE_SCOPE_DENIED", "当前项目已变更，无法核对接单来源。");
+      // A GET must not enter snapshot(), which can persist lease expiry.
+      const { tasks } = await store.read();
+      const builds = new Map();
+      for (const { task } of tasks) {
+        const payload = task.payload;
+        const source = payload.context.source;
+        if (source?.kind !== "jenkins" || source.result !== "FAILURE" || source.repo !== current.repo ||
+            payload.repo !== current.repo || source.branch !== "main" || payload.branch !== source.branch ||
+            source.commitSha !== payload.context.commitSha || source.buildUrl !== payload.context.ciJobUrl) continue;
+        const digest = intakeBuildDigest(source);
+        if (digest) builds.set(digest, { jobName: source.jobName, buildNumber: source.buildNumber });
+      }
+      return builds;
     },
     async snapshot() {
       const config = await loadConsoleConfiguration(root);

@@ -5,6 +5,7 @@ import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
+import { createIntakeConnector } from "./intake-connector.mjs";
 import { createServer } from "node:http";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import {
@@ -304,6 +305,7 @@ export function createConsoleServer({
   const issueDrafts=createIssueDraftStore({dataDir:storageRoot,clock});
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
+  const intake = createIntakeConnector({ env: integrationsEnv, issueSource: workbench.issueSource, intakeBuilds: service.intakeBuilds });
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
   let shutdownPromise;
@@ -462,6 +464,16 @@ export function createConsoleServer({
         request.resume();
         const params=new URL(request.url,"http://localhost").searchParams;
         json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        return;
+      }
+      if (route === existingOperations.intakeRead.route) {
+        if (identity.via !== "session")
+          throw new ConsoleError(401, "AUTH_REQUIRED", "接单工作区需要已登录的网页会话。");
+        requireMethod(request, existingOperations.intakeRead.method);
+        request.resume();
+        const project = await service.intakeProject();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await intake.read(project, params));
         return;
       }
       if(route==="/workbench/autoloop"){

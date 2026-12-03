@@ -17,7 +17,7 @@ export async function renderContract() {
     "utf8",
   );
   const dependency =
-    'import { existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";\n';
+    'import { existingOperations, intakeSpec, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";\n';
   if (!validation.startsWith(dependency))
     throw new Error("Unsupported contract dependency");
   return (
