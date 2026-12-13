@@ -1,0 +1,107 @@
+{
+  "task": "#32",
+  "slice": "SL-01",
+  "proposal": {
+    "id": "HUB-FLOW-20261212",
+    "version": "v1.1",
+    "sha256": "fa94a49d6a975c71842f9297f6222e5c13e0ba5810284ddb2683ce82b78bb593",
+    "baseline": "2727b074706229f93511cd683bd12c4acdd1351a",
+    "tree": "5dfdbb2d2ab2463e05bcb104a14770bf31457c9c"
+  },
+  "branch": "feat/sl01-reconciliation-20261213",
+  "pullRequest": "https://github.com/Qd99/self-healing-agent-hub/pull/33",
+  "implementationCommits": ["70e2d69", "ae4468b", "c5e5284"],
+  "prHeadBinding": {
+    "source": "GitHub PR #33 pull_request_read.head.sha",
+    "readAtReviewTime": true,
+    "note": "不在仓内复制自引用的最终 head SHA；PR API 读回是最终 head 权威来源。"
+  },
+  "diff": {
+    "files": [
+      "package.json",
+      "scripts/sl01-reconcile.mjs",
+      "tests/sl01-reconcile.test.mjs",
+      "docs/reconciliation/sl-01-baseline-20261213.snapshot.json",
+      "docs/reconciliation/sl-01-baseline.json",
+      "docs/reconciliation/sl-01-baseline.md",
+      "docs/reconciliation/sl-01-implementation-notes-20261213.md",
+      "docs/reconciliation/sl-01-handoff.json"
+    ],
+    "scope": "只读对账器、固定快照、JSON/Markdown报告、契约测试与交接证据；未改Hub运行时/Worker/TaskStatus/QA gate/授权/CI/生产。"
+  },
+  "checks": {
+    "reconcile": {
+      "command": "npm run reconcile:sl01",
+      "result": "exit 0; SL-01 reconciliation: 21/21"
+    },
+    "targetAndRegression": {
+      "command": "node --test tests/sl01-reconcile.test.mjs tests/test-discovery.test.mjs tests/github-verification.test.mjs",
+      "result": "19 pass / 0 fail; exit 0"
+    },
+    "fullNodeExcludingMissingEslint": {
+      "command": "node --test <scripts/run-tests.mjs --list excluding tests/architecture-policy.test.mjs and tests/console-layering.test.mjs>",
+      "result": "75 files; 815 pass / 0 fail; exit 0"
+    },
+    "fullNodeRaw": {
+      "command": "npm test",
+      "result": "817 tests; 815 pass / 2 fail; both failures ERR_MODULE_NOT_FOUND for eslint"
+    },
+    "buildConsole": {
+      "command": "npm run build:console",
+      "result": "Built management console to dist/; exit 0"
+    },
+    "syntaxAndDiff": {
+      "command": "node --check scripts/sl01-reconcile.mjs && node --check tests/sl01-reconcile.test.mjs && git diff --check",
+      "result": "exit 0"
+    },
+    "blockedChecks": [
+      {
+        "command": "npm run lint",
+        "result": "exit 127; eslint: command not found"
+      },
+      {
+        "command": "npm run typecheck",
+        "result": "exit 127; tsc: command not found"
+      }
+    ]
+  },
+  "reviewedCases": [
+    {"id": "AC-SL01-01", "result": "self-tested", "evidence": "21/21 matrix; exact status/gap/decision/owner/source/evidence fields"},
+    {"id": "AC-SL01-02", "result": "self-tested", "evidence": "812/818/710 retained as blocked; no addition or green claim"},
+    {"id": "AC-SL01-03", "result": "self-tested", "evidence": "CI remains unverified; external Jenkins unknown; no GitHub write path"},
+    {"id": "AC-SL01-04", "result": "self-tested", "evidence": "code/docs/test evidenceRefs and partial/planned states retained; B-01..B-08 retained"},
+    {"id": "negative-old-plan-or-baseline", "result": "self-tested", "evidence": "CLI rejects frozen plan SHA, commit SHA and tree SHA mismatch"},
+    {"id": "negative-missing-evidence", "result": "self-tested", "evidence": "CLI rejects empty evidenceRefs"},
+    {"id": "negative-empty-or-duplicate-matrix", "result": "self-tested", "evidence": "CLI rejects empty, incomplete and duplicate issue matrix"}
+    ,{"id": "negative-fact-tamper-matrix", "result": "self-tested", "evidence": "CLI rejects issue status/evidence/owner/source/gap, test counts, CI state, PR #28 base/head/state/draft/mergeability/field deletion, collector and digest changes"}
+  ],
+  "knownRisks": [
+    "B-01 through B-08 remain unresolved.",
+    "External Jenkins and production CI are not inferred from repository tree.",
+    "812/818/710 historical counts remain blocked and are not comparable yet.",
+    "No node_modules in this environment; lint/typecheck require dependency installation and rerun.",
+    "This is implementation evidence only; independent QA, code review and CI evidence are pending.",
+    "No merge, deployment or production action was performed."
+  ],
+  "testGuide": {
+    "readOnlyAudit": "npm run reconcile:sl01",
+    "targetTests": "node --test tests/sl01-reconcile.test.mjs",
+    "regressionTests": "node --test tests/test-discovery.test.mjs tests/github-verification.test.mjs",
+    "fullTestsAfterDeps": "npm ci && npm test && npm run lint && npm run typecheck",
+    "artifacts": [
+      "docs/reconciliation/sl-01-baseline.json",
+      "docs/reconciliation/sl-01-baseline.md",
+      "docs/reconciliation/sl-01-baseline-20261213.snapshot.json"
+    ]
+  },
+  "status": {
+    "implementation": "submitted-for-review",
+    "implementationCommits": ["70e2d69", "ae4468b", "c5e5284"],
+    "prHead": "read-from-github-pr-api",
+    "independentQa": "pending",
+    "codeReview": "pending",
+    "ci": "blocked-by-missing-dependencies-and-B-01",
+    "merge": "not-authorized",
+    "deployment": "not-authorized"
+  }
+}
