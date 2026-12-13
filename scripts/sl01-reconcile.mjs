@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 
 const REPOSITORY = "Qd99/self-healing-agent-hub";
@@ -7,6 +8,8 @@ const PLAN_VERSION = "v1.1";
 const PLAN_SHA256 = "fa94a49d6a975c71842f9297f6222e5c13e0ba5810284ddb2683ce82b78bb593";
 const BASELINE_SHA = "2727b074706229f93511cd683bd12c4acdd1351a";
 const BASELINE_TREE = "5dfdbb2d2ab2463e05bcb104a14770bf31457c9c";
+const COLLECTOR_ID = "github-readonly-mcp/Qd99/self-healing-agent-hub";
+const PROTECTED_DIGEST = "59bfc65e4c5ed0b9696c1b1b092922ac4b3d108dd54b02bde4f4c1730080b8f8";
 const STATUSES = new Set(["implemented", "partial", "planned", "unverified"]);
 const DECISIONS = new Set(["reuse", "supplement", "defer", "blocked", "verify"]);
 const ISSUE_IDS = [
@@ -44,6 +47,18 @@ const list = (value, label) => {
     fail(`${label} must be a non-empty string list`);
   return [...value];
 };
+
+const canonicalize = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonicalize).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalize(value[key])}`).join(",")}}`;
+  return JSON.stringify(value);
+};
+
+const protectedDigest = (facts) =>
+  createHash("sha256")
+    .update(canonicalize({ collectorId: COLLECTOR_ID, facts }))
+    .digest("hex");
 
 function validateIssue(issue, expectedNumber) {
   object(issue, `issue #${expectedNumber}`);
@@ -95,6 +110,17 @@ function validatePullRequest(pr, expectedNumber) {
 
 function normalize(input) {
   object(input, "snapshot");
+  const integrity = object(input.integrity, "integrity");
+  if (
+    Object.keys(integrity).sort().join(",") !== "collectorId,factsDigest" ||
+    integrity.collectorId !== COLLECTOR_ID ||
+    integrity.factsDigest !== PROTECTED_DIGEST
+  )
+    fail("snapshot integrity metadata is not trusted");
+  const { integrity: ignoredIntegrity, ...facts } = input;
+  void ignoredIntegrity;
+  if (protectedDigest(facts) !== PROTECTED_DIGEST)
+    fail("snapshot integrity digest mismatch");
   if (input.schemaVersion !== 1) fail("schemaVersion must be 1");
   const plan = object(input.plan, "plan");
   if (plan.id !== PLAN_ID || plan.version !== PLAN_VERSION) fail("plan identity does not match SL-01");
@@ -148,6 +174,10 @@ function normalize(input) {
       testCounts: { status: "blocked", values: [...testCounts.values], evidence: [...testCounts.evidence], gap: testCounts.gap },
     },
     blockers: [...BLOCKERS],
+    integrity: {
+      collectorId: integrity.collectorId,
+      factsDigest: integrity.factsDigest,
+    },
   };
 }
 
@@ -179,6 +209,8 @@ function markdown(snapshot) {
 - 代码基线：\`${snapshot.baseline}\`
 - 基线 tree：\`${snapshot.tree}\`
 - 查询时间：\`${snapshot.queriedAt}\`
+- 采集身份：\`${snapshot.integrity.collectorId}\`
+- 保护事实摘要：\`${snapshot.integrity.factsDigest}\`
 - 状态计数：implemented=${counts.implemented}，partial=${counts.partial}，planned=${counts.planned}，unverified=${counts.unverified}
 
 ## 21 条需求矩阵
@@ -187,7 +219,7 @@ function markdown(snapshot) {
 |---|---|---|---|---|---|---|---|
 ${rows}
 
-状态含义：implemented=有当前源码落点且证据足够；partial=部分能力存在；planned=当前基线无足够实现落点；unverified=资料或运行事实尚未核验。任何 unverified 不计成功。
+状态含义：implemented=有当前源码落点且证据足够；partial=部分能力存在；planned=当前基线无足够实现落点；unverified=资料或运行事实尚未核验。任何 unverified 不计成功。事实摘要和采集身份由脚本固定校验，普通输入不能同时修改事实与期望摘要。
 
 ## PR 与基线事实
 
@@ -235,11 +267,14 @@ async function main() {
   console.log(`SL-01 reconciliation: ${snapshot.issues.length}/${ISSUE_IDS.length}; output=${outputDir}`);
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(`SL-01 reconciliation rejected: ${error.message}`);
-  process.exitCode = 1;
+const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+if (isMain) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(`SL-01 reconciliation rejected: ${error.message}`);
+    process.exitCode = 1;
+  }
 }
 
-export { markdown, normalize };
+export { canonicalize, markdown, normalize, protectedDigest };

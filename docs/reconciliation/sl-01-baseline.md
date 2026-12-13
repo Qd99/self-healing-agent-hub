@@ -10,6 +10,8 @@
 - 代码基线：`2727b074706229f93511cd683bd12c4acdd1351a`
 - 基线 tree：`5dfdbb2d2ab2463e05bcb104a14770bf31457c9c`
 - 查询时间：`2026-12-13T14:55:49+08:00`
+- 采集身份：`github-readonly-mcp/Qd99/self-healing-agent-hub`
+- 保护事实摘要：`59bfc65e4c5ed0b9696c1b1b092922ac4b3d108dd54b02bde4f4c1730080b8f8`
 - 状态计数：implemented=0，partial=19，planned=2，unverified=0
 
 ## 21 条需求矩阵
@@ -38,7 +40,7 @@
 | #24 | [需求·待评审][HUB-UPSTREAM-001] 内嵌 Autoloop 上游版本治理、选择性同步与兼容验收 | partial | unverified | unverified | supplement | 开发 | 内嵌上游存在但未建立选择性同步与兼容验收治理。 |
 | #25 | [需求·待评审][HUB-TEST-QUALITY-001] 独立测试有效性评估：变异测试、断言检出能力与质量报告 | planned | unverified | unverified | defer | 测试 | 变异/断言检出能力报告尚未形成当前基线验收。 |
 
-状态含义：implemented=有当前源码落点且证据足够；partial=部分能力存在；planned=当前基线无足够实现落点；unverified=资料或运行事实尚未核验。任何 unverified 不计成功。
+状态含义：implemented=有当前源码落点且证据足够；partial=部分能力存在；planned=当前基线无足够实现落点；unverified=资料或运行事实尚未核验。任何 unverified 不计成功。事实摘要和采集身份由脚本固定校验，普通输入不能同时修改事实与期望摘要。
 
 ## PR 与基线事实
 

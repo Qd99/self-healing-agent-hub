@@ -10,7 +10,9 @@
   },
   "branch": "feat/sl01-reconciliation-20261213",
   "pullRequest": "https://github.com/Qd99/self-healing-agent-hub/pull/33",
-  "commit": "70e2d69",
+  "implementationCommit": "70e2d69",
+  "prHead": "ae4468bc5a2cfd9b361046837453f52577f1075d",
+  "headBinding": "提交 ae4468b 是 PR #33 当前 head；70e2d69 仅为首个实现提交，不代表最终 PR head。",
   "diff": {
     "files": [
       "package.json",
@@ -35,11 +37,11 @@
     },
     "fullNodeExcludingMissingEslint": {
       "command": "node --test <scripts/run-tests.mjs --list excluding tests/architecture-policy.test.mjs and tests/console-layering.test.mjs>",
-      "result": "75 files; 814 pass / 0 fail; exit 0"
+      "result": "75 files; 815 pass / 0 fail; exit 0"
     },
     "fullNodeRaw": {
       "command": "npm test",
-      "result": "816 tests; 814 pass / 2 fail; both failures ERR_MODULE_NOT_FOUND for eslint"
+      "result": "817 tests; 815 pass / 2 fail; both failures ERR_MODULE_NOT_FOUND for eslint"
     },
     "buildConsole": {
       "command": "npm run build:console",
@@ -68,6 +70,7 @@
     {"id": "negative-old-plan-or-baseline", "result": "self-tested", "evidence": "CLI rejects frozen plan SHA, commit SHA and tree SHA mismatch"},
     {"id": "negative-missing-evidence", "result": "self-tested", "evidence": "CLI rejects empty evidenceRefs"},
     {"id": "negative-empty-or-duplicate-matrix", "result": "self-tested", "evidence": "CLI rejects empty, incomplete and duplicate issue matrix"}
+    ,{"id": "negative-fact-tamper-matrix", "result": "self-tested", "evidence": "CLI rejects issue status/evidence/owner/source/gap, test counts, CI state, PR #28 base/head/state/draft/mergeability/field deletion, collector and digest changes"}
   ],
   "knownRisks": [
     "B-01 through B-08 remain unresolved.",
@@ -90,6 +93,8 @@
   },
   "status": {
     "implementation": "submitted-for-review",
+    "implementationCommit": "70e2d69",
+    "prHead": "ae4468bc5a2cfd9b361046837453f52577f1075d",
     "independentQa": "pending",
     "codeReview": "pending",
     "ci": "blocked-by-missing-dependencies-and-B-01",
