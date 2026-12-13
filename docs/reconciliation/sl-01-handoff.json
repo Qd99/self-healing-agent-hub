@@ -10,9 +10,12 @@
   },
   "branch": "feat/sl01-reconciliation-20261213",
   "pullRequest": "https://github.com/Qd99/self-healing-agent-hub/pull/33",
-  "implementationCommit": "70e2d69",
-  "prHead": "ae4468bc5a2cfd9b361046837453f52577f1075d",
-  "headBinding": "提交 ae4468b 是 PR #33 当前 head；70e2d69 仅为首个实现提交，不代表最终 PR head。",
+  "implementationCommits": ["70e2d69", "ae4468b", "c5e5284"],
+  "prHeadBinding": {
+    "source": "GitHub PR #33 pull_request_read.head.sha",
+    "readAtReviewTime": true,
+    "note": "不在仓内复制自引用的最终 head SHA；PR API 读回是最终 head 权威来源。"
+  },
   "diff": {
     "files": [
       "package.json",
@@ -93,8 +96,8 @@
   },
   "status": {
     "implementation": "submitted-for-review",
-    "implementationCommit": "70e2d69",
-    "prHead": "ae4468bc5a2cfd9b361046837453f52577f1075d",
+    "implementationCommits": ["70e2d69", "ae4468b", "c5e5284"],
+    "prHead": "read-from-github-pr-api",
     "independentQa": "pending",
     "codeReview": "pending",
     "ci": "blocked-by-missing-dependencies-and-B-01",
