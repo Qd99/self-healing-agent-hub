@@ -1,4 +1,5 @@
 import {
+  isProtectedEditPath,
   normalizeCandidateSummaryV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
@@ -25,6 +26,7 @@ export function validateGeneration(value) {
       (change.content !== null && typeof change.content !== "string")
     )
       throw new Error("Invalid structured model change");
+    if (isProtectedEditPath(change.path)) throw new Error("Protected file path");
     validateCandidatePathV2(change.path);
   }
   if (Buffer.byteLength(JSON.stringify(value)) > MAX_MODEL_BYTES)

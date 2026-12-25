@@ -34,7 +34,7 @@ Jenkins 构建必须已经结束且失败。适配器要求唯一 Git BuildData�
 
 在 `healing-rules.json` 中添加 `configs/healing-rules.worker.example.json` 中的专用 `ci-failure → create-pr` 规则，并放在会匹配同一任务的普通 retry 规则之前。保留现有其他规则，核对工作台当前启用的规则；不要把原 retry 动作直接视为代码写入授权。
 
-`healing-config.json` 的 `safety.requiredChecks` 必须与 Worker `checks.commands` 的键完全对应。保护路径应包含 CI 定义、测试断言及任何不允许模型修改的文件。每个来源任务冻结其安全规则和 CI policy；已有任务的重试继承来源仓库、分支和核验 policy。更改 policy 后需导入新的来源任务。
+`healing-config.json` 的 `safety.requiredChecks` 必须与 Worker `checks.commands` 的键完全对应。除内置 Git、CI 和锁文件保护外，请追加项目专用 CI 定义、测试断言及禁止模型修改的文件。[清单变更需要管理者审批](console-api.md#保护路径和清单审批)。已有任务继续遵守创建时的规则，并在提交、审批和领取执行租约时叠加当前保护。重试继承来源仓库、分支和核验 policy。更改核验 policy 后需导入新的来源任务。
 
 ## 3. 配置 Worker 与检查镜像
 

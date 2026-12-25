@@ -370,6 +370,66 @@ test("model path aliases are rejected before candidate checks or Hub proposal", 
   }
 });
 
+for (const path of [".git/config", "Jenkinsfile", "app/yarn.lock"]) {
+  test(`Worker reports local protection of ${path} without sending a proposal`, async (t) => {
+    const f = await fixture(t, {
+      changes: [{ path, content: "sensitive edit" }],
+    });
+    await f.worker.runOnce();
+    assert.equal(f.checkCalls, 1);
+    assert.equal(f.bodies.length, 0);
+    assert.equal(f.publishes, 0);
+    assert.equal((await f.task()).result.error.code, "PROTECTED_PATH");
+    const { activity } = await f.service.snapshot();
+    const failure = activity.find(
+      (event) => event.action === "failed" && event.taskId === f.taskId,
+    );
+    assert.match(failure.message, /受保护/);
+    assert.ok(!JSON.stringify(failure).includes("sensitive edit"));
+  });
+}
+
+test("Jenkins v2 protected paths are audited before a candidate can enter review", async (t) => {
+  const f = await fixture(t);
+  const claim = await f.client.claim({
+    engineId: "fast",
+    workerId: f.config.workerId,
+    candidateVersions: [2],
+  });
+  const output = await f.engine.diagnose(claim);
+  for (const path of [
+    ".git/config",
+    ".Git/config",
+    ".gitlab-ci.yml",
+    "pnpm-lock.yaml",
+  ]) {
+    await assert.rejects(
+      f.service.proposal(
+        f.taskId,
+        {
+          workerId: f.config.workerId,
+          leaseId: claim.lease.id,
+          submissionId: "blocked",
+          summary: output.summary,
+          candidate: output.candidate,
+          diff: [{ ...output.diff[0], path }],
+          evidence: output.evidence,
+        },
+        f.actor,
+      ),
+      (error) =>
+        error.code ===
+        (path.endsWith("/config") ? "INVALID_REQUEST" : "PROTECTED_PATH"),
+    );
+  }
+  assert.equal((await f.task()).proposal, undefined);
+  const { activity } = await f.service.snapshot();
+  assert.equal(
+    activity.filter((event) => event.action === "protected-path-denied").length,
+    4,
+  );
+});
+
 test("real Hub rejects v2 path aliases without silently changing the reviewed path", async (t) => {
   const f = await fixture(t);
   const claim = await f.client.claim({

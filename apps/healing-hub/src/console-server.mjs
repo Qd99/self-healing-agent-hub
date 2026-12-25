@@ -268,6 +268,7 @@ export function createConsoleServer({
           "/integrations/jenkins/builds",
           "/trigger",
           "/tasks/bulk",
+          existingOperations.protectedPathsApprove.route,
           "/monitoring",
           "/monitoring/check",
         ].includes(route) &&
@@ -313,6 +314,8 @@ export function createConsoleServer({
         result = await service.trigger(body, identity.actor);
       else if (route === "/tasks/bulk")
         result = await service.bulk(body, identity.actor);
+      else if (route === existingOperations.protectedPathsApprove.route)
+        result = await service.approveProtectedPaths(body, identity.actor);
       else if (route === "/monitoring")
         result = await service.saveMonitoring(body, identity.actor);
       else if (taskAction)

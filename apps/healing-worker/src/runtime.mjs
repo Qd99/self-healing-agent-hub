@@ -8,6 +8,15 @@ import {
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
 const FAILURE_REASONS = new Map([
+  ...["Protected file path", "Protected credential file path"].map(
+    (message) => [
+      message,
+      [
+        "PROTECTED_PATH",
+        "Worker stopped because a protected path was requested.",
+      ],
+    ],
+  ),
   [
     "Proposal rejected",
     [

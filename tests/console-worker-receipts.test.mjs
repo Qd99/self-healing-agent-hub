@@ -231,6 +231,56 @@ test("every Worker mutation returns only its protocol fields, not the management
   );
 });
 
+for (const path of [
+  ".git/config",
+  "nested/.Git/hooks/post-commit",
+  ".GitHub/Workflows/build.yml",
+  "Jenkinsfile",
+  "packages/app/package-lock.json",
+  "deploy/publish.sh",
+]) {
+  test(`auto-commit refuses and audits protected edits to ${path}`, async (t) => {
+    const { service, open } = await fixture(t, "auto-commit");
+    const { taskId } = await create(service);
+    const { lease } = await claim(service);
+    const body = {
+      ...candidate,
+      leaseId: lease.id,
+      diff: [...candidate.diff, { ...candidate.diff[0], path }],
+      autoApprove: true,
+      safety: { protectedPaths: [] },
+    };
+    await assert.rejects(
+      service.proposal(taskId, body, { ...worker, id: "wrong" }),
+      hasCode("STATE_CONFLICT"),
+    );
+    await assert.rejects(
+      service.proposal(taskId, body, worker),
+      hasCode("PROTECTED_PATH"),
+    );
+    await service.close();
+    const restored = open();
+    const snapshot = await restored.snapshot();
+    const denied = snapshot.activity.filter(
+      (event) => event.action === "protected-path-denied",
+    );
+    assert.equal(denied.length, 1);
+    assert.equal(denied[0].taskId, taskId);
+    assert.equal(denied[0].actor, worker.name);
+    assert.equal(denied[0].level, "warning");
+    assert.equal(JSON.stringify(denied).includes(lease.id), false);
+    assert.equal(snapshot.tasks[0].proposal, undefined);
+    assert.equal(snapshot.tasks[0].revision, 2);
+    assert.equal((await claim(restored)).task, null);
+    await restored.proposal(
+      taskId,
+      { ...candidate, leaseId: lease.id },
+      worker,
+    );
+    assert.equal((await task(restored, taskId)).reviewState, "pending");
+  });
+}
+
 test("committed results reject unrelated PR and Issue artifacts without ending the lease", async (t) => {
   const { service } = await fixture(t, "auto-commit");
   const { id, lease } = await execute(service);

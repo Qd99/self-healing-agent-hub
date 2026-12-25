@@ -159,6 +159,7 @@ export interface ConsoleCapabilities {
   cancel: boolean;
   retry: boolean;
   approve: boolean;
+  approveProtectedPaths?: boolean;
   updateRules: boolean;
   updateMonitoring?: boolean;
   reconcile?: boolean;
@@ -358,6 +359,11 @@ export interface ConsoleSnapshot {
   engines: ConsoleEngine[];
   rules: ConsoleRule[];
   safety: ConsoleSafety;
+  protectedPathChange?: {
+    changeId: string;
+    previousPaths: string[];
+    protectedPaths: string[];
+  };
   triggers: ConsoleTriggers;
   /** Optional for compatibility with existing API v1 snapshots. */
   monitoring?: MonitoringSnapshot;

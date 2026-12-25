@@ -178,6 +178,36 @@ test("snapshot labels example configuration, enables management and reports disc
   assert.equal(snapshot.triggers.cron.healthCheck.schedule, "*/30 * * * *");
 });
 
+test("path configuration is pending until a CSRF-checked management approval", async (t) => {
+  const { base, rootDir } = await fixture(t);
+  const snapshot = async () =>
+    (await fetch(base + "/api/healing/snapshot")).json();
+  await snapshot();
+  await writeFile(
+    join(rootDir, "configs/healing-config.json"),
+    JSON.stringify({
+      ...config,
+      safety: { ...config.safety, protectedPaths: ["infra/"] },
+    }),
+  );
+  const pending = await snapshot();
+  assert.deepEqual(pending.protectedPathChange.protectedPaths, ["infra/"]);
+  const approve = (headers) =>
+    fetch(base + "/api/healing/safety/protected-paths/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ changeId: pending.protectedPathChange.changeId }),
+    });
+  assert.equal((await approve({})).status, 403);
+  assert.equal(
+    (await approve({ "X-Heal-CSRF": pending.csrfToken })).status,
+    200,
+  );
+  const saved = await snapshot();
+  assert.equal(saved.protectedPathChange, undefined);
+  assert.ok(saved.safety.protectedPaths.includes("infra/"));
+});
+
 test("configured snapshot projects safe fields and excludes credentials and unknown fields at every level", async (t) => {
   const { base, rootDir } = await fixture(t);
   const actual = structuredClone(config);

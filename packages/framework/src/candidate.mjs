@@ -247,3 +247,41 @@ export function matchesProtectedPath(path, patterns = []) {
     );
   });
 }
+
+// These rules apply to live edits only. Historical v2 hashes must stay readable.
+export const MANDATORY_EDIT_PATHS = Object.freeze([
+  ".git",
+  ".gitmodules",
+  ".gitattributes",
+  ".github/workflows/",
+  ".github/actions/",
+  ".gitlab-ci.yml",
+  ".circleci/",
+  "Jenkinsfile",
+  "Jenkinsfile.*",
+  "azure-pipelines.yml",
+  "bitbucket-pipelines.yml",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "Cargo.lock",
+  "composer.lock",
+  "Gemfile.lock",
+  "Pipfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "go.sum",
+]);
+const mandatoryPatterns = MANDATORY_EDIT_PATHS.map((path) =>
+  path.toLowerCase(),
+);
+
+export function isProtectedEditPath(path, patterns = []) {
+  return (
+    matchesProtectedPath(path.toLowerCase(), mandatoryPatterns) ||
+    matchesProtectedPath(path, patterns)
+  );
+}

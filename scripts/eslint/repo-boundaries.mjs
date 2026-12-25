@@ -25,6 +25,7 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/issue-draft-store.mjs": 1,
   "apps/healing-hub/src/issue-publisher.mjs": 1,
   "apps/healing-hub/src/jenkins-workspace-read.mjs": 1,
+  "apps/healing-hub/src/protected-paths.mjs": 1,
   "apps/healing-hub/src/workbench-connectors.mjs": 1,
   "apps/healing-hub/src/ci-verification-service.mjs": 2,
   "apps/healing-hub/src/worker-protocol.mjs": 2,

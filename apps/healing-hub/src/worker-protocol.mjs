@@ -7,6 +7,7 @@ import {
   normalizeCandidateV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
+import { taskProtection } from "./protected-paths.mjs";
 import { approvedKnowledge } from "./advanced-model.mjs";
 import {
   ROUTE_ACTIONS,
@@ -118,6 +119,7 @@ export function createWorkerProtocol({
   advanced,
   loadConfig,
   workerMutation,
+  denyProtectedEdit,
   monitoringFor,
   audit,
   history,
@@ -235,6 +237,28 @@ export function createWorkerProtocol({
           let entry;
           for (const candidate of candidates) {
             if (candidate.task.payload.repo !== config.project.repo) continue;
+            if (candidate.executionPhase === "execute") {
+              const denial = denyProtectedEdit(
+                state,
+                candidate,
+                identity,
+                at,
+                "执行",
+              );
+              if (denial) {
+                const { code, message } = denial.value;
+                candidate.result = failureResult(candidate, code, message, at);
+                candidate.status = {
+                  ...candidate.status,
+                  status: "failed",
+                  completedAt: at,
+                  message,
+                };
+                candidate.executionPhase = "done";
+                candidate.revision += 1;
+                continue;
+              }
+            }
             if (
               candidate.executionPhase === "execute" &&
               candidate.proposal?.version === 2 &&
@@ -286,7 +310,10 @@ export function createWorkerProtocol({
                 expiresAt: entry.lease.expiresAt,
               },
               context: {
-                safety: copy(entry.safety),
+                safety: {
+                  ...copy(entry.safety),
+                  protectedPaths: taskProtection(state, entry),
+                },
                 rule: copy(entry.routingRule),
                 monitoring: monitoringFor(config, state),
                 ...(entry.lease.phase === "execute" &&
@@ -394,6 +421,17 @@ export function createWorkerProtocol({
             fail(403, "WORKER_ID_MISMATCH", "候选提交的执行器与租约不一致。");
         }
         const kind = proposalKind(entry);
+        if (kind === "code-change") {
+          const denial = denyProtectedEdit(
+            state,
+            entry,
+            identity,
+            time.toISOString(),
+            "提交",
+            body,
+          );
+          if (denial) return denial;
+        }
         let summary, diff, evidence;
         if (candidate) {
           try {
@@ -554,7 +592,9 @@ export function createWorkerProtocol({
               ? "执行已中断，回执已保存，请核对外部操作。"
               : result.success
                 ? "执行器已报告执行成功。"
-                : "执行器已报告失败。",
+                : result.error.code === "PROTECTED_PATH"
+                  ? "执行器报告已拦截受保护的路径。"
+                  : "执行器已报告失败。",
           };
         } else {
           entry.status.message =

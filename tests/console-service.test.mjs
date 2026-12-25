@@ -324,6 +324,177 @@ test("a real proposal requires evidence and unprotected paths before two ordered
   );
 });
 
+async function editPaths(rootDir, protectedPaths) {
+  await writeFile(
+    join(rootDir, "configs/healing-config.json"),
+    JSON.stringify({ ...config, safety: { ...config.safety, protectedPaths } }),
+  );
+}
+
+test("only approval of the exact configured path change updates new tasks and survives restart", async (t) => {
+  const { service, rootDir, open } = await fixture(t);
+  const initial = await service.snapshot();
+  assert.ok(initial.safety.protectedPaths.includes("deploy/"));
+  await editPaths(rootDir, ["release/"]);
+  const pending = await service.snapshot();
+  assert.deepEqual(
+    pending.safety.protectedPaths,
+    initial.safety.protectedPaths,
+  );
+  const { changeId } = pending.protectedPathChange;
+  assert.deepEqual(pending.protectedPathChange.protectedPaths, ["release/"]);
+  const { id, claim } = await createAndClaim(service);
+  const body = {
+    ...proposed,
+    leaseId: claim.lease.id,
+    diff: [{ ...proposed.diff[0], path: "deploy/build.sh" }],
+  };
+  await assert.rejects(
+    service.proposal(id, body, worker),
+    errorCode("PROTECTED_PATH"),
+  );
+  await editPaths(rootDir, ["release/", "tmp/"]);
+  await assert.rejects(
+    service.approveProtectedPaths({ changeId }, manager),
+    errorCode("STATE_CONFLICT"),
+  );
+  const current = (await service.snapshot()).protectedPathChange;
+  const decision = { changeId: current.changeId };
+  const results = await Promise.allSettled([
+    service.approveProtectedPaths(decision, manager),
+    service.approveProtectedPaths(decision, manager),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(
+    results.find((r) => r.status === "rejected").reason.code,
+    "STATE_CONFLICT",
+  );
+  await service.close();
+  const restored = open();
+  const after = await restored.snapshot();
+  assert.equal(after.protectedPathChange, undefined);
+  assert.ok(after.safety.protectedPaths.includes("release/"));
+  assert.ok(!after.safety.protectedPaths.includes("deploy/"));
+  assert.ok(after.safety.protectedPaths.includes(".git"));
+  const approvals = after.activity.filter(
+    (e) => e.action === "approve-protected-paths",
+  );
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].actor, manager.name);
+  assert.ok(approvals[0].message.includes(current.changeId));
+  await assert.rejects(
+    restored.proposal(id, body, worker),
+    errorCode("PROTECTED_PATH"),
+  );
+  const next = await createAndClaim(restored);
+  await restored.proposal(
+    next.id,
+    { ...body, leaseId: next.claim.lease.id },
+    worker,
+  );
+});
+
+test("upgrading legacy tasks preserves their last path policy until approval", async (t) => {
+  const { service, rootDir, dataDir, open } = await fixture(t);
+  const { taskId } = await service.trigger(input, manager);
+  await service.close();
+  const filename = join(dataDir, "console-state.json");
+  const saved = JSON.parse(await readFile(filename, "utf8"));
+  delete saved.pathPolicies;
+  await writeFile(filename, JSON.stringify(saved));
+  await editPaths(rootDir, []);
+  const restored = open();
+  const current = await restored.snapshot();
+  assert.equal(current.tasks[0].task.id, taskId);
+  assert.ok(current.safety.protectedPaths.includes("deploy/"));
+  assert.deepEqual(current.protectedPathChange.protectedPaths, []);
+  const queued = await restored.trigger(input, manager);
+  const next = await restored.claim(
+    { engineId: "fast", workerId: "worker-a" },
+    worker,
+  );
+  assert.equal(next.task.task.id, taskId);
+  const second = await restored.claim(
+    { engineId: "fast", workerId: "worker-b" },
+    worker,
+  );
+  assert.equal(second.task.task.id, queued.taskId);
+  assert.ok(second.context.safety.protectedPaths.includes("deploy/"));
+  assert.ok(second.context.safety.protectedPaths.includes(".git"));
+  assert.ok(second.context.safety.protectedPaths.includes("package-lock.json"));
+});
+
+test("a failed policy save commits neither approval nor rules", async (t) => {
+  const { service, rootDir, dataDir } = await fixture(t);
+  await service.snapshot();
+  await editPaths(rootDir, ["release/"]);
+  const before = await service.snapshot();
+  const filename = join(dataDir, "console-state.json");
+  await rename(filename, filename + ".saved");
+  await mkdir(filename);
+  const request = { changeId: before.protectedPathChange.changeId };
+  await assert.rejects(
+    service.approveProtectedPaths(request, manager),
+    errorCode("STORE_WRITE_ERROR"),
+  );
+  const after = await service.snapshot();
+  assert.equal(after.revision, before.revision);
+  assert.deepEqual(after.safety, before.safety);
+  assert.deepEqual(after.activity, before.activity);
+  assert.deepEqual(after.protectedPathChange, before.protectedPathChange);
+  assert.equal(after.capabilities.approveProtectedPaths, false);
+});
+
+for (const stage of ["review", "execute"]) {
+  test(`a newly protected path blocks ${stage} without corrupting the saved candidate`, async (t) => {
+    const { service, rootDir, open } = await fixture(t);
+    const { id, claim } = await createAndClaim(service);
+    await service.proposal(
+      id,
+      { leaseId: claim.lease.id, ...proposed },
+      worker,
+    );
+    if (stage === "execute") await approveBoth(service, id);
+    const before = entry(await service.snapshot(), id);
+    await editPaths(rootDir, ["src/"]);
+    const { protectedPathChange } = await service.snapshot();
+    await service.approveProtectedPaths(
+      { changeId: protectedPathChange.changeId },
+      manager,
+    );
+    await service.close();
+    const restored = open();
+    if (stage === "review")
+      await assert.rejects(
+        approveBoth(restored, id),
+        errorCode("PROTECTED_PATH"),
+      );
+    const result = await restored.claim(
+      { engineId: "fast", workerId: "worker-a" },
+      worker,
+    );
+    assert.equal(result.task, null);
+    const after = await restored.snapshot();
+    assert.deepEqual(entry(after, id).proposal, before.proposal);
+    assert.ok(
+      after.activity.some(
+        (e) => e.taskId === id && e.action === "protected-path-denied",
+      ),
+    );
+    if (stage === "execute") {
+      assert.equal(entry(after, id).result.error.code, "PROTECTED_PATH");
+      assert.equal(entry(after, id).status.status, "failed");
+      await restored.claim({ engineId: "fast", workerId: "worker-a" }, worker);
+      const again = await restored.snapshot();
+      assert.equal(
+        again.activity.filter((e) => e.action === "protected-path-denied")
+          .length,
+        1,
+      );
+    }
+  });
+}
+
 test("diagnosis cannot report a successful code change and unauthorized workers cannot report", async (t) => {
   const { service } = await fixture(t);
   const { id, claim } = await createAndClaim(service);

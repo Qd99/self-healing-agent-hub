@@ -1,5 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  canOperate,
+  commandFor,
+} from "../apps/console/public/v20/app/commands.js";
+import { renderSettings } from "../apps/console/public/v20/domains/operations/index.js";
 import { createV20Hub } from "./helpers/v20-hub.mjs";
 import { createV20Client } from "../apps/console/public/v20/api/client.js";
 import { existingPath } from "../packages/contract/src/console-p1.mjs";
@@ -26,6 +33,40 @@ function browser(hub) {
   });
   return { api, requests };
 }
+
+test("V20 confirms only the displayed protection change via its authenticated client", async (t) => {
+  const hub = await createV20Hub(t);
+  const { api, requests } = browser(hub);
+  await api.login(hub.token);
+  const file = join(hub.rootDir, "configs/healing-config.example.json");
+  const config = JSON.parse(await readFile(file, "utf8"));
+  config.safety.protectedPaths = ["<infra>/"];
+  await writeFile(
+    join(hub.rootDir, "configs/healing-config.json"),
+    JSON.stringify(config),
+  );
+  const state = { status: "ready", snapshot: await api.read() };
+  const can = (action) => canOperate(state, action);
+  const render = () => renderSettings(state.snapshot, {}, { can, draft: {} });
+  const html = render();
+  assert.match(html, /批准保护清单变更/);
+  assert.match(html, /&lt;infra&gt;/);
+  assert.doesNotMatch(html, /<infra>/);
+  const action = "protectedPathsApprove";
+  const changeId = state.snapshot.protectedPathChange.changeId;
+  assert.ok(html.includes(changeId));
+  assert.throws(() =>
+    commandFor(state, { action, values: { changeId: "stale" } }),
+  );
+  const command = commandFor(state, { action, values: { changeId } });
+  assert.match(command.confirmation, /保护/);
+  state.snapshot = (await api.mutateExisting(action, command.options)).snapshot;
+  assert.equal(requests.at(-1).csrf, true);
+  assert.ok(state.snapshot.safety.protectedPaths.includes("<infra>/"));
+  assert.ok(state.snapshot.safety.protectedPaths.includes(".git"));
+  assert.equal(can(action), false);
+  assert.doesNotMatch(render(), /批准保护清单变更/);
+});
 
 test("V20 uses the current protected Hub endpoints to create, cancel and retry a real isolated task", async (t) => {
   const hub = await createV20Hub(t);

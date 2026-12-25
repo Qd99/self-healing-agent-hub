@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { TextDecoder } from "node:util";
 import {
+  isProtectedEditPath,
   matchesProtectedPath,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
@@ -106,15 +107,7 @@ export function safePath(path, safety = {}) {
     /(^|\/)\.config\/gcloud(\/|$)/.test(lowerPath)
   )
     throw new Error("Protected credential file path");
-  if (
-    matchesProtectedPath(path, [
-      ".gitmodules",
-      ".gitattributes",
-      ".github/workflows/",
-      "Jenkinsfile",
-      ...(safety.protectedPaths ?? []),
-    ])
-  )
+  if (isProtectedEditPath(path, safety.protectedPaths ?? []))
     throw new Error("Protected file path");
   return path;
 }

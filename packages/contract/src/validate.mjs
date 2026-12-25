@@ -114,6 +114,18 @@ function snapshot(value) {
       Array.isArray(value.activity),
   );
   for (const item of value.tasks) task(item);
+  if (value.protectedPathChange !== undefined) {
+    const change = value.protectedPathChange;
+    check(
+      record(change) && text(change.changeId) && /^[a-f0-9]{64}$/.test(change.changeId),
+    );
+    for (const paths of [change.previousPaths, change.protectedPaths])
+      check(
+        Array.isArray(paths) &&
+          paths.length <= 1000 &&
+          paths.every((path) => nonempty(path) && path.length <= 500),
+      );
+  }
   for (const item of value.engines)
     check(record(item) && text(item.id) && text(item.status));
   for (const item of value.activity)
