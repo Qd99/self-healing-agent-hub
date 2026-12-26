@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -135,8 +136,14 @@ async function fixture(t) {
     expire: () => {
       time += options.leaseMs;
     },
-    async restart() {
+    async restart(edit) {
       await service.close();
+      if (edit) {
+        const file = join(options.dataDir, "console-state.json");
+        const state = JSON.parse(await readFile(file, "utf8"));
+        edit(state, state.tasks[0].lease);
+        await writeFile(file, JSON.stringify(state));
+      }
       service = createHealingService(options);
     },
   };
@@ -269,7 +276,7 @@ test("manual tasks cannot borrow a Jenkins lease or log their own budget", async
   assert.deepEqual(events(await f.snapshot()), []);
 });
 
-function submit(f) {
+function submit(f, lintExitCode = 0) {
   return f.service.proposal(
     f.taskId,
     {
@@ -295,7 +302,7 @@ function submit(f) {
         beforeState: {
           commitSha: SHA1,
           summary: JSON.stringify([
-            { id: "lint", exitCode: 0 },
+            { id: "lint", exitCode: lintExitCode },
             { id: "tests", exitCode: 1 },
           ]),
         },
@@ -306,6 +313,23 @@ function submit(f) {
     },
     actor,
   );
+}
+
+for (const failedChecks of [1, 2]) {
+  test(`a candidate must reproduce exactly ${failedChecks} budgeted failure(s)`, async (t) => {
+    const f = await fixture(t);
+    await f.report({ ...started, failedChecks });
+    await f.report({ ...compacted, failedChecks });
+    await f.restart();
+    const before = await f.snapshot();
+    await assert.rejects(submit(f, 2 - failedChecks), {
+      status: 422,
+      code: "EVIDENCE_REQUIRED",
+    });
+    assert.deepEqual(await f.snapshot(), before);
+    const accepted = await submit(f, failedChecks - 1);
+    assert.deepEqual(await submit(f, failedChecks - 1), accepted);
+  });
 }
 
 for (const phase of ["started", "blocked"]) {
@@ -347,6 +371,7 @@ test("the audit remains readable after proposal but neither old nor execute leas
   }
   const { lease } = await f.service.claim(claim, actor);
   assert.equal(lease.phase, "execute");
+  await f.restart();
   await assert.rejects(f.report(started, { leaseId: lease.id }), {
     status: 409,
   });
@@ -354,22 +379,106 @@ test("the audit remains readable after proposal but neither old nor execute leas
   assert.deepEqual(events(await f.snapshot()), records);
 });
 
-test("corrupt persisted budget order fails closed at restart", async (t) => {
+for (const [name, edit] of [
+  ["reversed phases", (_, lease) => lease.contextBudget.reverse()],
+  ["missing budget", (_, lease) => delete lease.contextBudget],
+  [
+    "replaced blocked outcome",
+    (_, lease) => (lease.contextBudget[1] = compacted),
+  ],
+  ["lost terminal", (_, lease) => lease.contextBudget.pop()],
+  [
+    "changed terminal after the start was pruned",
+    (state, lease) => {
+      state.activity = state.activity.slice(0, 1);
+      lease.contextBudget[1] = compacted;
+    },
+  ],
+  [
+    "changed audit stats",
+    (state) => (events(state)[0].contextBudget.files = 1),
+  ],
+]) {
+  test(`restart rejects inconsistent active budget: ${name}`, async (t) => {
+    const f = await fixture(t);
+    await f.report(started);
+    await f.report(blocked);
+    await f.restart(edit);
+    await assert.rejects(f.snapshot(), { code: "STORE_INVALID" });
+  });
+}
+
+test("an old lease without audit IDs can finish but cannot lose its budget", async (t) => {
   const f = await fixture(t);
   await f.report(started);
-  await f.report(compacted);
-  await f.service.close();
-  const file = join(f.options.dataDir, "console-state.json");
-  const state = JSON.parse(await readFile(file, "utf8"));
-  state.tasks[0].lease.contextBudget.reverse();
-  await writeFile(file, JSON.stringify(state));
+  await f.restart((_, lease) => delete lease.budgetAuditIds);
+  await f.report(started);
+  await f.report(blocked);
   await f.restart();
+  await f.report(blocked);
+  assert.equal(events(await f.snapshot()).length, 2);
+  await f.restart((_, lease) => delete lease.contextBudget);
   await assert.rejects(f.snapshot(), { code: "STORE_INVALID" });
 });
 
-test("cancellation prevents replay and new budget events", async (t) => {
+test("a different diagnose lease for the same task and timestamp starts fresh", async (t) => {
   const f = await fixture(t);
   await f.report(started);
+  await f.report(blocked);
+  const leaseId = randomUUID();
+  await f.restart((state, lease) => {
+    state.tasks[0].lease = {
+      id: leaseId,
+      phase: "diagnose",
+      actorId: actor.id,
+      workerId,
+      claimedAt: lease.claimedAt,
+      expiresAt: lease.expiresAt,
+    };
+    const running = state.activity.find((event) => event.action === "running");
+    state.activity.unshift({ ...running, id: randomUUID() });
+  });
+  await f.report(started, { leaseId });
+  await f.report(compacted, { leaseId });
+  await f.restart();
+  const snapshot = await f.snapshot();
+  assert.deepEqual(
+    events(snapshot).map((event) => event.contextBudget),
+    [started, blocked, started, compacted],
+  );
+  assert.ok(!JSON.stringify(snapshot).includes(leaseId));
+});
+
+for (const retained of [0, 1]) {
+  test(`restart tolerates history trimmed to ${retained} budget event(s)`, async (t) => {
+    const f = await fixture(t);
+    await f.report(started);
+    await f.report(blocked);
+    await f.restart(
+      (state) => (state.activity = state.activity.slice(0, retained)),
+    );
+    await f.report(started);
+    await f.report(blocked);
+    await assert.rejects(submit(f), { code: "EVIDENCE_REQUIRED" });
+    assert.equal(events(await f.snapshot()).length, retained);
+  });
+}
+
+async function blockedFixture(t) {
+  const f = await fixture(t);
+  await f.report(started);
+  await f.report(blocked);
+  await f.restart();
+  return f;
+}
+
+const failure = (code, retriable = false) => ({
+  success: false,
+  action: "failed",
+  error: { code, retriable },
+});
+
+async function cancel(f) {
   const [task] = (await f.snapshot()).tasks;
   await f.service.taskAction(
     f.taskId,
@@ -377,8 +486,144 @@ test("cancellation prevents replay and new budget events", async (t) => {
     { expectedRevision: task.revision },
     manager,
   );
+}
+
+for (const result of [
+  { success: true, action: "skipped" },
+  failure("CONTEXT_BUDGET_EXCEEDED", true),
+]) {
+  test(`blocked rejects ${result.success ? "success" : "retriable failure"} even on cancellation and late receipts`, async (t) => {
+    const f = await blockedFixture(t);
+    const body = { ...f.body, result };
+    const complete = () => f.service.complete(f.taskId, body, actor);
+    const ack = () => f.service.acknowledgeCancellation(f.taskId, body, actor);
+    await assert.rejects(complete(), { status: 422 });
+    await cancel(f);
+    await assert.rejects(complete(), { status: 422 });
+    await assert.rejects(ack(), { status: 422 });
+    await f.service.acknowledgeCancellation(f.taskId, f.body, actor);
+    await assert.rejects(complete(), { status: 422 });
+    await assert.rejects(ack(), { status: 422 });
+    const [task] = (await f.snapshot()).tasks;
+    assert.equal(task.status.status, "cancelled");
+    assert.equal(task.result.error.retriable, false);
+  });
+}
+
+for (const code of [
+  "CONTEXT_BUDGET_EXCEEDED",
+  "CONTEXT_BUDGET_BLOCKED_UNCONFIRMED",
+  "CHECK_CLEANUP_UNCERTAIN",
+  "TASK_CANCELLED",
+]) {
+  test(`blocked preserves non-retriable ${code} and its replay`, async (t) => {
+    const f = await blockedFixture(t);
+    const cancelled = code === "TASK_CANCELLED";
+    if (cancelled) await cancel(f);
+    const method = cancelled ? "acknowledgeCancellation" : "complete";
+    const send = () =>
+      f.service[method](f.taskId, { ...f.body, result: failure(code) }, actor);
+    const response = await send();
+    await f.restart();
+    assert.deepEqual(await send(), response);
+    const [task] = (await f.snapshot()).tasks;
+    assert.equal(task.status.status, cancelled ? "cancelled" : "failed");
+    assert.equal(task.result.error.code, code);
+    assert.equal(task.result.error.retriable, false);
+  });
+}
+
+test("expiry after blocked retains the failure without marking it retriable", async (t) => {
+  const f = await blockedFixture(t);
+  f.expire();
+  const [task] = (await f.snapshot()).tasks;
+  assert.equal(task.result.error.code, "LEASE_EXPIRED");
+  assert.equal(task.result.error.retriable, false);
+  await f.service.complete(
+    f.taskId,
+    { ...f.body, result: failure("WORKER_STOPPED") },
+    actor,
+  );
+  assert.equal(
+    (await f.snapshot()).tasks[0].result.error.code,
+    "WORKER_STOPPED",
+  );
+});
+
+test("cancellation prevents replay and new budget events", async (t) => {
+  const f = await fixture(t);
+  await f.report(started);
+  await cancel(f);
   for (const budget of [started, blocked])
     await assert.rejects(f.report(budget), { status: 409 });
+  assert.equal(events(await f.snapshot()).length, 1);
+});
+
+const logStart = {
+  ...started,
+  tokens: 8193,
+  bytes: 8193,
+  maxInputTokens: 20000,
+  oversizedLog: true,
+};
+
+test("log alone triggers above 8192 and both audit messages explain the actual trigger", async (t) => {
+  const f = await fixture(t);
+  await f.report(logStart);
+  await f.restart();
+  await f.report(Object.fromEntries(Object.entries(logStart).reverse()));
+  const final = { ...compacted, maxInputTokens: logStart.maxInputTokens };
+  await f.report(final);
+  await f.restart();
+  await f.report(logStart);
+  const records = events(await f.snapshot());
+  assert.deepEqual(
+    records.map((event) => event.contextBudget),
+    [logStart, final],
+  );
+  for (const record of records) {
+    assert.match(record.message, /日志.*8192/);
+    assert.doesNotMatch(record.message, /90%/);
+  }
+});
+
+test("oversizedLog is an exact started-only flag and part of replay identity", async (t) => {
+  const f = await fixture(t);
+  const both = { ...logStart, maxInputTokens: 9000 };
+  for (const oversizedLog of [false, 1, "true", null, undefined])
+    await assert.rejects(f.report({ ...both, oversizedLog }), { status: 400 });
+  for (const budget of [
+    { ...both, tokens: 8192, bytes: 8192 },
+    { ...both, tokens: { toString: null } },
+    { ...both, rawLog: "private" },
+    {
+      ...compacted,
+      oversizedLog: true,
+      tokens: 8193,
+      bytes: 8193,
+      maxInputTokens: 9000,
+    },
+    { ...blocked, oversizedLog: true, tokens: 8193, bytes: 8193 },
+  ])
+    await assert.rejects(f.report(budget), { status: 400 });
+  await f.report(both);
+  await f.restart();
+  const plain = { ...both };
+  delete plain.oversizedLog;
+  await assert.rejects(f.report(plain), { status: 409 });
+  const [record] = events(await f.snapshot());
+  assert.match(record.message, /tokens.*90%/);
+  assert.match(record.message, /日志.*8192/);
+});
+
+test("a replay cannot add a log trigger to a token-triggered start", async (t) => {
+  const f = await fixture(t);
+  const plain = { ...started, tokens: 8193, bytes: 8193 };
+  await f.report(plain);
+  await f.restart();
+  await assert.rejects(f.report({ ...plain, oversizedLog: true }), {
+    status: 409,
+  });
   assert.equal(events(await f.snapshot()).length, 1);
 });
 

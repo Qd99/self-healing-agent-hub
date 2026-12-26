@@ -446,6 +446,9 @@ export function createWorkerProtocol({
           undefined,
           budget,
         );
+        // Keep the public event IDs on the private lease, never the reverse.
+        if (budget.phase === "started") entry.lease.budgetAuditIds = [];
+        entry.lease.budgetAuditIds?.push(state.activity[0].id);
         return { changed, value };
       });
     },
@@ -519,11 +522,11 @@ export function createWorkerProtocol({
         }
         if (kind === "code-change") requiredEvidence(evidence, entry.safety);
         else diagnosticEvidence(evidence);
-        if (!hasRepairBaseline(entry, evidence))
+        if (!hasRepairBaseline(entry, evidence, reports?.[0].failedChecks))
           fail(
             422,
             "EVIDENCE_REQUIRED",
-            "候选缺少分诊或可复现的基线检查结果。",
+            "候选缺少有效分诊、基线复现证据或失败数与预算不符。",
           );
         const trace = readTrace(body.trace);
         const at = time.toISOString();

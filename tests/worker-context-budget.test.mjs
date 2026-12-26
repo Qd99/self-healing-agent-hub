@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createModelClient } from "../apps/healing-worker/src/model-client.mjs";
-import { boundedCheckLog } from "../apps/healing-worker/src/context-budget.mjs";
+import {
+  boundedCheckLog,
+  prepareModelBody,
+} from "../apps/healing-worker/src/context-budget.mjs";
 import { extractFailurePaths } from "../apps/healing-worker/src/workspace-patch.mjs";
 
 const maxBytes = 192 * 1024;
@@ -166,7 +169,14 @@ test("default budget compacts oversized logs before applying the hard limit", as
   assert.ok(bytes < maxBytes);
   const stats = { ...defaults, failedChecks: 1, files: 0 };
   assert.deepEqual(f.reports, [
-    { ...stats, phase: "started", messages: 3, bytes: raw, tokens: raw },
+    {
+      ...stats,
+      phase: "started",
+      oversizedLog: true,
+      messages: 3,
+      bytes: raw,
+      tokens: raw,
+    },
     { ...stats, phase: "compacted", messages: 2, bytes, tokens: bytes },
   ]);
 });
@@ -228,6 +238,64 @@ for (const phase of ["missing", "started", "compacted", "blocked"]) {
     );
   });
 }
+
+for (const noise of [
+  "PASS error handling\nPASS failed login\nPASS expected value",
+  "lint: 0 errors\nbuild: 0 errors\nunit: 0 failures",
+]) {
+  test(`successful checks cannot displace a compiler diagnostic: ${noise.split("\n")[0]}`, async (t) => {
+    const log = [
+      noise,
+      "a".repeat(3500),
+      "src/cart.ts(7,2): error TS2322: wrong type",
+      "z".repeat(7000),
+    ].join("\n");
+    const excerpt = boundedCheckLog(log);
+    assert.deepEqual(extractFailurePaths([{ ...check, stdout: excerpt }]), [
+      "src/cart.ts",
+    ]);
+    const f = capture(t, { maxInputTokens: 2048, maxMessages: 64 });
+    await f.generate({ failures: [{ ...check, stdout: log }] }, f);
+    assert.match(f.bodies[0], /src\/cart.ts\(7,2\): error TS2322/);
+  });
+}
+
+test("path inference excerpts bound multibyte output and preserve diagnostic context", () => {
+  assert.ok(Buffer.byteLength(boundedCheckLog("中".repeat(8000))) <= 8192);
+  const detail =
+    "checkout in payment validation returned an unexpected error code 42";
+  const noise = "a".repeat(5000);
+  assert.ok(
+    boundedCheckLog([noise, detail, noise].join("\n")).includes(detail),
+  );
+});
+
+test("a blocked summary cannot rewrite the original request", async () => {
+  const body = originalBody({
+    context: [{ content: "x".repeat(2000) }],
+    failures: [{ ...check, stdout: "a".repeat(9000) }],
+  });
+  const request = JSON.parse(body);
+  await assert.rejects(
+    prepareModelBody(request, 1, { maxInputTokens: 1024 }, () => {}),
+    /budget exceeded/,
+  );
+  assert.equal(JSON.stringify(request), body);
+});
+
+test("a single oversized stream below the global threshold is measured before clipping", async (t) => {
+  const f = capture(t);
+  const input = { failures: [{ ...check, stderr: "中".repeat(8193) }] };
+  await f.generate(input, f);
+  assert.deepEqual(
+    f.reports.map((r) => r.phase),
+    ["started", "compacted"],
+  );
+  assert.equal(f.reports[0].oversizedLog, true);
+  assert.equal(f.reports[0].bytes, Buffer.byteLength(originalBody(input)));
+  assert.equal(f.reports[1].bytes, Buffer.byteLength(f.bodies[0]));
+  assert.ok(f.reports[1].bytes < f.reports[0].bytes);
+});
 
 test("long TypeScript locations survive collection and a second wire budget", async (t) => {
   const path = "src/components/checkout/payment/PaymentConfirmationDialog.tsx";

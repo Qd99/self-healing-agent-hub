@@ -22,35 +22,44 @@ function summarize(text, limit) {
   const edge = Math.floor(limit / 4);
   const head = excerpt(text, edge);
   const tail = excerpt(text, edge, true);
-  const details = new Set();
+  const locations = new Set();
+  const other = new Set();
   for (const line of text.split(/\r?\n/)) {
+    if (/^\s*PASS\b/i.test(line)) continue;
+    const location = line.match(
+      /(?:^|\s)\S{1,500}\.\w{1,16}(?:\(\d+,\d+\)|:\d+(?::\d+)?)/,
+    );
+    if (location) {
+      locations.add(line.slice(location.index));
+      if (locations.size === 3) break;
+      continue;
+    }
+    if (other.size === 3 || /\b0\s+(?:errors?|failures?)\b/i.test(line))
+      continue;
     const index = line.search(
       /error|fail|fatal|exception|assert|expected|panic|错误|失败/i,
     );
     if (index < 0) continue;
-    // A compiler's location is usually before the diagnostic keyword.
-    const prefix = line
-      .slice(Math.max(0, index - 540), index)
-      .match(/[^\s]+\.\w+(?:\(\d+,\d+\)|:\d+(?::\d+)?)?:?\s*$/);
-    details.add(
-      index > 48 ? line.slice(index - (prefix?.[0].length ?? 0)) : line,
+    const prefix = excerpt(
+      line.slice(0, index),
+      Math.min(540, limit / 20),
+      true,
     );
-    if (details.size === 3) break;
+    other.add(prefix + line.slice(index));
   }
-  if (!details.size) return head + "[truncated]" + tail;
+  const details = [...locations, ...other].slice(0, 3);
+  if (!details.length) return head + "[truncated]" + tail;
   const room =
     limit -
     logBytes(head + "…\n\n…" + tail) -
-    (details.size - 1) * logBytes("\n");
-  const snippets = [...details].map((line) =>
-    excerpt(line, room / details.size),
-  );
+    (details.length - 1) * logBytes("\n");
+  const snippets = details.map((line) => excerpt(line, room / details.length));
   return head + "…\n" + snippets.join("\n") + "\n…" + tail;
 }
 
 export function boundedCheckLog(output) {
   const text = String(output ?? "");
-  return text.length <= 8192 ? text : summarize(text, 8192);
+  return Buffer.byteLength(text) <= 8192 ? text : summarize(text, 8192);
 }
 
 function compact(failures, available) {
@@ -90,21 +99,31 @@ export async function prepareModelBody(
   const body = JSON.stringify(request);
   const bytes = Buffer.byteLength(body);
   const messages = 2 + checkCount;
+  const snapshot = JSON.parse(body);
+  const input = JSON.parse(snapshot.messages[1].content);
+  const failures = input.failures ?? [];
+  const oversizedLog = failures.some(
+    ({ stdout, stderr }) => stdout?.length > 8192 || stderr?.length > 8192,
+  );
   if (
-    !budgetTriggers({ tokens: bytes, messages, maxInputTokens, maxMessages })
-      .length
+    !budgetTriggers({
+      tokens: bytes,
+      messages,
+      maxInputTokens,
+      maxMessages,
+      oversizedLog,
+    }).length
   )
     return body;
 
   // Work on the measured snapshot across both asynchronous audit writes.
-  const input = JSON.parse(request.messages[1].content);
-  const failures = input.failures ?? [];
   const failedChecks = failures.filter((check) => check.exitCode !== 0).length;
   const files = input.context?.length ?? 0;
   async function audit(phase, tokens, messages) {
     try {
       await onContextBudget({
         phase,
+        ...(phase === "started" && oversizedLog ? { oversizedLog } : {}),
         maxInputTokens,
         maxMessages,
         tokens,
@@ -123,8 +142,8 @@ export async function prepareModelBody(
 
   await audit("started", bytes, messages);
   compact(failures, maxInputTokens - bytes);
-  request.messages[1].content = JSON.stringify(input);
-  const summary = JSON.stringify(request);
+  snapshot.messages[1].content = JSON.stringify(input);
+  const summary = JSON.stringify(snapshot);
   const tokens = Buffer.byteLength(summary);
   const blocked = !(tokens <= maxInputTokens && maxMessages >= 2);
   await audit(blocked ? "blocked" : "compacted", tokens, 2);

@@ -233,13 +233,15 @@ export function budgetLease(state, id, body, identity) {
 }
 
 function validateBudget(budget, entry) {
-  exactFields(budget, budgetFields);
+  const log = budget?.phase === "started" && budget.oversizedLog === true;
+  exactFields(budget, log ? [...budgetFields, "oversizedLog"] : budgetFields);
   const checks = entry.safety.requiredChecks?.length;
   if (
     !checks ||
     !["started", "compacted", "blocked"].includes(budget.phase) ||
     !validContextLimits(budget) ||
     integer(budget.tokens) < 1 ||
+    (log && budget.tokens <= 8192) ||
     budget.bytes !== budget.tokens ||
     integer(budget.failedChecks, checks) < 1
   )
@@ -259,7 +261,7 @@ export function isNewBudgetReport(entry, reports, budget) {
   validateBudget(budget, entry);
   const previous = reports.find((item) => item.phase === budget.phase);
   if (previous) {
-    if (budgetFields.some((key) => previous[key] !== budget[key]))
+    if (!isDeepStrictEqual(previous, budget))
       conflict("同一预算阶段已记录不同的统计。");
     return false;
   }
@@ -277,14 +279,20 @@ export function isNewBudgetReport(entry, reports, budget) {
 }
 
 export function budgetMessage(started, budget) {
-  const reason = budgetTriggers(started).join("、");
+  const triggers = budgetTriggers(started);
+  const limits = triggers.filter((reason) => reason !== "log");
+  const reasons = [];
+  if (limits.length) reasons.push(`${limits.join("、")} 达到或超过 90%`);
+  if (triggers.includes("log"))
+    reasons.push("单个失败日志流超过 8192 个 UTF-16 码元");
   const label = {
     started: "开始压缩",
     compacted: "压缩完成",
     blocked: "压缩后仍超出输入上限，已阻止模型请求",
   }[budget.phase];
   const stats = budgetFields.slice(1).map((key) => `${key}=${budget[key]}`);
-  return `上下文预算触发（${reason} 达到或超过 90%），${label}。${stats.join("，")}。`;
+  if (budget.oversizedLog) stats.push("oversizedLog=true");
+  return `上下文预算触发（${reasons.join("，")}），${label}。${stats.join("，")}。`;
 }
 
 function validateStoredBudget(lease, entry) {
@@ -318,6 +326,10 @@ export function createApprovalGates() {
   ];
 }
 
+function budgetBlocked(lease) {
+  return lease?.contextBudget?.at(-1)?.phase === "blocked";
+}
+
 export function failureResult(entry, code, message, at) {
   const startedAt = entry.status.startedAt ?? at;
   return {
@@ -339,7 +351,7 @@ export function failureResult(entry, code, message, at) {
       completedAt: at,
       durationMs: Math.max(0, Date.parse(at) - Date.parse(startedAt)),
     },
-    error: { code, message, retriable: true },
+    error: { code, message, retriable: !budgetBlocked(entry.lease) },
   };
 }
 
@@ -589,6 +601,15 @@ export function hasSideEffects(result) {
 export function readResult(value, entry, lease, at) {
   const source = object(value);
   if (typeof source.success !== "boolean") invalid();
+  if (
+    budgetBlocked(lease) &&
+    (source.success || source.error?.retriable === true)
+  )
+    fail(
+      422,
+      "EVIDENCE_REQUIRED",
+      "上下文预算已阻止模型请求，只能报告不可重试的失败。",
+    );
   const action = member(source.action, ACTIONS);
   if (
     (source.success && action === "failed") ||
@@ -753,7 +774,7 @@ function repairFindings(entry) {
   ];
 }
 
-export function hasRepairBaseline(entry, evidence) {
+export function hasRepairBaseline(entry, evidence, expectedFailures) {
   const source = entry.task.payload.context.source;
   if (!source) return true;
   if (evidence?.beforeState?.commitSha !== source.commitSha) return false;
@@ -766,17 +787,22 @@ export function hasRepairBaseline(entry, evidence) {
     return false;
   }
   const required = entry.safety.requiredChecks;
-  return (
-    Array.isArray(checks) &&
-    checks.length === required.length &&
-    checks.every(
+  if (
+    !Array.isArray(checks) ||
+    checks.length !== required.length ||
+    !checks.every(
       (check, index) =>
         check?.id === required[index] &&
         Number.isInteger(check.exitCode) &&
         check.exitCode >= 0 &&
         check.exitCode < 125,
-    ) &&
-    checks.some((check) => check.exitCode !== 0)
+    )
+  )
+    return false;
+  const failures = checks.filter((check) => check.exitCode !== 0).length;
+  return (
+    failures > 0 &&
+    (expectedFailures === undefined || failures === expectedFailures)
   );
 }
 
@@ -982,8 +1008,36 @@ export function validateStoredState(state) {
   });
   const tasksById = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
   if (tasksById.size !== state.tasks.length) invalid();
+  const budgetsByEventId = new Map();
+  const legacyByTaskId = new Map();
+  for (const [id, { lease }] of tasksById) {
+    if (lease?.phase !== "diagnose") continue;
+    const ids = lease.budgetAuditIds;
+    if (ids === undefined) {
+      legacyByTaskId.set(id, lease.contextBudget ?? []);
+      continue;
+    }
+    if (ids.length !== lease.contextBudget?.length) invalid();
+    list(ids, 2, (eventId, index) => {
+      if (!UUID.test(eventId) || budgetsByEventId.has(eventId)) invalid();
+      budgetsByEventId.set(eventId, {
+        taskId: id,
+        budget: lease.contextBudget[index],
+      });
+    });
+  }
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
+    // Activity is newest first and older records can be pruned. For leases
+    // predating event IDs, the latest claim bounds the current diagnosis.
+    if (item.action === "running") legacyByTaskId.delete(item.taskId);
+    const match = budgetsByEventId.get(item.id);
+    if (
+      match &&
+      (match.taskId !== item.taskId ||
+        !isDeepStrictEqual(match.budget, item.contextBudget))
+    )
+      invalid();
     if (item.contextBudget !== undefined) {
       const entry = tasksById.get(item.taskId);
       if (
@@ -992,6 +1046,12 @@ export function validateStoredState(state) {
       )
         invalid();
       validateBudget(item.contextBudget, entry);
+      const reports = legacyByTaskId.get(item.taskId);
+      if (
+        reports &&
+        !reports.some((report) => isDeepStrictEqual(report, item.contextBudget))
+      )
+        invalid();
     }
     if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
     text(item.action, 120);

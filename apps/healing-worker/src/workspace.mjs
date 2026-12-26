@@ -318,8 +318,8 @@ export function createWorkspaceEngine(
       records.push({
         id,
         exitCode: result.exitCode,
-        stdout: boundedCheckLog(result.stdout),
-        stderr: boundedCheckLog(result.stderr),
+        stdout: String(result.stdout ?? ""),
+        stderr: String(result.stderr ?? ""),
       });
     }
     return records;
@@ -382,7 +382,11 @@ export function createWorkspaceEngine(
               context: await collectContext(cwd, {
                 configPaths: config.model.contextPaths ?? [],
                 safety,
-                failures,
+                failures: failures.map(({ exitCode, stdout, stderr }) => ({
+                  exitCode,
+                  stdout: boundedCheckLog(stdout),
+                  stderr: boundedCheckLog(stderr),
+                })),
                 git,
                 signal: options.signal,
               }),

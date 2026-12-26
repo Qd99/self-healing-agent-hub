@@ -19,9 +19,11 @@ export function budgetTriggers({
   messages,
   maxInputTokens,
   maxMessages,
+  oversizedLog,
 }) {
   const reasons = [];
   if (tokens * 10 >= maxInputTokens * 9) reasons.push("tokens");
   if (messages * 10 >= maxMessages * 9) reasons.push("messages");
+  if (oversizedLog) reasons.push("log");
   return reasons;
 }

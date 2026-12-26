@@ -167,6 +167,7 @@ export interface ConsoleTask {
 
 export interface ConsoleActivity {
   contextBudget?: {
+    oversizedLog?: true;
     phase: "started" | "compacted" | "blocked";
     maxInputTokens: number;
     maxMessages: number;
