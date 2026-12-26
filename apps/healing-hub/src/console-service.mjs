@@ -460,16 +460,37 @@ export function createHealingService({
     };
   }
   const workerMutation = (actor, operation) => mutate(actor, operation, false);
-  function idempotent(state, command, body, identity, operation) {
+  function previousRequest(state, id, identity) {
+    return state.requests.find(
+      (item) => item.id === id && item.actorId === identity.id,
+    );
+  }
+  async function replayRequest(body, actor, matches) {
+    const identity = actorIdentity(actor);
+    const id = text(body.requestId, 128);
+    const { state, storage } = await store.inspect();
+    const previous = previousRequest(state, id, identity);
+    if (!previous) return;
+    const config = await loadConfig();
+    config.integrations = await integrations();
+    if (!matches(previous, state, config)) return;
+    return {
+      ...previous.result,
+      snapshot: snapshotFor(config, state, now(), storage),
+    };
+  }
+  function idempotent(state, command, body, identity, operation, replayKey) {
     object(body);
     if (body.requestId === undefined) return operation();
     const id = text(body.requestId, 128);
     const fingerprint = commandFingerprint(command, body);
-    const previous = state.requests.find(
-      (item) => item.id === id && item.actorId === identity.id,
-    );
+    const previous = previousRequest(state, id, identity);
     if (previous) {
-      if (previous.command !== command || previous.fingerprint !== fingerprint)
+      if (
+        previous.command !== command ||
+        previous.fingerprint !== fingerprint ||
+        (previous.replayKey && previous.replayKey !== replayKey)
+      )
         fail(
           409,
           "IDEMPOTENCY_CONFLICT",
@@ -485,6 +506,7 @@ export function createHealingService({
       actorId: identity.id,
       command,
       fingerprint,
+      ...(replayKey && { replayKey }),
       result: copy(result.value),
     });
     return { ...result, changed: true };
@@ -676,7 +698,8 @@ export function createHealingService({
   }
   const ciVerification = createCiVerificationService({
     idempotent,
-    clock,
+    replayRequest,
+    clock: now,
     loadConfig,
     integrations,
     mutate,

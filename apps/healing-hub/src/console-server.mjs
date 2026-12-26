@@ -69,7 +69,11 @@ export function createConsoleServer({
     clock,
   });
   const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
-  const issueDrafts=createIssueDraftStore({dataDir:storageRoot,clock});
+  const issueDrafts = createIssueDraftStore({
+    dataDir: storageRoot,
+    clock,
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+  });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});

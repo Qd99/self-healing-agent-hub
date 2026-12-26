@@ -100,7 +100,7 @@ function buildData(number) {
 
 function upstream({ path, tree }) {
   if (path === jobPath + "api/json") {
-    if (tree === "lastStableBuild[number,building,result]")
+    if (tree === "lastStableBuild[number,building,result,timestamp,duration]")
       return Response.json({ lastStableBuild: null });
     if (tree === buildsTree || tree === windowTree)
       return Response.json({ builds: visibleBuilds });
@@ -978,6 +978,39 @@ test("at most three different reads run together while identical requests join",
   } finally {
     release();
   }
+});
+
+test("HTTP replays an expired import without a task or a second Jenkins read", async (t) => {
+  const hub = await connected(t, {
+    clock: () => time + 86_400_000,
+    respond: (call) =>
+      hub.calls.length === 1
+        ? upstream(call)
+        : new Response(null, { status: 503 }),
+  });
+  const send = () =>
+    hub.get(existingOperations.jenkinsImport.path, {
+      method: "POST",
+      body: {
+        sourceId: config.sourceId,
+        buildNumber: 41,
+        requestId: "expired",
+      },
+      headers: { "X-Heal-Csrf": hub.csrf, Origin: hub.base },
+    });
+  const first = await send();
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.equal(receipt.outcome, "ignored");
+  assert.equal(receipt.snapshot.tasks.length, 0);
+  const replay = await send();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), receipt);
+  delete hub.env.TEST_CI_TOKEN;
+  const revoked = await send();
+  assert.equal(revoked.status, 422);
+  assert.equal((await revoked.json()).error.code, "SOURCE_UNAVAILABLE");
+  assert.equal(hub.calls.length, 1);
 });
 
 test("Jenkins workspace reads leave an existing imported task and its ledger untouched", async (t) => {

@@ -3,7 +3,8 @@
  * independent GitHub PR verification workflows for the Healing Hub.
  */
 import { randomUUID } from "node:crypto";
-import { expiredBuild } from "./jenkins-source.mjs";
+import { jenkinsBuildResults } from "../../../packages/contract/src/console-p1.mjs";
+import { expiredBuild, rejectUnverifiedSource } from "./jenkins-source.mjs";
 import { createJenkinsWorkspaceRead } from "./jenkins-workspace-read.mjs";
 import { verificationTarget } from "./github-verification.mjs";
 import {
@@ -16,6 +17,65 @@ import {
   taskFor,
   triggerFingerprint,
 } from "./console-domain.mjs";
+
+const importCommand = "jenkins.import.v1";
+const unverifiedCommand = "jenkins.unverified-source.v1";
+
+function replayKey(body, { project, integrations }) {
+  const { sourceFingerprint, scmScope } = integrations.jenkins;
+  return commandFingerprint(importCommand, {
+    ...body,
+    sourceFingerprint,
+    scmScope,
+    projectId: project.id,
+    repo: project.repo,
+    branch: project.defaultBranch,
+  });
+}
+
+function observedImport(body, scope, { source, result }) {
+  return {
+    ...body,
+    scope,
+    eventId: source?.eventId,
+    commitSha: source?.commitSha,
+    result,
+  };
+}
+
+function matchesReceipt(body, previous, state, config) {
+  const { jenkins } = config.integrations;
+  jenkins.validateImport(body);
+  const { command, replayKey: storedKey, fingerprint, result } = previous;
+  if (
+    (command !== importCommand && command !== unverifiedCommand) ||
+    (storedKey !== undefined && storedKey !== replayKey(body, config))
+  )
+    fail(
+      409,
+      "IDEMPOTENCY_CONFLICT",
+      "此请求标识已用于其他操作或内容，请勿重复使用。",
+    );
+  if (command === unverifiedCommand) {
+    if (!storedKey) return false;
+    rejectUnverifiedSource();
+  }
+  // Keep verifying stored task bindings, including receipts predating replayKey.
+  const matches = (read) =>
+    commandFingerprint(
+      importCommand,
+      observedImport(body, jenkins.sourceFingerprint, read),
+    ) === fingerprint;
+  if (result.taskId) {
+    const source = taskFor(state, result.taskId).task.payload.context.source;
+    return matches({ source });
+  }
+  // Old ignored failures have no stored commit. If no result matches, read Jenkins.
+  return (
+    storedKey !== undefined ||
+    jenkinsBuildResults.some((result) => matches({ result }))
+  );
+}
 
 function registerDelivery(entry, time, duplicate) {
   const source = entry.task.payload.context.source;
@@ -38,6 +98,7 @@ function registerDelivery(entry, time, duplicate) {
 
 export function createCiVerificationService({
   idempotent,
+  replayRequest,
   clock,
   loadConfig,
   integrations,
@@ -69,7 +130,9 @@ export function createCiVerificationService({
     const scope = config.integrations.jenkins.sourceFingerprint;
     const latest = state.jenkinsRecoveries?.[scope] ?? 0;
     const confirmed =
-      read.result === "SUCCESS" ? buildNumber : read.recoveredBy;
+      read.result === "SUCCESS"
+        ? buildNumber
+        : (read.recoveredBy ?? read.priorStableBuild);
     if (confirmed > latest) (state.jenkinsRecoveries ??= {})[scope] = confirmed;
     const recoveredBy = state.jenkinsRecoveries?.[scope];
     const recovered =
@@ -220,10 +283,34 @@ export function createCiVerificationService({
         )
       )
         invalid();
-      const integration = await integrations();
+      if (body.requestId !== undefined) {
+        const receipt = await replayRequest(
+          body,
+          actor,
+          (previous, state, config) =>
+            matchesReceipt(body, previous, state, config),
+        );
+        if (receipt) return receipt;
+      }
+      const { jenkins } = await integrations();
+      const { sourceFingerprint: scope, scmScope } = jenkins;
+      function boundReplayKey(config) {
+        const current = config.integrations.jenkins;
+        if (
+          scope !== current.sourceFingerprint ||
+          scmScope !== current.scmScope
+        )
+          fail(
+            409,
+            "JENKINS_SOURCE_CHANGED",
+            "Jenkins 来源已变更，请重新导入。",
+          );
+        current.validateImport(body);
+        if (body.requestId !== undefined) return replayKey(body, config);
+      }
       let read;
       try {
-        read = await integration.jenkins.readBuild(body);
+        read = await jenkins.readBuild(body);
       } catch (error) {
         if (error.code !== "SCM_PROVENANCE_UNSUPPORTED") throw error;
         await mutate(
@@ -231,7 +318,7 @@ export function createCiVerificationService({
           (state, config, identity, time) =>
             idempotent(
               state,
-              "jenkins.unverified-source.v1",
+              unverifiedCommand,
               { ...body, repo: config.project.repo },
               identity,
               () => {
@@ -243,45 +330,34 @@ export function createCiVerificationService({
                   time.toISOString(),
                   undefined,
                   "warning",
-                  "jenkins.unverified-source.v1",
+                  unverifiedCommand,
                 );
                 return { changed: true, value: {} };
               },
+              boundReplayKey(config),
             ),
           false,
         );
         throw error;
       }
-      return mutate(actor, (state, config, identity, time) => {
-        const scope = integration.jenkins.sourceFingerprint;
-        if (scope !== config.integrations.jenkins.sourceFingerprint)
-          fail(
-            409,
-            "JENKINS_SOURCE_CHANGED",
-            "Jenkins 来源已变更，请重新导入。",
-          );
-        return idempotent(
+      return mutate(actor, (state, config, identity) =>
+        idempotent(
           state,
-          "jenkins.import.v1",
-          {
-            ...body,
-            scope,
-            eventId: read.source?.eventId,
-            commitSha: read.source?.commitSha,
-            result: read.result,
-          },
+          importCommand,
+          observedImport(body, scope, read),
           identity,
           () =>
             registerBuild(
               state,
               config,
               identity,
-              time,
+              clock(),
               body.buildNumber,
               read,
             ),
-        );
-      });
+          boundReplayKey(config),
+        ),
+      );
     },
 
     async verifyResult(id, body, actor) {

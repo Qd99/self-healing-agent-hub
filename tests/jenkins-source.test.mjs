@@ -145,7 +145,7 @@ test("timed failures share one reader with the bound Job and preserve the manual
     [
       "https://ci.example/job/folder/job/build/7/api/json",
       "https://ci.example/job/folder/job/build/api/json?tree=" +
-        encodeURIComponent("lastStableBuild[number,building,result]"),
+        encodeURIComponent("lastStableBuild[number,building,result,timestamp,duration]"),
     ],
   );
   assert.equal(calls[1].method, "GET");
@@ -161,6 +161,44 @@ test("absent duration defaults to zero and no later success gives null", async (
     assert.equal(read.recoveredBy, null);
     assert.equal(read.source.observedAt, new Date(now).toISOString());
   }
+});
+
+test("a prior stable build is evidence for older deliveries only", async () => {
+  const read = await readFixture(
+    { timestamp },
+    {
+      lastStableBuild: { ...success, number: 6 },
+    },
+  );
+  assert.equal(read.recoveredBy, null);
+  assert.equal(read.priorStableBuild, 6);
+});
+
+test("success timestamps must prove completion before recording recovery", async () => {
+  for (const fields of [
+    { timestamp: null },
+    { timestamp: -1 },
+    { timestamp: now + 1 },
+    { timestamp, duration: -1 },
+    { timestamp, duration: "1" },
+    { timestamp, duration: 1235 },
+  ]) {
+    await assert.rejects(readFixture({ ...fields, result: "SUCCESS" }), {
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+    await assert.rejects(
+      readFixture(
+        { timestamp },
+        { lastStableBuild: { ...success, ...fields } },
+      ),
+      { code: "UPSTREAM_UNAVAILABLE" },
+    );
+  }
+  for (const fields of [{}, { timestamp, duration: 1234 }])
+    assert.deepEqual(await readFixture({ ...fields, result: "SUCCESS" }), {
+      outcome: "ignored",
+      result: "SUCCESS",
+    });
 });
 
 test("invalid completion times are rejected before the Job query", async () => {

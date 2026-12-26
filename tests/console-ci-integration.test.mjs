@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -414,6 +415,281 @@ test("a late recovery read cannot reopen an event suppressed by a second replica
   assert.equal((await pending).outcome, "ignored");
   assert.equal((await second.claim(claim, worker)).task, null);
   assert.equal((await service.snapshot()).tasks.length, 0);
+});
+
+test("a replica importing #9 remembers #8 even when #7 later reports #6", async (t) => {
+  const waiting = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const stable = (number) =>
+    Response.json({
+      lastStableBuild: { number, building: false, result: "SUCCESS" },
+    });
+  const options = {
+    integrationsConfig,
+    integrationsEnv: { HEALING_SHARED_STATE: "1" },
+    clock: () => new Date(now),
+  };
+  const { service, rootDir } = await fixture(t, {
+    ...options,
+    integrationsFetch: async (url) => {
+      if (!url.includes("?tree="))
+        return Response.json({ ...build, timestamp: now });
+      waiting.resolve();
+      await resume.promise;
+      return stable(6);
+    },
+  });
+  const newer = structuredClone(build);
+  newer.number = newer.actions[0].buildsByBranchName[
+    "origin/main"
+  ].buildNumber = 9;
+  const second = createHealingService({
+    rootDir,
+    ...options,
+    integrationsFetch: async (url) =>
+      url.includes("?tree=")
+        ? stable(8)
+        : Response.json({ ...newer, timestamp: now }),
+  });
+  t.after(() => second.close());
+  const pending = service.importJenkinsBuild(importRequest, manager);
+  await waiting.promise;
+  try {
+    const fresh = await second.importJenkinsBuild(
+      { sourceId: "ci", buildNumber: 9 },
+      manager,
+    );
+    assert.equal(fresh.outcome, "created");
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await pending).outcome, "ignored");
+  assert.equal(
+    (await service.importJenkinsBuild(importRequest, manager)).outcome,
+    "ignored",
+  );
+  const { tasks, activity } = await second.snapshot();
+  assert.deepEqual(
+    tasks.map((row) => row.task.payload.context.source.buildNumber),
+    [9],
+  );
+  const ignored = activity.filter((row) => row.action === "trigger-ignored");
+  assert.equal(ignored.length, 2);
+  for (const event of ignored) {
+    assert.equal(event.ruleId, "jenkins.recovered.v1");
+    assert.match(event.message, /#7.*#8/);
+  }
+});
+
+test("a future success cannot suppress a real failure or leave recovery evidence", async (t) => {
+  const { service } = await fixture(t, {
+    clock: () => new Date(now),
+    integrationsFetch: async (url) => {
+      if (url.includes("?tree="))
+        return Response.json({ lastStableBuild: null });
+      return Response.json(
+        url.includes("/8/")
+          ? {
+              number: 8,
+              building: false,
+              result: "SUCCESS",
+              timestamp: now,
+              duration: 1,
+            }
+          : { ...build, timestamp: now },
+      );
+    },
+  });
+  await assert.rejects(
+    service.importJenkinsBuild({ sourceId: "ci", buildNumber: 8 }, manager),
+    { code: "UPSTREAM_UNAVAILABLE" },
+  );
+  const result = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(result.outcome, "created");
+  assert.equal(
+    result.snapshot.activity.some((e) => e.action === "trigger-ignored"),
+    false,
+  );
+});
+
+test("the import window and audit use the clock under the shared lock", async (t) => {
+  // Advance one millisecond only when the transaction owns the lock.
+  const { service, rootDir } = await fixture(t, {
+    integrationsEnv: { HEALING_SHARED_STATE: "1" },
+    clock: () =>
+      new Date(
+        existsSync(join(rootDir, ".healing/console-state.lock"))
+          ? now + 1
+          : now,
+      ),
+    integrationsFetch: async (url) =>
+      Response.json(
+        url.includes("?tree=")
+          ? { lastStableBuild: null }
+          : { ...build, timestamp: now - day },
+      ),
+  });
+  const result = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(result.outcome, "ignored");
+  assert.equal(result.snapshot.tasks.length, 0);
+  const event = result.snapshot.activity[0];
+  assert.equal(event.ruleId, "jenkins.expired.v1");
+  assert.equal(event.at, new Date(now + 1).toISOString());
+});
+
+test("persisted receipts replay offline by actor, request and Jenkins binding", async (t) => {
+  const options = structuredClone(integrationsConfig);
+  let data = build;
+  const { service, rootDir } = await fixture(t, {
+    integrationsConfig: options,
+    clock: () => new Date(now),
+    integrationsFetch: async () => Response.json(data),
+  });
+  const send = (target, requestId, actor = manager, fields = {}) =>
+    target.importJenkinsBuild(
+      { ...importRequest, requestId, ...fields },
+      actor,
+    );
+  const created = await send(service, "first");
+  const duplicate = await send(service, "second");
+  data = { ...build, result: "SUCCESS" };
+  const success = await send(service, "success");
+  data = { ...build, actions: [] };
+  const unsupported = { code: "SCM_PROVENANCE_UNSUPPORTED" };
+  await assert.rejects(send(service, "unverified"), unsupported);
+  const before = await service.snapshot();
+  await service.close();
+  let reads = 0;
+  const reopened = createHealingService({
+    rootDir,
+    integrationsConfig: options,
+    integrationsFetch: async () => {
+      reads++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  t.after(() => reopened.close());
+  for (const [id, receipt] of [
+    ["first", created],
+    ["second", duplicate],
+    ["success", success],
+  ]) {
+    const replay = await send(reopened, id);
+    assert.deepEqual(replay, { ...receipt, snapshot: replay.snapshot });
+    assert.equal(replay.snapshot.revision, before.revision);
+    assert.equal(replay.snapshot.tasks[0].triggerEvent.count, 2);
+  }
+  await assert.rejects(send(reopened, "unverified"), unsupported);
+  const conflict = { code: "IDEMPOTENCY_CONFLICT" };
+  await assert.rejects(
+    send(reopened, "first", manager, { buildNumber: 8 }),
+    conflict,
+  );
+  await assert.rejects(
+    send(reopened, "first", manager, { sourceId: "other" }),
+    { code: "SOURCE_UNAVAILABLE" },
+  );
+  assert.equal(reads, 0);
+  await assert.rejects(
+    send(reopened, "first", { id: "other", name: manager.name }),
+    { code: "UPSTREAM_UNAVAILABLE" },
+  );
+  assert.equal(reads, 1);
+  options.jenkins.scmBranch = "origin/replaced";
+  await assert.rejects(send(reopened, "first"), conflict);
+  options.jenkins.scmBranch = integrationsConfig.jenkins.scmBranch;
+  options.jenkins.generation = "2";
+  await assert.rejects(send(reopened, "first"), conflict);
+  await assert.rejects(send(reopened, "unverified"), conflict);
+  assert.equal(reads, 1);
+  assert.equal((await reopened.snapshot()).revision, before.revision);
+});
+
+test("legacy task and success receipts replay from the original evidence fingerprint", async (t) => {
+  const { service, rootDir } = await fixture(t, {
+    integrationsFetch: async (url) =>
+      Response.json(
+        url.includes("/8/")
+          ? { number: 8, building: false, result: "SUCCESS" }
+          : build,
+      ),
+  });
+  const send = (target, buildNumber) =>
+    target.importJenkinsBuild(
+      { sourceId: "ci", buildNumber, requestId: "legacy-" + buildNumber },
+      manager,
+    );
+  const task = await send(service, 7);
+  const recovery = await send(service, 8);
+  await service.close();
+  const file = join(rootDir, ".healing/console-state.json");
+  const state = JSON.parse(await readFile(file, "utf8"));
+  for (const request of state.requests) delete request.replayKey;
+  await writeFile(file, JSON.stringify(state));
+  const reopened = createHealingService({
+    rootDir,
+    integrationsConfig,
+    integrationsFetch: async () => new Response(null, { status: 503 }),
+  });
+  t.after(() => reopened.close());
+  assert.equal((await send(reopened, 7)).taskId, task.taskId);
+  assert.equal((await send(reopened, 8)).message, recovery.message);
+  assert.equal(
+    (await reopened.snapshot()).revision,
+    recovery.snapshot.revision,
+  );
+});
+
+test("changing SCM while a build is in flight cannot bind its receipt to the new source", async (t) => {
+  const options = structuredClone(integrationsConfig);
+  const { service } = await fixture(t, {
+    integrationsConfig: options,
+    integrationsFetch: async () => {
+      options.jenkins.scmRemoteUrls = ["https://git.example/other.git"];
+      return Response.json(build);
+    },
+  });
+  await assert.rejects(
+    service.importJenkinsBuild(
+      { ...importRequest, requestId: "moved" },
+      manager,
+    ),
+    { code: "JENKINS_SOURCE_CHANGED" },
+  );
+  const snapshot = await service.snapshot();
+  assert.equal(snapshot.tasks.length, 0);
+  assert.equal(snapshot.storage.usage.requests.used, 0);
+});
+
+test("concurrent imports with the same requestId still check the observed commit", async (t) => {
+  const pending = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let first = true;
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => {
+      if (!first) return Response.json(build);
+      first = false;
+      pending.resolve();
+      await resume.promise;
+      return new Response(
+        JSON.stringify(build).replaceAll(base, "b".repeat(40)),
+      );
+    },
+  });
+  const send = () =>
+    service.importJenkinsBuild(
+      { ...importRequest, requestId: "race" },
+      manager,
+    );
+  const late = send();
+  await pending.promise;
+  try {
+    assert.equal((await send()).outcome, "created");
+  } finally {
+    resume.resolve();
+  }
+  await assert.rejects(late, { code: "IDEMPOTENCY_CONFLICT" });
+  assert.equal((await service.snapshot()).tasks[0].triggerEvent.count, 1);
 });
 
 test("a proven expired failure is audited without relying on recovery availability", async (t) => {
