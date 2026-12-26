@@ -104,6 +104,12 @@ export interface ConsoleReconciliation {
 
 /** Approval, trace and diff are UI metadata; they do not add values to TaskStatus. */
 export interface ConsoleTask {
+  triggerEvent?: {
+    fingerprint: string;
+    count: number;
+    firstSeenAt: string;
+    lastSeenAt: string;
+  };
   task: SerializedTask;
   findings?: Array<
     {

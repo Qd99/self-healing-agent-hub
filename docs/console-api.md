@@ -126,12 +126,16 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 | PATCH `/rules/:id`                  | `{ enabled: boolean, expectedConfigRevision }`；兼容旧 `expectedRevision`                                |
 | PUT `/monitoring`                   | `{ monitoring: { grafana, datasource, namespaces }, expectedConfigRevision }`；兼容旧 `expectedRevision` |
 | POST `/monitoring/check`            | `{}`；返回 `{ check, monitoring, revision }`，无保存副作用                                               |
-| POST `/integrations/jenkins/builds` | `{ sourceId, buildNumber, requestId? }`；返回 `{snapshot,taskId?,outcome,message}`                       |
+| POST `/integrations/jenkins/builds` | `{ sourceId, buildNumber, requestId? }`；返回 `{snapshot,taskId?,triggerEvent?,outcome,message}`                       |
 | POST `/tasks/:id/verification`      | `{ expectedRevision }`；返回 `{snapshot,verification?,message}`                                          |
 
 ### Jenkins 来源和独立核验
 
 以上两个新接口均要求管理身份和浏览器 CSRF，Worker 令牌无权调用。导入 URL 由配置构造，buildNumber 必须是正整数；同一来源代次/构建编号按事件原子去重，结果 outcome 为 created、duplicate 或 ignored。运行中构建返回冲突，SCM 来源不支持返回 `SCM_PROVENANCE_UNSUPPORTED`。手动 trigger 无法注入 trustedSource。
+
+首次建单及重复投递均返回原始 `taskId` 和 `triggerEvent`，快照的原始任务也保留该记录。指纹 `fingerprint` 来自来源 ID、构建事件 ID、提交与失败结果。事件 ID 包含 Jenkins 地址、Job 路径、来源代次和构建号。每次独立投递增加 `count` 并更新 `lastSeenAt`，保留 `firstSeenAt`、任务版本和审批依据。同一操作者、项目、来源、SCM 绑定与请求内容重放相同 `requestId` 时，新版回执可在上游离线时返回，计数不增加。旧回执缺少任务和提交依据时仍需上游核验。投递时间取 Hub 时钟，`lastSeenAt` 在时钟回拨时不倒退。旧任务从一次投递开始计数，同一构建提交冲突返回 409。任务存在期间始终去重，重试任务不占用事件指纹。
+
+带时间的失败构建按 Jenkins `timestamp + duration`（毫秒，缺少时长按 0）计算完成时间。超过 24 小时，或同一 Job 的 [`lastStableBuild`](https://javadoc.jenkins.io/hudson/model/Job.html#getLastStableBuild()) 证实之后已有成功构建时，记录 `trigger-ignored`，不新建任务。已建单的迟到事件仍关联原任务，保持其状态。明确超窗时不再查询恢复状态。直接导入成功构建也留下恢复记录。Hub 在同一事务中保存来源、Job 和代次对应的最高已确认成功构建号，防止另一个副本晚到的旧响应重新建单。Job 重置构建编号时须同步更新来源代次。无效时间、未来时间和不明确的恢复查询均拒绝。旧 Jenkins 响应缺少 `timestamp` 时保留手动导入兼容路径，只验证来源并去重，无法确认时效和后续恢复。
 
 可信来源在 `task.payload.context.source` 保存 `kind/sourceId/eventId/generation/jobName/buildNumber/buildUrl/repo/branch/commitSha/result/observedAt`。重试保留原 repo、branch、来源与冻结 CI policy。v2 proposal 公开 version、candidate manifest 和稳定 contentHash，字段约束见 [Agent 协议](agent-worker-api.md)。
 
@@ -193,9 +197,13 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 ## 状态持久化与运维
 
-单个进程持有 `console-state.lock`，每次事务同时提交任务/配置与审计：临时文件写入并 sync，再原子 rename。写入失败保留原状态，损坏的状态文件明确报错。状态、临时文件和锁权限限制为服务用户可用；不把数据目录放在公开资源内。
+默认由单个进程持有 `console-state.lock`，每次事务同时提交任务/配置与审计：临时文件写入并 sync，再原子 rename。写入失败保留原状态，损坏的状态文件明确报错。状态、临时文件和锁权限限制为服务用户可用；不把数据目录放在公开资源内。
 
-正常退出使用 `SIGTERM`，服务等待请求并释放写锁。异常终止可能留下锁：先确认旧服务已经退出，备份状态，再移除该目录的 `console-state.lock`。不要在运行中的另一实例持锁时删除它。该版本不支持多个进程共用一个数据目录。
+同一台主机可将所有实例的 `HEALING_SHARED_STATE` 设为 `1`，使用同一版本、相同配置和同一个本地 `HEALING_DATA_DIR`。读写各自在排他锁内重新载入并校验文档，提交后释放。争锁最多等待约 2 秒，超时返回 `503 STORE_LOCKED`，不接管残留锁。要求文件系统支持排他创建和原子替换。不支持网络盘、跨主机副本或跨两个文件的原子提交。会话仍在进程内，浏览器请求需保持会话亲和。
+
+主目录、`advanced/` 和 `issue-drafts/` 各自有锁。首次写入或打开已有状态后，会保留 `console-state.initialized` 标记。备份和恢复应包含每个目录的状态文件和标记。存在标记但没有状态文件时，服务会拒绝初始化空库，防止重复建单。此时应从备份恢复缺失状态。不要删除标记来跳过检查。
+
+正常退出使用 `SIGTERM`，服务等待请求并释放写锁。异常终止可能留下锁。请确认所有实例已经停止并备份状态，再移除残留的 `console-state.lock`。如果提交完成后释放锁失败，已提交的操作仍保留成功回执，当前实例报告存储异常并停止后续写入。先检查状态和锁的归属，再恢复服务。
 
 容量限制为 10,000 任务、50,000 审计记录、50,000 幂等记录、1,000 Worker、32 MiB 状态文件；不会自动清理历史。上线前安排持久卷和备份，长期大规模历史应迁移数据库。
 

@@ -101,6 +101,8 @@ function buildData(number) {
 
 function upstream({ path, tree }) {
   if (path === jobPath + "api/json") {
+    if (tree === "lastStableBuild[number,building,result,timestamp,duration]")
+      return Response.json({ lastStableBuild: null });
     if (tree === buildsTree || tree === windowTree)
       return Response.json({ builds: visibleBuilds });
     if (tree === "lastCompletedBuild[number,building,result]")
@@ -986,6 +988,69 @@ test("at most three different reads run together while identical requests join",
   }
 });
 
+test("HTTP build number mismatch leaves no Git warning or replay receipt", async (t) => {
+  let number = 42;
+  const hub = await connected(t, {
+    respond: () => Response.json(buildData(number)),
+    clock: () => time + 86_400_000,
+  });
+  const send = () =>
+    hub.get(existingOperations.jenkinsImport.path, {
+      method: "POST",
+      body: {
+        sourceId: config.sourceId,
+        buildNumber: 41,
+        requestId: "wrong-number",
+      },
+      headers: { "X-Heal-Csrf": hub.csrf, Origin: hub.base },
+    });
+  const before = await (await hub.get(snapshotPath)).json();
+  const rejected = await send();
+  assert.equal(rejected.status, 502);
+  assert.equal((await rejected.json()).error.code, "BUILD_NUMBER_MISMATCH");
+  const after = await (await hub.get(snapshotPath)).json();
+  assert.equal(after.revision, before.revision);
+  assert.deepEqual(after.activity, before.activity);
+  number = 41;
+  const retry = await send();
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).outcome, "ignored");
+  assert.equal(hub.calls.length, 2);
+});
+
+test("HTTP replays an expired import without a task or a second Jenkins read", async (t) => {
+  const hub = await connected(t, {
+    clock: () => time + 86_400_000,
+    respond: (call) =>
+      hub.calls.length === 1
+        ? upstream(call)
+        : new Response(null, { status: 503 }),
+  });
+  const send = () =>
+    hub.get(existingOperations.jenkinsImport.path, {
+      method: "POST",
+      body: {
+        sourceId: config.sourceId,
+        buildNumber: 41,
+        requestId: "expired",
+      },
+      headers: { "X-Heal-Csrf": hub.csrf, Origin: hub.base },
+    });
+  const first = await send();
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.equal(receipt.outcome, "ignored");
+  assert.equal(receipt.snapshot.tasks.length, 0);
+  const replay = await send();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), receipt);
+  delete hub.env.TEST_CI_TOKEN;
+  const revoked = await send();
+  assert.equal(revoked.status, 422);
+  assert.equal((await revoked.json()).error.code, "SOURCE_UNAVAILABLE");
+  assert.equal(hub.calls.length, 1);
+});
+
 test("Jenkins workspace reads leave an existing imported task and its ledger untouched", async (t) => {
   const hub = await connected(t);
   await writeFile(
@@ -1009,7 +1074,10 @@ test("Jenkins workspace reads leave an existing imported task and its ledger unt
     headers: { "X-Heal-Csrf": hub.csrf, Origin: hub.base },
   });
   assert.equal(imported.status, 200);
-  assert.equal((await imported.json()).outcome, "created");
+  const created = await imported.json();
+  assert.equal(created.outcome, "created");
+  assert.equal(created.triggerEvent.count, 1);
+  assert.equal(created.triggerEvent.fingerprint, created.snapshot.tasks[0].triggerEvent.fingerprint);
   const stateFile = join(hub.rootDir, "data", "console-state.json");
   const before = await readFile(stateFile, "utf8");
   await list(hub);

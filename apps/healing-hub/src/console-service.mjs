@@ -1,3 +1,4 @@
+import { idempotent, previousRequest } from "./console-requests.mjs";
 import { createAdvancedStore } from "./advanced-store.mjs";
 import {
   createObservationBuffer,
@@ -29,7 +30,6 @@ import {
   branchName,
   checkConfigRevision,
   checkRevision,
-  commandFingerprint,
   conflict,
   copy,
   createApprovalGates,
@@ -89,6 +89,7 @@ export function createHealingService({
       "leaseMs must be a positive duration of at most one hour.",
     );
   const store = createConsoleStore({
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
     dataDir: dataDir ?? join(root, ".healing"),
     maxBytes,
     initialState: {
@@ -461,34 +462,19 @@ export function createHealingService({
     };
   }
   const workerMutation = (actor, operation) => mutate(actor, operation, false);
-  function idempotent(state, command, body, identity, operation) {
-    object(body);
-    if (body.requestId === undefined) return operation();
+  async function replayRequest(body, actor, matches) {
+    const identity = actorIdentity(actor);
     const id = text(body.requestId, 128);
-    const fingerprint = commandFingerprint(command, body);
-    const previous = state.requests.find(
-      (item) => item.id === id && item.actorId === identity.id,
-    );
-    if (previous) {
-      if (previous.command !== command || previous.fingerprint !== fingerprint)
-        fail(
-          409,
-          "IDEMPOTENCY_CONFLICT",
-          "此请求标识已用于其他操作或内容，请勿重复使用。",
-        );
-      return { changed: false, value: copy(previous.result) };
-    }
-    if (state.requests.length >= 50000)
-      fail(503, "STORE_FULL", "请求历史已达到存储上限。");
-    const result = operation();
-    state.requests.push({
-      id,
-      actorId: identity.id,
-      command,
-      fingerprint,
-      result: copy(result.value),
-    });
-    return { ...result, changed: true };
+    const { state, storage } = await store.inspect();
+    const previous = previousRequest(state, id, identity);
+    if (!previous) return;
+    const config = await loadConfig();
+    config.integrations = await integrations();
+    if (!matches(previous, state, config)) return;
+    return {
+      ...previous.result,
+      snapshot: snapshotFor(config, state, now(), storage),
+    };
   }
   function route(config, state, type, retryCount) {
     const rule = rulesFor(config, state).find((item) => {
@@ -677,7 +663,8 @@ export function createHealingService({
   }
   const ciVerification = createCiVerificationService({
     idempotent,
-    clock,
+    replayRequest,
+    clock: now,
     loadConfig,
     integrations,
     mutate,

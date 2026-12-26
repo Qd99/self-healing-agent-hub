@@ -19,6 +19,7 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/workbench-observation.mjs": 0,
   "apps/healing-hub/src/workbench-records.mjs": 0,
   "apps/healing-hub/src/advanced-external.mjs": 1,
+  "apps/healing-hub/src/console-requests.mjs": 1,
   "apps/healing-hub/src/advanced-store.mjs": 1,
   "apps/healing-hub/src/autoloop-connector.mjs": 1,
   "apps/healing-hub/src/healing-integrations.mjs": 1,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export class HealingError extends Error {
   constructor(status, code, message) {
@@ -12,9 +13,18 @@ export class HealingError extends Error {
 
 const failure = (code, message) => new HealingError(503, code, message);
 
-/** One process owns the file until close(); every mutation commits as one document. */
+async function statIfPresent(path) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+/** By default the lock lasts until close(); shared stores lock each operation. */
 export function createConsoleStore({
   dataDir,
+  sharedState = false,
   initialState,
   validate,
   migrate = () => {},
@@ -23,8 +33,8 @@ export function createConsoleStore({
 }) {
   const directory = resolve(dataDir);
   const filename = join(directory, "console-state.json");
+  const markerPath = join(directory, "console-state.initialized");
   const lockPath = join(directory, "console-state.lock");
-  const owner = randomUUID();
   let lock;
   let state;
   let initialization;
@@ -33,60 +43,112 @@ export function createConsoleStore({
   let closePromise;
   let bytes = 0;
   let writeFailure = null;
+  let releaseFailure = null;
 
   function storageStatus() {
+    const fault = releaseFailure ?? writeFailure;
     return {
       bytes: { used: bytes, limit: maxBytes },
-      failure: writeFailure && { ...writeFailure },
+      failure: fault && { ...fault },
     };
+  }
+
+  async function acquireLock() {
+    const deadline = performance.now() + 2000;
+    for (;;) {
+      try {
+        lock = { handle: await open(lockPath, "wx", 0o600) };
+        break;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        if (!sharedState || performance.now() >= deadline)
+          throw failure(
+            "STORE_LOCKED",
+            "状态目录已被其他服务锁定。若上次进程异常退出，请确认其已停止后再移除锁文件。",
+          );
+        await delay(10);
+      }
+    }
+    const owner = randomUUID();
+    await lock.handle.writeFile(JSON.stringify({ owner, pid: process.pid }));
+    lock.owner = owner;
+    await lock.handle.sync();
+  }
+
+  async function assertLock() {
+    try {
+      const held = await lock.handle.stat({ bigint: true });
+      const current = await lstat(lockPath, { bigint: true });
+      if (held.dev === current.dev && held.ino === current.ino) {
+        // A failed metadata write can only be cleaned up by file identity.
+        if (lock.owner === undefined) return;
+        const metadata = JSON.parse(await readFile(lockPath, "utf8"));
+        if (metadata?.owner === lock.owner) return;
+      }
+    } catch (error) {
+      if (
+        error.code !== "ENOENT" &&
+        !(sharedState && error instanceof SyntaxError)
+      )
+        throw error;
+    }
+    throw failure("STORE_LOCK_LOST", "状态文件锁已丢失或被替换。");
   }
 
   async function releaseLock() {
     if (!lock) return;
-    const held = lock;
-    lock = undefined;
     try {
-      const metadata = JSON.parse(await readFile(lockPath, "utf8"));
-      if (metadata.owner === owner) await unlink(lockPath);
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        await held.close();
-        throw failure("STORE_CLOSE_ERROR", "无法释放状态文件锁。");
+      try {
+        await assertLock();
+        await unlink(lockPath);
+      } finally {
+        const { handle } = lock;
+        lock = undefined;
+        await handle.close();
       }
+    } catch (error) {
+      if (error.code === "STORE_LOCK_LOST") {
+        if (sharedState) throw error;
+        return;
+      }
+      throw failure("STORE_CLOSE_ERROR", "无法释放状态文件锁。");
     }
-    await held.close();
+  }
+
+  async function finishOperation() {
+    try {
+      await releaseLock();
+    } catch (error) {
+      releaseFailure = { code: error.code, message: error.message };
+      return error;
+    }
+  }
+
+  async function createMarker() {
+    if (sharedState) await assertLock();
+    return open(markerPath, "wx", 0o600);
   }
 
   async function initialize() {
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      await acquireLock();
+      const info = await statIfPresent(filename);
+      const marker = await statIfPresent(markerPath);
+      if (!info && (marker || bytes > 0))
+        throw failure("STORE_READ_ERROR", "持久状态文件丢失，请恢复后再试。");
+      if (info && !info.isFile())
+        throw failure("STORE_INVALID", "持久状态无效。");
+      const contents = info ? await readFile(filename, "utf8") : undefined;
       try {
-        lock = await open(lockPath, "wx", 0o600);
-      } catch (error) {
-        if (error.code === "EEXIST")
-          throw failure(
-            "STORE_LOCKED",
-            "状态目录已被其他服务锁定。若上次进程异常退出，请确认其已停止后再移除锁文件。",
-          );
-        throw error;
-      }
-      await lock.writeFile(JSON.stringify({ owner, pid: process.pid }));
-      await lock.sync();
-      let contents;
-      try {
-        const info = await lstat(filename);
-        if (!info.isFile()) throw failure("STORE_INVALID", "持久状态无效。");
-        contents = await readFile(filename, "utf8");
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-      try {
-        state =
+        const loaded =
           contents === undefined
             ? structuredClone(initialState)
             : JSON.parse(contents);
-        migrate(state);
-        validate(state);
+        migrate(loaded);
+        validate(loaded);
+        if (state && loaded.revision > state.revision) writeFailure = null;
+        state = loaded;
         bytes = contents === undefined ? 0 : Buffer.byteLength(contents);
       } catch {
         throw failure(
@@ -94,16 +156,15 @@ export function createConsoleStore({
           "持久状态无效，请恢复或修复后再启动服务。",
         );
       }
+      if (info && !marker) {
+        const created = await createMarker();
+        await created.close();
+      }
     } catch (error) {
-      await releaseLock().catch(() => {});
+      await finishOperation();
       if (error instanceof HealingError) throw error;
       throw failure("STORE_READ_ERROR", "无法打开持久状态文件。");
     }
-  }
-
-  function ready() {
-    initialization ||= initialize();
-    return initialization;
   }
 
   async function persist(next) {
@@ -120,7 +181,19 @@ export function createConsoleStore({
       await file.sync();
       await file.close();
       file = undefined;
-      await rename(temporary, filename);
+      // Mark before the first rename so a committed file can never look like a new store.
+      const marker = bytes === 0 ? await createMarker() : undefined;
+      try {
+        if (marker) await marker.close();
+        if (sharedState) await assertLock();
+        await rename(temporary, filename);
+      } catch (error) {
+        if (marker) {
+          await assertLock();
+          await unlink(markerPath);
+        }
+        throw error;
+      }
       temporary = undefined;
       // Rename is the commit point. A later directory-sync failure must never
       // make memory disagree with the document that was already committed.
@@ -144,26 +217,50 @@ export function createConsoleStore({
     }
   }
 
-  function serialize(operation) {
+  function serialize(kind, operation) {
     if (closing)
       return Promise.reject(failure("STORE_CLOSED", "管理服务已关闭。"));
     const pending = queue.then(async () => {
-      await ready();
-      return operation();
+      if (!sharedState) {
+        initialization ||= initialize();
+        await initialization;
+        return operation();
+      }
+      if (kind === "transact" && releaseFailure)
+        throw failure(
+          "STORE_WRITE_ERROR",
+          "状态锁释放异常，请检查锁并重启服务。",
+        );
+      await initialize();
+      const before = state;
+      let result;
+      try {
+        result = await operation();
+      } catch (error) {
+        await finishOperation();
+        throw error;
+      }
+      const releaseError = await finishOperation();
+      if (releaseError) {
+        // Only a successful rename replaces state during the operation.
+        if (state === before) throw releaseError;
+        result.storage = storageStatus();
+      }
+      return result;
     });
     queue = pending.catch(() => {});
     return pending;
   }
 
   return {
-    read: () => serialize(() => structuredClone(state)),
+    read: () => serialize("read", () => structuredClone(state)),
     inspect: () =>
-      serialize(() => ({
+      serialize("inspect", () => ({
         state: structuredClone(state),
         storage: storageStatus(),
       })),
     transact: (operation) =>
-      serialize(async () => {
+      serialize("transact", async () => {
         try {
           const next = structuredClone(state);
           const outcome = await operation(next);
@@ -188,10 +285,7 @@ export function createConsoleStore({
     close() {
       if (closePromise) return closePromise;
       closing = true;
-      closePromise = queue.then(async () => {
-        if (initialization) await initialization.catch(() => {});
-        await releaseLock();
-      });
+      closePromise = queue.then(releaseLock);
       return closePromise;
     },
   };

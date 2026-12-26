@@ -66,9 +66,14 @@ function validate(state) {
     )
       invalid();
 }
-export function createIssueDraftStore({ dataDir, clock = Date.now }) {
+export function createIssueDraftStore({
+  dataDir,
+  clock = Date.now,
+  sharedState = false,
+}) {
   const store = createConsoleStore({
     dataDir: join(dataDir, "issue-drafts"),
+    sharedState,
     maxBytes: 2 * 1024 * 1024,
     initialState: { schemaVersion: 1, revision: 0, drafts: [], effects: [] },
     validate,
