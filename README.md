@@ -107,6 +107,8 @@ npm run worker -- --config configs/healing-worker.json --once
 
 ## 验证与构建
 
+用 `npm run eval:gate -- --self-test --report behavior.json` 在本机执行一次离线配对评估。报告路径须为空。真实评估的受信运行环境、隐藏集权限和接受条件见[行为评估门禁](docs/behavior-eval.md)。
+
 独立 QA 可通过 `npm run workbench:advanced -- --config qa.json --test-retention report.json` 提交生成测试。Hub 按新增覆盖和新增杀死的变异体比例决定是否留存，并记录 CI 时长告警。配置、阈值审批和回执见[生成测试留存](docs/test-retention.md)。
 
 ```bash
