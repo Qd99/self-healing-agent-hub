@@ -147,7 +147,16 @@ test("only a canonical structured receipt completes a known received report and 
   assert.equal(find(snapshot, taskId).result, undefined);
   const html = renderWorkers(snapshot, {});
   assert.match(html, /回执.*已核验|已核验.*回执|报告.*已核验|已核验.*报告|已验证.*报告/);
-  assert.ok(!JSON.stringify(await f.state()).includes(receiptEvent.detail), "do not persist raw document receipt details");
+  const rawMarkers = ["documentIdSha256", "contentSha256",
+    ...docs.flatMap(({ documentIdSha256, contentSha256 }) => [documentIdSha256, contentSha256])];
+  const hasRawDocumentEvidence = (value) => rawMarkers.some((marker) => JSON.stringify(value).includes(marker));
+  const escapedCanary = { detail: receiptEvent.detail };
+  assert.equal(JSON.stringify(escapedCanary).includes(receiptEvent.detail), false, "old check misses escaped raw receipt");
+  assert.equal(hasRawDocumentEvidence(escapedCanary), true);
+  assert.equal(hasRawDocumentEvidence({ detail: JSON.parse(receiptEvent.detail) }), true);
+  assert.equal(hasRawDocumentEvidence(terminal), false);
+  for (const output of [await f.state(), snapshot, html])
+    assert.equal(hasRawDocumentEvidence(output), false, "do not retain or render raw document receipt details");
   assert.ok(!JSON.stringify(await f.state()).includes(docs[0].contentSha256));
   assert.ok(!JSON.stringify(snapshot).includes(docs[0].documentIdSha256));
 
@@ -160,8 +169,15 @@ test("only a canonical structured receipt completes a known received report and 
   assert.equal(f.reads.filter((r) => r.path === "/v1/events/101").length, readCount, "verified terminal stops further event reads");
   assert.deepEqual(find(await f.state(), taskId), saved, "terminal proof and revision are immutable");
   assert.equal(f.posted.length, 1);
-  await assert.rejects(() => f.action(taskId, "retry", { expectedRevision: saved.revision, requestId: randomUUID() }));
-  await assert.rejects(() => f.action(taskId, "cancel", { expectedRevision: saved.revision, requestId: randomUUID() }));
+  const rejected = { status: 409, code: "STATE_CONFLICT", message: "只读报告已核验，不可重派或撤回。" };
+  for (const action of ["retry", "cancel"]) {
+    await assert.rejects(() => f.action(taskId, action, { expectedRevision: saved.revision, requestId: randomUUID() }), rejected);
+    await assert.rejects(() => f.action(taskId, action, { expectedRevision: saved.revision - 1, requestId: randomUUID() }),
+      { status: 409, code: "STATE_CONFLICT", message: "任务已更新，请刷新后重试。" });
+  }
+  const unrelatedError = () => Promise.reject(new TypeError("合成无关错误"));
+  await assert.rejects(unrelatedError);
+  await assert.rejects(() => assert.rejects(unrelatedError, rejected), { name: "AssertionError" });
   assert.deepEqual(find(await f.state(), taskId), saved);
 });
 
@@ -364,6 +380,42 @@ test("one source run cannot create two completed report receipts", async (t) => 
   assert.equal(find(stored, two).status.status, "pending");
   assert.deepEqual(find(stored, one), first);
   assert.equal(f.posted.length, 2);
+});
+
+test("coalesced native events sharing the same run and receipt only complete the matching task", { timeout: 60000 }, async (t) => {
+  const f = await fixture(t);
+  const oneBody = request(), twoBody = request();
+  const one = (await f.trigger(oneBody)).taskId, two = (await f.trigger(twoBody)).taskId;
+  // A coalesced native run can appear in both event outcomes, with the very same Result.events receipt.
+  const nativeRun = run([receipt(f.posted[0])], "done", 778);
+  keepPlainHealth(f, (seq) => outcome(seq, [nativeRun]));
+  await f.tick();
+  const first = find(await f.state(), one);
+  assert.equal(first.engineDispatch.mappingStatus, "completed");
+  assert.equal(first.engineDispatch.terminal.receiptId, nativeRun.events[0].id);
+  const assertOnlyOneComplete = async () => {
+    const state = await f.state(), second = find(state, two);
+    assert.deepEqual(find(state, one), first);
+    assert.equal(second.status.status, "pending");
+    assert.equal(second.engineDispatch.mappingStatus, "received");
+    assert.equal(second.engineDispatch.terminal, undefined);
+    assert.equal(reportFor(await f.snapshot(), two).receipt, undefined);
+    assert.equal(state.tasks.filter((r) => r.engineDispatch.mappingStatus === "completed").length, 1);
+  };
+  await assertOnlyOneComplete();
+  for (const [body, taskId] of [[oneBody, one], [twoBody, two]])
+    assert.equal((await f.trigger(body)).taskId, taskId);
+  f.set(10000); await f.tick();
+  await assertOnlyOneComplete();
+  assert.equal(f.reads.filter((r) => r.path === "/v1/events/101").length, 1);
+  assert.equal(f.reads.filter((r) => r.path === "/v1/events/102").length, 2);
+  assert.equal(f.posted.length, 2);
+  // Retain the unresolved second task's slot until trustworthy matching evidence; it cannot be released by another receipt.
+  for (let i = 0; i < 49; i++) await f.trigger();
+  assert.equal((await f.state()).tasks.filter((r) => r.engineDispatch.mappingStatus !== "completed").length, 50);
+  await assert.rejects(f.trigger, expectBackpressure);
+  assert.equal(f.posted.length, 51);
+  await assertOnlyOneComplete();
 });
 
 test("report completion cannot be visible before the terminal transaction commits", async (t) => {
