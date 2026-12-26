@@ -435,6 +435,16 @@ for (const [name, edit] of [
   });
 }
 
+test("an expired lease cannot lose its blocked decision before a late receipt", async (t) => {
+  const f = await fixture(t);
+  await f.report(started);
+  await f.report(blocked);
+  f.expire();
+  assert.equal((await f.snapshot()).tasks[0].status.status, "failed");
+  await f.restart((state) => delete state.tasks[0].terminalLease.contextBudget);
+  await assert.rejects(f.snapshot(), { code: "STORE_INVALID" });
+});
+
 test("a legacy lease with audit IDs can finish after the start was pruned", async (t) => {
   const f = await fixture(t);
   await f.report(started);

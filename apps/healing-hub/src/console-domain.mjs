@@ -1010,7 +1010,8 @@ export function validateStoredState(state) {
   const tasksById = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
   if (tasksById.size !== state.tasks.length) invalid();
   const pendingBudgets = new Map();
-  for (const [id, { lease }] of tasksById) {
+  for (const [id, entry] of tasksById) {
+    const lease = entry.lease ?? entry.terminalLease;
     if (lease?.phase === "diagnose")
       pendingBudgets.set(id, lease.contextBudget?.slice() ?? []);
   }
