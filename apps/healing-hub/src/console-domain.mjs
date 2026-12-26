@@ -663,6 +663,12 @@ export function readResult(value, entry, lease, at) {
       message: text(error.message ?? "执行器已报告失败。", 1000),
       retriable: error.retriable === true,
     };
+    if (result.error.code === "REPAIR_SCOPE_DENIED") {
+      result.logs = [];
+      result.evidence = readEvidence({});
+      result.error.message = "执行器已拒绝超出修复策略的操作。";
+      result.error.retriable = false;
+    }
   }
   return result;
 }

@@ -36,6 +36,29 @@ test("strict config resolves private tokens, absolute paths and disabled publish
   assert.equal(c.publish.enabled, false);
   assert.equal(JSON.stringify(readiness(c)).includes("secret"), false);
 });
+test("omitting publication settings leaves the Worker read-only even with a GitHub token", () => {
+  const config = input();
+  delete config.publish;
+  const resolved = resolveConfig(config, { env });
+  assert.equal(resolved.publish.enabled, false);
+  assert.equal(readiness(resolved).publishingEnabled, false);
+});
+test("command arguments must survive UTF-8 transport to the check process", () => {
+  const c = input();
+  c.checks.commands.test.push("测试🧪");
+  assert.equal(resolveConfig(c, { env }).checks.commands.test.at(-1), "测试🧪");
+  for (const invalid of ["\ud800", "\udfff"]) {
+    const config = input();
+    config.checks.commands.test.push(invalid);
+    assert.throws(() => resolveConfig(config, { env }));
+    const prep = input();
+    prep.checks.prepare = { argv: ["npm", invalid] };
+    assert.throws(() => resolveConfig(prep, { env }));
+    const image = input();
+    image.checks.image = invalid + image.checks.image;
+    assert.throws(() => resolveConfig(image, { env }));
+  }
+});
 test("model context budgets have bounded defaults and reject invalid overrides", () => {
   const resolved = (contextBudget) => {
     const c = input();

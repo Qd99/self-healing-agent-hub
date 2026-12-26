@@ -12,6 +12,7 @@ const PROPOSAL_REJECTIONS = new Map([
       "EVIDENCE_REQUIRED",
       "UNSAFE_CHANGE",
       "PROTECTED_PATH",
+      "REPAIR_SCOPE_DENIED",
       "UNAPPROVED_CHANGE",
     ]),
   ],

@@ -4,6 +4,7 @@
  */
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { assertEdit, assertFiles } from "./repair-scope.mjs";
 import { createHash } from "node:crypto";
 import {
   MAX_PATCH,
@@ -46,8 +47,7 @@ export async function collectContext(
     await regularAncestors(cwd, path);
     const value = await readFile(join(cwd, path));
     size += value.length;
-    if (size > 128 * 1024)
-      throw new Error("Model context byte limit exceeded");
+    if (size > 128 * 1024) throw new Error("Model context byte limit exceeded");
     included.add(path);
     result.push({ path, content: textFile(value) });
   }
@@ -83,6 +83,7 @@ export async function applyChanges(cwd, changes, safety) {
     new Set(changes.map((c) => c.path)).size !== changes.length
   )
     throw new Error("Invalid change count or duplicate paths");
+  assertFiles(safety.repairPolicy, changes);
   for (const { path, content } of changes) {
     safePath(path, safety);
     await regularAncestors(cwd, path);
@@ -111,15 +112,7 @@ export async function measureCandidate(cwd, base, safety, git, signal) {
   const renameParts = (
     await git(
       cwd,
-      [
-        "diff",
-        "--cached",
-        "--find-renames",
-        "--name-status",
-        "-z",
-        base,
-        "--",
-      ],
+      ["diff", "--cached", "--find-renames", "--name-status", "-z", base, "--"],
       signal,
     )
   ).split("\0");
@@ -136,6 +129,7 @@ export async function measureCandidate(cwd, base, safety, git, signal) {
   for (let i = 0; i < parts.length - 1; i += 2) {
     if (!["A", "M", "D"].includes(parts[i]))
       throw new Error("Unsupported change type");
+    assertEdit(safety.repairPolicy, parts[i + 1]);
     changed.push({ status: parts[i], path: safePath(parts[i + 1], safety) });
   }
   if (!changed.length || changed.length > (safety.maxFilesPerFix ?? 5))
@@ -196,9 +190,7 @@ export async function measureCandidate(cwd, base, safety, git, signal) {
     }
     if (old)
       textFile(
-        Buffer.from(
-          await git(cwd, ["show", `${base}:${change.path}`], signal),
-        ),
+        Buffer.from(await git(cwd, ["show", `${base}:${change.path}`], signal)),
       );
     files.push({ path: change.path, mode, content });
     const perFile = await git(

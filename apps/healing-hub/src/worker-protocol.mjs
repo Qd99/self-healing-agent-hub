@@ -9,7 +9,14 @@ import {
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
 import { taskProtection } from "./protected-paths.mjs";
-import { approvedKnowledge } from "./advanced-model.mjs";
+import { repairPolicyFor } from "./repair-policy.mjs";
+import {
+  auditScopeDenial,
+  binding,
+  claimScopeDenied,
+  denyRepairScope,
+} from "./repair-scope.mjs";
+import { approvedKnowledge, projectScope } from "./advanced-model.mjs";
 import {
   ROUTE_ACTIONS,
   actionDiff,
@@ -175,7 +182,7 @@ export function createWorkerProtocol({
           )
             invalid();
           const at = time.toISOString();
-          const registered = state.workers.find(
+          let registered = state.workers.find(
             (item) =>
               item.workerId === workerId &&
               item.actorId === identity.id &&
@@ -185,12 +192,13 @@ export function createWorkerProtocol({
           else {
             if (state.workers.length >= 1000)
               fail(503, "STORE_FULL", "执行器注册记录已达到存储上限。");
-            state.workers.push({
+            registered = {
               workerId,
               actorId: identity.id,
               engineId,
               lastSeenAt: at,
-            });
+            };
+            state.workers.push(registered);
             audit(
               state,
               "worker-connected",
@@ -199,11 +207,25 @@ export function createWorkerProtocol({
               at,
             );
           }
+          const policy = repairPolicyFor(state, project);
+          const scope = { state, project, identity, at, audit };
+          const denied = claimScopeDenied(scope, {
+            registered,
+            repo,
+            branch,
+            body,
+            filters,
+            policy,
+          });
+          if (denied) return denied;
+          delete registered.lastScopeDenial;
+          const owner = projectScope(project);
           const candidates = [...state.tasks]
             .reverse()
             .filter(
               (task) =>
                 task.engineId === engineId &&
+                (!task.projectScope || task.projectScope === owner) &&
                 (repo === undefined || task.task.payload.repo === repo) &&
                 (branch === undefined || task.task.payload.branch === branch) &&
                 (!filters.actions ||
@@ -245,14 +267,23 @@ export function createWorkerProtocol({
           let entry;
           for (const candidate of candidates) {
             if (candidate.task.payload.repo !== config.project.repo) continue;
-            if (candidate.executionPhase === "execute") {
-              const denial = denyProtectedEdit(
-                state,
-                candidate,
-                identity,
-                at,
-                "执行",
-              );
+            const executing = candidate.executionPhase === "execute";
+            if (executing || proposalKind(candidate) === "code-change") {
+              if (
+                policy !== undefined &&
+                !filters.sourceKinds?.includes("jenkins") &&
+                proposalKind(candidate) === "code-change"
+              )
+                continue;
+              const denial =
+                (executing
+                  ? denyProtectedEdit(state, candidate, identity, at, "执行")
+                  : undefined) ??
+                denyRepairScope({
+                  ...scope,
+                  entry: candidate,
+                  phase: executing ? "执行" : "诊断",
+                });
               if (denial) {
                 const { code, message } = denial.value;
                 candidate.result = failureResult(candidate, code, message, at);
@@ -347,6 +378,10 @@ export function createWorkerProtocol({
               },
             };
           }
+          const repairPolicy =
+            proposalKind(entry) === "code-change" ? policy : undefined;
+          if (repairPolicy && entry.executionPhase === "diagnose")
+            entry.repairBinding = binding(project, repairPolicy);
           entry.lease = {
             id: randomUUID(),
             phase: entry.executionPhase,
@@ -384,6 +419,7 @@ export function createWorkerProtocol({
               safety: {
                 ...copy(entry.safety),
                 ...taskProtection(state, entry),
+                ...(repairPolicy ? { repairPolicy } : {}),
               },
               rule: copy(entry.routingRule),
               monitoring: monitoringFor(config, state),
@@ -540,6 +576,17 @@ export function createWorkerProtocol({
             body,
           );
           if (denial) return denial;
+          const outOfScope = denyRepairScope({
+            state,
+            project: config.project,
+            entry,
+            identity,
+            at: time.toISOString(),
+            audit,
+            phase: "提交",
+            submission: body,
+          });
+          if (outOfScope) return outOfScope;
         }
         let summary, diff, evidence;
         if (candidate) {
@@ -685,6 +732,12 @@ export function createWorkerProtocol({
         validateCompletionBinding(entry, body, lease);
         const at = time.toISOString();
         const result = readResult(body.result, entry, lease, at);
+        if (!result.success && result.error.code === "REPAIR_SCOPE_DENIED")
+          auditScopeDenial(
+            { state, project: config.project, identity, at, audit },
+            "执行器已拒绝超出修复策略的操作。",
+            id,
+          );
         const interrupted = late || entry.cancellationRequested;
         // Interrupted reports record facts only; they never authorize or resume an action.
         if (!interrupted) validateSuccessfulResult(result, entry, lease);

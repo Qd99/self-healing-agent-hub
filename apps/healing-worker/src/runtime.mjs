@@ -1,4 +1,10 @@
-import { BUDGET_FAILURES } from "./context-budget.mjs";
+import { failureReason, stopReason } from "./failure-reason.mjs";
+import {
+  assertRepairScope,
+  assertSamePolicy,
+  assertFiles,
+  denyRepairScope,
+} from "./repair-scope.mjs";
 import { randomUUID } from "node:crypto";
 import { isDefinitiveProposalRejection } from "./hub-client.mjs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,155 +14,32 @@ import {
   normalizeCandidateV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
-const FAILURE_REASONS = new Map([
-  ...["Protected file path", "Protected credential file path"].map(
-    (message) => [
-      message,
-      [
-        "PROTECTED_PATH",
-        "Worker stopped because a protected path was requested.",
-      ],
-    ],
-  ),
-  ...BUDGET_FAILURES,
-  [
-    "Proposal rejected",
-    [
-      "PROPOSAL_REJECTED",
-      "The Hub definitively rejected this saved proposal; work has stopped without regeneration.",
-    ],
-  ],
-  [
-    "Base branch moved",
-    [
-      "BASE_MOVED",
-      "The target branch moved from the fixed source commit; import a new task.",
-    ],
-  ],
-  [
-    "Model supplied no changes",
-    [
-      "MODEL_NO_CANDIDATE",
-      "The model returned no candidate changes. Review the reproduced failure and the configured source context.",
-    ],
-  ],
-  [
-    "Could not reproduce baseline failure",
-    [
-      "BASELINE_NOT_REPRODUCED",
-      "Trusted checks could not reproduce the source failure; no repair was proposed.",
-    ],
-  ],
-  [
-    "Invalid Hub findings require manual triage",
-    [
-      "TRIAGE_INPUT_INVALID",
-      "The Hub findings are invalid or inconsistent with the source. Manual triage is required.",
-    ],
-  ],
-  [
-    "Baseline evidence exceeds Hub limit",
-    [
-      "BASELINE_EVIDENCE_TOO_LARGE",
-      "The complete baseline exceeds the Hub evidence limit. Review the required check names.",
-    ],
-  ],
-  [
-    "Baseline execution requires manual triage",
-    [
-      "TRIAGE_MANUAL_REQUIRED",
-      "worker.baseline-execution-error.v1: Baseline check execution was abnormal. Manual triage is required. No model was called.",
-    ],
-  ],
-  [
-    "Docker check could not start",
-    [
-      "CHECK_RUNNER_UNAVAILABLE",
-      "The Docker check runner could not start; prepare Docker and the pinned image.",
-    ],
-  ],
-  [
-    "Candidate required checks failed",
-    ["CHECKS_FAILED", "The candidate failed required trusted checks."],
-  ],
-  [
-    "Unregistered required check",
-    [
-      "CHECK_NOT_CONFIGURED",
-      "A required check is missing from the trusted command registry.",
-    ],
-  ],
-  ...[
-    "Check modified workspace files or Git metadata",
-    "Check changed candidate",
-    "Check changed approved candidate",
-  ].map((m) => [
-    m,
-    [
-      "CHECK_MODIFIED_WORKSPACE",
-      "A check modified workspace files or Git metadata; the candidate was rejected.",
-    ],
-  ]),
-  ...[
-    "Approved artifact unavailable",
-    "Artifact identity mismatch",
-    "Prepared candidate mismatch",
-    "Missing, tampered or stale candidate artifact",
-    "Candidate artifact content mismatch",
-    "Invalid or stale candidate identity",
-  ].map((m) => [
-    m,
-    [
-      "CANDIDATE_INVALID",
-      "The saved candidate is missing, damaged, or different from the approved proposal; publication was stopped.",
-    ],
-  ]),
-  [
-    "Publishing disabled",
-    ["PUBLISH_DISABLED", "Publication is disabled in worker configuration."],
-  ],
-  [
-    "Lease is no longer active",
-    [
-      "LEASE_STOPPED",
-      "The lease expired or became uncertain; work was stopped before further publication.",
-    ],
-  ],
-  [
-    "Cancellation requested",
-    [
-      "TASK_CANCELLED",
-      "The Hub requested cancellation; active work has stopped.",
-    ],
-  ],
-  [
-    "Unsupported claim",
-    [
-      "CLAIM_UNSUPPORTED",
-      "The claimed task does not match the configured repository, branch, source, or action.",
-    ],
-  ],
-]);
-function failureReason(error, known) {
-  if (known.uncertain || (known.intent && !known.pr))
-    return {
-      code: "PUBLICATION_UNCERTAIN",
-      message:
-        "A publication request may have changed GitHub; manual reconciliation is required before retrying.",
-      retriable: false,
-    };
-  if (error?.code === "CONTEXT_BUDGET_BLOCKED_UNCONFIRMED")
-    return {
-      code: error.code,
-      message: "上下文压缩后仍超限，且预算记录未获确认。已停止模型请求。",
-      retriable: false,
-    };
-  const [code, message] = FAILURE_REASONS.get(error?.message) ?? [
-    "WORKER_STOPPED",
-    "Worker stopped; inspect protected local state and reconcile known publication facts before retrying.",
-  ];
-  return { code, message, retriable: false };
+
+// The ordered check lists are part of the v2 proposal hash. The policy may
+// allow more commands than the ones required for this particular repair.
+function assertCheckEvidence(required, evidence) {
+  if (
+    !same(evidence?.testsRun, required) ||
+    !same(evidence?.checksPass, required) ||
+    !same(evidence?.checksFail, [])
+  )
+    denyRepairScope();
 }
+
+function executionEvidence(required, approved, replay) {
+  if (!required) return approved;
+  assertCheckEvidence(required, replay);
+  const { testsRun, checksPass, checksFail, afterState = null } = replay;
+  if (!same(afterState, approved.afterState)) denyRepairScope();
+  return structuredClone({
+    beforeState: approved.beforeState,
+    afterState,
+    testsRun,
+    checksPass,
+    checksFail,
+  });
+}
+
 export function createWorkerRuntime(
   config,
   {
@@ -190,7 +73,7 @@ export function createWorkerRuntime(
   const failure = (known = {}, evidence = {}, error) => ({
     success: false,
     action: "failed",
-    evidence,
+    evidence: stopReason(error) === "REPAIR_SCOPE_DENIED" ? {} : evidence,
     logs: [],
     error: failureReason(error, known),
     ...(known.commit || known.pr || known.files
@@ -293,9 +176,11 @@ export function createWorkerRuntime(
       return {
         status: "rejected",
         reason:
-          error.code === "PROTECTED_PATH"
-            ? "Protected file path"
-            : "Proposal rejected",
+          error.code === "REPAIR_SCOPE_DENIED"
+            ? error.code
+            : error.code === "PROTECTED_PATH"
+              ? "Protected file path"
+              : "Proposal rejected",
       };
     }
   }
@@ -454,6 +339,7 @@ export function createWorkerRuntime(
           sourceKinds: ["jenkins"],
           candidateVersions: [2],
           triageVersion: 1,
+          repairPolicyVersion: 1,
           phases: config.publish.enabled
             ? ["diagnose", "execute"]
             : ["diagnose"],
@@ -586,6 +472,21 @@ export function createWorkerRuntime(
       let prepared,
         proposalUncertain = false;
       try {
+        const publish = claim.lease.phase === "execute";
+        const policy = structuredClone(claim.context?.safety?.repairPolicy);
+        if (publish) assertSamePolicy(record.proposalPolicy, policy);
+        assertRepairScope(config, claim, {
+          publish,
+          artifact: publish ? record.artifact : undefined,
+        });
+        const required = policy && [...claim.context.safety.requiredChecks];
+        const assertClaimScope = () => {
+          assertSamePolicy(policy, claim.context?.safety?.repairPolicy);
+          if (policy && !same(required, claim.context.safety.requiredChecks))
+            denyRepairScope();
+        };
+        if (publish && policy)
+          assertCheckEvidence(required, record.artifact?.evidence);
         validateClaim(claim);
         assertActive();
         observe("worker", "start");
@@ -610,6 +511,7 @@ export function createWorkerRuntime(
         )
           throw Error("Base branch moved");
         observe("base-check", "returned");
+        assertClaimScope();
         assertActive();
         if (claim.lease.phase === "diagnose") {
           const output = await engine.diagnose(claim, {
@@ -634,7 +536,11 @@ export function createWorkerRuntime(
           assertActive();
           if (record.resources)
             throw Error("Resource cleanup is not confirmed");
+          assertClaimScope();
+          assertFiles(policy, output.diff);
+          assertRepairScope(config, claim, { artifact: output.artifact });
           const canonical = normalizeCandidateV2(output);
+          if (policy) assertCheckEvidence(required, canonical.evidence);
           const artifact = {
             ...output.artifact,
             ...normalizeCandidateV2(output.artifact),
@@ -661,6 +567,7 @@ export function createWorkerRuntime(
           record = {
             ...record,
             state: "proposal-pending",
+            proposalPolicy: policy,
             artifact,
             proposalBody,
           };
@@ -734,6 +641,13 @@ export function createWorkerRuntime(
             throw Error("Independent QA gate blocked");
           assertActive();
         }
+        assertClaimScope();
+        assertRepairScope(config, claim, { publish: true, artifact, prepared });
+        const evidence = executionEvidence(
+          required,
+          artifact.evidence,
+          prepared.evidence,
+        );
         observe("publish", "start");
         const facts = await publisher.publish({
           claim,
@@ -760,7 +674,7 @@ export function createWorkerRuntime(
           success: true,
           action: "pr-created",
           changes: facts,
-          evidence: artifact.evidence,
+          evidence,
           logs: [],
         });
         return { executed: true };
@@ -791,9 +705,7 @@ export function createWorkerRuntime(
             state: "cleanup-pending",
             recoveryState: record.state,
             cancelRequested: cancellation || record.cancelRequested === true,
-            stopReason: FAILURE_REASONS.has(reason.message)
-              ? reason.message
-              : "Worker stopped",
+            stopReason: stopReason(reason),
             cleanupError: "RESOURCE_STOP_UNCONFIRMED",
           });
           return { cleanupPending: true };

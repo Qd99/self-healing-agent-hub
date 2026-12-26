@@ -58,6 +58,11 @@ import {
   taskSafety,
 } from "./protected-paths.mjs";
 import { createWorkerProtocol } from "./worker-protocol.mjs";
+import {
+  createRepairPolicyService,
+  validateRepairPolicies,
+} from "./repair-policy.mjs";
+import { denyRepairScope } from "./repair-scope.mjs";
 
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -108,7 +113,10 @@ export function createHealingService({
       requests: [],
       monitoring: null,
     },
-    validate: validateStoredState,
+    validate(state) {
+      validateStoredState(state);
+      validateRepairPolicies(state);
+    },
     assertWritable(state) {
       if (
         state.tasks.length >= MAX_TASKS ||
@@ -720,6 +728,12 @@ export function createHealingService({
   return {
     advanced,
     testRetention,
+    repairPolicy: createRepairPolicyService({
+      store,
+      loadConfig,
+      mutate,
+      audit,
+    }),
     async advancedProject() {
       return (await loadConfig()).project;
     },
@@ -998,7 +1012,17 @@ export function createHealingService({
         const comment = text(body.comment ?? "", 500, decision === "approve");
         const at = time.toISOString();
         if (decision !== "reject") {
-          const denial = denyProtectedEdit(state, entry, identity, at, "审批");
+          const denial =
+            denyProtectedEdit(state, entry, identity, at, "审批") ??
+            denyRepairScope({
+              state,
+              entry,
+              project: config.project,
+              identity,
+              at,
+              audit,
+              phase: "审批",
+            });
           if (denial) return denial;
         }
         validateProposal(entry);

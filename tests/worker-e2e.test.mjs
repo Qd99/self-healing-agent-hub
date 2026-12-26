@@ -17,6 +17,7 @@ import { createHubClient } from "../apps/healing-worker/src/hub-client.mjs";
 import { createGitHubPublisher } from "../apps/healing-worker/src/github-publisher.mjs";
 import { openJournal } from "../apps/healing-worker/src/journal.mjs";
 import { resolveConfig } from "../apps/healing-worker/src/config.mjs";
+import { workerCommands } from "../packages/framework/src/repair-policy.mjs";
 
 const managerToken = "fixture-manager-token-123456789",
   workerToken = "fixture-worker-token-1234567890";
@@ -40,6 +41,7 @@ async function fixture(
     longLog = false,
     contextBudget,
     model = "fixture-model",
+    editPath = "value.mjs",
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "healing-e2e-")),
@@ -185,7 +187,7 @@ console.log("fixture check passed");
                   summary: "Correct the fixture value",
                   changes: [
                     {
-                      path: "value.mjs",
+                      path: editPath,
                       content: "export const value = 42;\n",
                     },
                   ],
@@ -519,6 +521,23 @@ console.log("fixture check passed");
   await startWorker();
   return {
     api,
+    client,
+    async policy(operation, body) {
+      const response = await fetch(
+        hubUrl + "/api/healing/repair-policy/" + operation,
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + managerToken,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      const result = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(result));
+      return result;
+    },
     base,
     config,
     root,
@@ -937,6 +956,144 @@ test("full Jenkins/Git/HTTP/check flow survives lost ACK and restart with exactl
   ])
     assert.ok(!saved.includes(secret));
 });
+async function setRepairScope(f, overrides = {}, expectedRevision = 0) {
+  const target = {
+    projectId: "e2e",
+    repo: "owner/repo",
+    reason: "Fixture repair scope",
+  };
+  const { id } = await f.policy("propose", {
+    ...target,
+    branch: "main",
+    expectedRevision,
+    ...workerCommands(f.config),
+    writePaths: ["value.mjs"],
+    allowPublish: false,
+    ...overrides,
+  });
+  await f.policy("decision", { ...target, id, decision: "approve" });
+}
+
+async function scopedBuild(f) {
+  return (
+    await f.api.importCiBuild({ sourceId: "fixture-ci", buildNumber: 27 })
+  ).taskId;
+}
+
+test("managed scope refuses foreign targets and legacy workers without consuming the build", async (t) => {
+  const f = await fixture(t);
+  await setRepairScope(f, { allowPublish: true });
+  const id = await scopedBuild(f);
+  const request = {
+    workerId: f.config.workerId,
+    engineId: "fast",
+    sourceKinds: ["jenkins"],
+    repo: "owner/repo",
+    branch: "main",
+    triageVersion: 1,
+    candidateVersions: [2],
+    repairPolicyVersion: 1,
+  };
+  for (const change of [
+    { repo: "other/repo" },
+    { branch: "other" },
+    { repairPolicyVersion: undefined },
+  ]) {
+    const result = await f.client.claim({ ...request, ...change });
+    assert.equal(result.task, null);
+    assert.equal(result.reason, "REPAIR_SCOPE_DENIED");
+  }
+  const snapshot = await f.api.getSnapshot();
+  assert.equal(
+    snapshot.activity.filter((event) => event.action === "repair-action-denied")
+      .length,
+    3,
+  );
+  assert.equal((await f.task(id)).status.status, "pending");
+  await f.worker.runOnce();
+  await f.approve(id, "code-review");
+  await f.approve(id, "execution-auth");
+  await f.worker.runOnce();
+  assert.equal(f.prCreates, 0);
+  f.config.publish.enabled = true;
+  await f.worker.runOnce();
+  assert.equal(f.prCreates, 1);
+  assert.deepEqual(f.checkResults, [1, 0, 0]);
+});
+
+for (const kind of ["argv", "traversal", "outside"]) {
+  test(
+    "managed repair denies and audits " + kind + " before publication",
+    async (t) => {
+      const f = await fixture(
+        t,
+        kind === "traversal" ? { editPath: "../value.mjs" } : {},
+      );
+      await setRepairScope(
+        f,
+        kind === "outside" ? { writePaths: ["src/"] } : {},
+      );
+      const id = await scopedBuild(f);
+      if (kind === "argv")
+        f.config.checks.commands["node check.mjs"].push(
+          "private-command-argument",
+        );
+      await f.worker.runOnce();
+      const task = await f.task(id);
+      assert.equal(task.result?.error?.code, "REPAIR_SCOPE_DENIED");
+      assert.equal(task.proposal, undefined);
+      assert.equal(f.prCreates, 0);
+      assert.deepEqual(f.checkResults, kind === "argv" ? [] : [1]);
+      const snapshot = await f.api.getSnapshot();
+      assert.ok(
+        snapshot.activity.some(
+          (e) => e.action === "repair-action-denied" && e.taskId === id,
+        ),
+      );
+      assert.ok(!JSON.stringify(snapshot).includes("private-command-argument"));
+    },
+  );
+}
+
+test("diagnosis-only scope blocks approval even if Worker publishing is enabled", async (t) => {
+  const f = await fixture(t);
+  await setRepairScope(f);
+  f.config.publish.enabled = true;
+  const id = await scopedBuild(f);
+  await f.worker.runOnce();
+  await assert.rejects(f.approve(id, "code-review"), {
+    code: "REPAIR_SCOPE_DENIED",
+  });
+  await f.worker.runOnce();
+  const snapshot = await f.api.getSnapshot();
+  assert.ok(
+    snapshot.activity.some(
+      (e) => e.action === "repair-action-denied" && e.taskId === id,
+    ),
+  );
+  assert.equal(f.prCreates, 0);
+  assert.deepEqual(f.checkResults, [1, 0]);
+});
+
+test("a new policy cannot authorize a previously approved candidate", async (t) => {
+  const f = await fixture(t);
+  await setRepairScope(f, { allowPublish: true });
+  const id = await scopedBuild(f);
+  await f.worker.runOnce();
+  await f.approve(id, "code-review");
+  await f.approve(id, "execution-auth");
+  await setRepairScope(
+    f,
+    { allowPublish: true, writePaths: ["value.mjs", "src/"] },
+    1,
+  );
+  f.config.publish.enabled = true;
+  await f.worker.runOnce();
+  assert.equal((await f.task(id)).result.error.code, "REPAIR_SCOPE_DENIED");
+  assert.equal(f.prCreates, 0);
+  assert.deepEqual(f.checkResults, [1, 0]);
+});
+
 test("moved base stops approved execution before writes and requires reconciliation", async (t) => {
   const f = await fixture(t),
     { taskId } = await f.api.importCiBuild({

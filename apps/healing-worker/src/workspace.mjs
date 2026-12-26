@@ -7,6 +7,13 @@ import {
 } from "./process-runner.mjs";
 import { createModelClient, validateGeneration } from "./model-client.mjs";
 import { createCheckRunner } from "./check-runner.mjs";
+import {
+  assertEdit,
+  assertRepairScope,
+  checkCommand,
+  denyRepairScope,
+  prepareCommand,
+} from "./repair-scope.mjs";
 import { boundedCheckLog } from "./context-budget.mjs";
 import {
   GIT_OPTIONS,
@@ -93,7 +100,8 @@ export function createWorkspaceEngine(
       throw new Error(`Git operation failed: ${args[0]}`);
     return result.stdout;
   };
-  function claimInfo(claim) {
+  function claimInfo(claim, execution) {
+    assertRepairScope(config, claim, execution);
     const raw = claim?.task?.task;
     const task = {
       id: raw?.id,
@@ -103,7 +111,7 @@ export function createWorkspaceEngine(
       commitSha: raw?.payload?.context?.commitSha,
       source: raw?.payload?.context?.source,
     };
-    const safety = claim?.context?.safety ?? {};
+    const safety = structuredClone(claim?.context?.safety ?? {});
     if (
       task.type !== "ci-failure" ||
       task.repo !== config.repository.fullName ||
@@ -237,19 +245,14 @@ export function createWorkspaceEngine(
    * self-contained check keeps working with no network access at all.
    */
   async function prepareDependencies(cwd, options) {
-    const prepare = config.checks.prepare;
+    if (config.checks.prepare) observe(options, "prepare", "start");
+    const prepare = prepareCommand(config, options.repairPolicy);
     if (!prepare) return;
     if (typeof runCheck.prepare !== "function")
       throw new Error("Dependency preparation is not supported by this runner");
-    observe(options, "prepare", "start");
     try {
       const result = await runCheck.prepare(
-        {
-          cwd,
-          image: prepare.image ?? config.checks.image,
-          argv: prepare.argv,
-          timeoutMs: prepare.timeoutMs,
-        },
+        { cwd, ...prepare },
         {
           signal: options.signal,
           assertActive: options.assertActive,
@@ -282,8 +285,7 @@ export function createWorkspaceEngine(
           {
             cwd,
             id,
-            argv: config.checks.commands[id],
-            image: config.checks.image,
+            ...checkCommand(config, options.repairPolicy, id),
             timeoutMs: config.checks.timeoutMs ?? 120000,
             ...(config.checks.memory ? { memory: config.checks.memory } : {}),
           },
@@ -343,6 +345,7 @@ export function createWorkspaceEngine(
     async diagnose(claim, options = {}) {
       options = { ...options, resourceSession: resourceSession(options) };
       const { task, safety, checks: ids } = claimInfo(claim);
+      options.repairPolicy = safety.repairPolicy;
       const hubFindings = projectHubFindings(claim.task.findings, task);
       observe(options, "checkout", "start");
       const cwd = await checkout(task.commitSha, options);
@@ -411,9 +414,11 @@ export function createWorkspaceEngine(
                 observe(options, "model", "start");
               },
               onContextBudget: options.onContextBudget,
+              repairPolicy: safety.repairPolicy,
               checkCount: before.length,
             },
           ),
+          safety.repairPolicy,
         );
         if (modelStarted !== undefined)
           observe(options, "model", "returned", {
@@ -479,7 +484,12 @@ export function createWorkspaceEngine(
     },
     async prepareExecution(claim, artifact, options = {}) {
       options = { ...options, resourceSession: resourceSession(options) };
-      const { task, safety, checks: ids } = claimInfo(claim);
+      const {
+        task,
+        safety,
+        checks: ids,
+      } = claimInfo(claim, { publish: true, artifact });
+      options.repairPolicy = safety.repairPolicy;
       validateManifest(claim.task.proposal?.candidate, task.commitSha);
       validateManifest(artifact?.candidate, task.commitSha);
       if (
@@ -494,6 +504,21 @@ export function createWorkspaceEngine(
         await prepareDependencies(cwd, options);
         const patchPath = join(cwd, ".git", "approved.patch");
         await writeFile(patchPath, artifact.patch);
+        if (safety.repairPolicy) {
+          // Git resolves quoted names and strip prefixes. A rename/copy can
+          // hide a second path from numstat and is never emitted by this worker.
+          if (/^(?:rename|copy) (?:from|to) /m.test(artifact.patch))
+            denyRepairScope();
+          const stats = await git(
+            cwd,
+            ["apply", "--numstat", "-z", "--", patchPath],
+            options.signal,
+          );
+          for (const entry of stats.split("\0").filter(Boolean)) {
+            const path = entry.split("\t").slice(2).join("\t");
+            assertEdit(safety.repairPolicy, path);
+          }
+        }
         await git(
           cwd,
           ["apply", "--index", "--whitespace=nowarn", "--", patchPath],

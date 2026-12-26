@@ -85,6 +85,32 @@ Hub 先核对 Jenkins 构建与 Git 来源，再去重。新导入任务和重�
 
 每次检查按「持久保存工作区与容器创建意图 → `docker create` → 保存完整容器 ID → `docker start --attach`」启动。新容器使用 `--restart=no`，保留执行元数据直到核验检查确实运行并退出，然后显式清理，不使用 `--rm` 自动删除该证据。恢复清理也支持容器已经不存在的情况。容器带有唯一运行标识和所有者 label，journal 保存相同身份；删除目标始终是经核验的完整容器 ID。
 
+### 审批 Jenkins 修复范围
+
+先升级 Hub 和 Worker，等现有 Jenkins 租约结束。未接入策略的项目沿用本机固定仓库、分支、命令注册表和受保护路径。首次提交策略会立即暂停该项目的修复领取，驳回首份提议也不会恢复旧模式。已接入的项目只给能核验策略的 Jenkins Worker 发放代码修复租约。
+
+1. 在受信任机器上核对镜像摘要及完整参数，运行 `npm run worker -- --config configs/healing-worker.json --check-config`。输出的 `repairCommands` 包含检查标识与摘要，另有依赖准备步骤的 `prepareDigest`。摘要按 UTF-8 编码的 `JSON.stringify([image, argv])` 计算 SHA-256。无准备步骤时填 `null`。检查标识会显示在 Hub 中，禁止在标识中写密钥。
+2. 管理员调用 `GET /api/healing/repair-policy` 查看当前项目的 `active` 和 `pending`。使用管理令牌或携带 CSRF 的管理会话向 `POST /api/healing/repair-policy/propose` 提交下列字段。示例摘要需替换为本机核对过的值，涵盖所有必需检查。
+
+```json
+{
+  "projectId": "cart",
+  "repo": "owner/cart",
+  "branch": "main",
+  "expectedRevision": 0,
+  "checks": [{ "id": "unit", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }],
+  "prepareDigest": null,
+  "writePaths": ["src/cart/", "tests/cart.test.mjs"],
+  "allowPublish": false,
+  "reason": "仅诊断购物车模块"
+}
+```
+
+3. 核对返回的 `{id, policy}`。向 `POST /api/healing/repair-policy/decision` 提交 `{projectId, repo, id, decision, reason}`，其中 `decision` 取 `approve` 或 `reject`。只审批原提议，变更权限必须重新提议。管理员身份沿用现有控制台鉴权，同一管理员可以提议和审批。
+4. 首次版本从 1 开始，后续按生效版本填写 `expectedRevision`。有旧版本时，待审期间仍用旧版，审批切换要求无活动 Jenkins 租约。分支变更后须批准新分支策略。已生成的候选不能跨版本执行，请重新诊断。
+
+`writePaths` 只匹配精确文件或以斜杠结尾的目录下的文件，空数组禁止修改。受保护路径和数量限制仍生效。默认 `publish.enabled` 为 `false`，可在隔离副本中验证候选，禁止写入远端。发布还要求策略 `allowPublish: true`、代码审查及执行授权全部通过。策略拒绝记录在 `repair-action-denied`，错误码为 `REPAIR_SCOPE_DENIED`。命令摘要不能证明脚本内容可信，仍需维护受信任的镜像和检查入口。
+
 ### 模型输入预算
 
 在 Worker 的 `model.contextBudget` 中设置 `maxInputTokens`（1,024–196,608，默认 196,608）和 `maxMessages`（2–1,024，默认 64）。省略任一字段会使用该字段的默认值。先更新 Hub，再使用启用预算的 Worker。
