@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: healing-hub
+  labels:
+    app.kubernetes.io/name: healing-hub
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: healing-hub
+  template:
+    metadata:
+      annotations:
+        hub.source/revision: "46109512cca40771053c3b2ddefe5b7269289410"
+        hub.source/sha256: "a849b89d8275b36c6eb8ee2a69e19263ef6520bd51e6f05c902e20dc64ef9ee5"
+      labels:
+        app.kubernetes.io/name: healing-hub
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: hub
+          image: docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+          imagePullPolicy: IfNotPresent
+          workingDir: /work
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              echo "a849b89d8275b36c6eb8ee2a69e19263ef6520bd51e6f05c902e20dc64ef9ee5  /archive/runtime.tgz" | sha256sum -c -
+              tar xzf /archive/runtime.tgz -C /work
+              exec node apps/healing-hub/src/index.mjs
+          env:
+            - {name: HOST, value: "127.0.0.1"}
+            - {name: PORT, value: "8787"}
+            - {name: HEALING_DATA_DIR, value: "/work/state"}
+          readinessProbe:
+            exec:
+              command: ["node","-e","fetch('http://127.0.0.1:8787/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+            initialDelaySeconds: 4
+            timeoutSeconds: 5
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 25m, memory: 64Mi, ephemeral-storage: 16Mi}
+            limits: {cpu: 250m, memory: 224Mi, ephemeral-storage: 64Mi}
+          volumeMounts:
+            - {name: archive, mountPath: /archive, readOnly: true}
+            - {name: work, mountPath: /work}
+      volumes:
+        - name: archive
+          configMap: {name: hub-source}
+        - name: work
+          emptyDir: {sizeLimit: 32Mi}

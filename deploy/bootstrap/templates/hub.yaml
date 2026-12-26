@@ -1,0 +1,74 @@
+{{- if or (ne .Release.Name "healing-hub-test") (ne .Release.Namespace "argocd") (not (regexMatch "^[a-f0-9]{40}$" (required "Set the reviewed GitOps commit" .Values.revision))) }}
+{{- fail "Only the dedicated Hub test release and a full GitOps SHA are supported" }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: healing-hub-test
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: hub-budget
+  namespace: healing-hub-test
+spec:
+  hard:
+    pods: "1"
+    requests.cpu: 100m
+    requests.memory: 128Mi
+    limits.cpu: 300m
+    limits.memory: 256Mi
+    services: "0"
+    persistentvolumeclaims: "0"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hub-deny-all
+  namespace: healing-hub-test
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: healing-hub
+  namespace: argocd
+spec:
+  description: Isolated Hub test only
+  sourceRepos:
+    - https://github.com/Qd99/self-healing-agent-hub.git
+  destinations:
+    - namespace: healing-hub-test
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: apps, kind: Deployment}
+    - {group: "", kind: ConfigMap}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: healing-hub-test
+  namespace: argocd
+spec:
+  project: healing-hub
+  source:
+    repoURL: https://github.com/Qd99/self-healing-agent-hub.git
+    path: deploy/test
+    targetRevision: {{ .Values.revision | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: healing-hub-test
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+    retry:
+      limit: 2
+  revisionHistoryLimit: 3

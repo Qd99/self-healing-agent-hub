@@ -1,0 +1,100 @@
+if (env.JOB_BASE_NAME != 'healing-hub-verify' ||
+    currentBuild.getBuildCauses().size() != 1 ||
+    currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause').size() != 1) {
+    error 'Only manual healing-hub-verify builds are allowed'
+}
+
+timeout(time: 30, unit: 'MINUTES') {
+    podTemplate(inheritFrom: '', podRetention: never(), activeDeadlineSeconds: 1800,
+        workspaceVolume: emptyDirWorkspaceVolume(memory: false), yaml: '''
+apiVersion: v1
+kind: Pod
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:jdk21
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 128Mi}
+        limits: {cpu: 500m, memory: 512Mi, ephemeral-storage: 512Mi}
+    - name: hub
+      image: node:24.11.1-bookworm
+      command: [sleep]
+      args: ["1800"]
+      workingDir: /home/jenkins/agent
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 1Gi}
+        limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 4Gi}
+''') {
+        node(POD_LABEL) {
+            container('hub') {
+                stage('Verify Hub main and prepare candidate') {
+                    sh '''#!/bin/sh
+set -eu
+export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+test "$(node -v)" = v24.11.1
+git clone --depth=1 --no-tags --single-branch --branch main https://github.com/Qd99/self-healing-agent-hub.git hub
+cd hub
+sha=$(git rev-parse refs/remotes/origin/main)
+test "$(git rev-parse HEAD)" = "$sha"
+tree=$(git rev-parse 'HEAD^{tree}')
+export RUNNER_TEMP="$PWD/.."
+npm ci --ignore-scripts --no-audit --no-fund
+npm run lint
+node scripts/generate-contract.mjs --check
+npm run build
+npm run eval:gate -- --self-test --report "$RUNNER_TEMP/behavior.json"
+npm test
+test "$(git rev-parse HEAD)" = "$sha"
+git diff --exit-code --quiet HEAD --
+
+git fetch --depth=1 --no-tags origin refs/heads/gitops/hub-test
+tool=$(git rev-parse FETCH_HEAD)
+test ! -L deploy
+mkdir -p deploy
+test ! -e deploy/package.mjs
+test ! -L deploy/package.mjs
+git show "$tool:deploy/package.mjs" > deploy/package.mjs
+mkdir ../release
+node deploy/package.mjs "$sha" "$PWD/../release"
+cd ..
+node <<'CHECK'
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+assert(fs.lstatSync('release').isDirectory())
+assert.deepEqual(fs.readdirSync('release').sort(), ['deploy.yaml', 'runtime.tgz'])
+for (const path of ['release/deploy.yaml', 'release/runtime.tgz', 'behavior.json']) {
+  const stat = fs.lstatSync(path)
+  assert(stat.isFile() && stat.nlink === 1 && stat.size > 0)
+}
+const report = JSON.parse(fs.readFileSync('behavior.json', 'utf8'))
+assert(report.mode === 'fixture' && report.accepted === true)
+CHECK
+echo "$sha" > SHA
+echo "$tree" > TREE
+echo "$tool" > PACKAGER_SHA
+sha256sum SHA TREE PACKAGER_SHA behavior.json release/deploy.yaml release/runtime.tgz > SHA256SUMS
+'''
+                }
+                stage('Archive only') {
+                    archiveArtifacts artifacts: 'SHA,TREE,PACKAGER_SHA,behavior.json,release/deploy.yaml,release/runtime.tgz,SHA256SUMS',
+                        fingerprint: true, followSymlinks: false, allowEmptyArchive: false, onlyIfSuccessful: true
+                }
+            }
+        }
+    }
+}
