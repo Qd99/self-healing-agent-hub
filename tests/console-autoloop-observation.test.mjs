@@ -594,3 +594,57 @@ test("switching selection while waiting for a scheduler callback skips later rea
     await service.close();
   }
 });
+
+test("a previous scheduler instance displays historical reports as unverified after a valid generation change", async (t) => {
+  const old = await fixture(t, { shared: true });
+  const id = (await old.trigger()).taskId;
+  await old.tick();
+  const initial = reportFor(await old.snapshot(), id);
+  assert.equal(initial.status, "observed");
+  assert.equal(initial.runs.done, 1);
+  const history = structuredClone(find(await old.state(), id).engineDispatch.observation);
+  const nextBinding = { ...old.binding, engineInstanceId: randomUUID(), generation: 2, ruleDigest: "c".repeat(64) };
+  old.control.identity = { ...nextBinding };
+  const currentReads = [], otherReads = [];
+  const current = observationReplica(old, nextBinding, async () => structuredClone(nextBinding), async (path) => {
+    currentReads.push(path); return { ok: true, commit };
+  });
+  const otherBinding = { ...old.binding, projectScope: scope({ ...project, id: "project-b" }), engineInstanceId: randomUUID() };
+  const other = observationReplica(old, otherBinding, async () => structuredClone(otherBinding), async (path) => {
+    otherReads.push(path); return { ok: true, commit };
+  });
+  try {
+    old.set(30000); await current.reportObservation.tick();
+    assert.equal(view(await current.snapshot()).health.status, "online");
+    const previousReads = old.reads.length;
+    old.set(31000); await old.tick();
+    const persisted = await old.state();
+    assert.equal(persisted.autoloopReportHealth.binding.generation, 2);
+    assert.equal(old.reads.length, previousReads);
+    assert.deepEqual(find(persisted, id).engineDispatch.observation, history);
+    const fromOld = reportFor(await old.snapshot(), id);
+    const fromCurrent = reportFor(await current.snapshot(), id);
+    assert.equal(fromCurrent.status, "unverified");
+    assert.equal(fromCurrent.runs, null);
+
+    // A valid binding in another chosen project remains usable. The old report
+    // is not projected there, nor is its persisted historical fact discarded.
+    await old.switchProject("project-b");
+    old.set(32000); await other.reportObservation.tick();
+    const projectB = await other.snapshot();
+    assert.equal(projectB.project.id, "project-b");
+    assert.equal(view(projectB).health.status, "online");
+    assert.equal(reportFor(projectB, id), undefined);
+    assert.deepEqual(currentReads, ["/healthz"]);
+    assert.deepEqual(otherReads, ["/healthz"]);
+    const saved = find(await old.state(), id);
+    assert.deepEqual(saved.engineDispatch.observation, history);
+    assert.equal(saved.status.status, "pending");
+    assert.equal(old.posted.length, 1);
+
+    assert.equal(fromOld.status, "unverified", "an outdated replica must not project old counts as current");
+    assert.equal(fromOld.runs, null);
+  } finally {
+    await Promise.all([current.close(), other.close()]);
+  }
+});

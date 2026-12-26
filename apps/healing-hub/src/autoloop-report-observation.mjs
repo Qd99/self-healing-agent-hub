@@ -305,7 +305,7 @@ export function createReportObservation(observer, { store, loadConfig, now }) {
       await running?.catch(() => {});
     },
     snapshot(state, scope, time) {
-      const active = binding?.projectScope === scope ? binding : null;
+      const active = binding?.projectScope === scope && !conflictsWithGeneration(state, binding) ? binding : null;
       const reports = state.tasks.filter((entry) => entry.projectScope === scope && entry.engineDispatch)
         .map((entry) => reportView(entry.engineDispatch, active, time));
       if (!active && !reports.length) return undefined;
