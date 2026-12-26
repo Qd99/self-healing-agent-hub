@@ -25,7 +25,7 @@ import {
 } from "./http-transport.mjs";
 
 const jenkinsWorkspaceOperations = new Map(
-  ["jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
+  ["jenkinsJobsRead", "jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
     .map((action) => [existingOperations[action].route, action]),
 );
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));

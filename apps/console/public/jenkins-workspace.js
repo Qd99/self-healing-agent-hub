@@ -1,9 +1,10 @@
-/** Separate projections of the configured Job's latest build and imported failure records.
+/** Separate projections of the selected Job's builds and imported failure records.
  * All writes still go through ci-controller and the existing API v1 mutation guard. */
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
 import { note, section, time as observationTime } from "./workbench-view-kit.js";
+import { canImportJenkinsBuild, isConfiguredJob } from "./jenkins-workspace-model.js";
 import { renderJenkinsBuildWorkspace } from "./jenkins-workspace-views.js";
 import {
   jenkinsSource,
@@ -182,12 +183,7 @@ export function renderJenkinsWorkspace(state) {
       label,
     })),
   ];
-  const enabled =
-    state.mode === "live" &&
-    source?.configured &&
-    snapshot?.capabilities?.importCi &&
-    !state.authRequired &&
-    !state.pendingAction;
+  const enabled = canImportJenkinsBuild(state);
   const actions = uiButton({
     label: "导入失败构建",
     icon: "Download",
@@ -196,7 +192,9 @@ export function renderJenkinsWorkspace(state) {
     disabled: !enabled,
     title: !source?.configured
       ? "请先配置 Jenkins 来源"
-      : !snapshot?.capabilities?.importCi
+      : !isConfiguredJob(state.jenkinsWorkspace?.job, source)
+        ? "仅配置的流水线可导入失败构建"
+        : !snapshot?.capabilities?.importCi
         ? "当前服务不允许导入"
         : "",
   });

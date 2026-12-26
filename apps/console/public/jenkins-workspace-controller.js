@@ -1,30 +1,55 @@
 /** Owns the Jenkins read lifecycle; the CI mutation controller and task drawer stay independent. */
-import { buildStates, chooseBuild, jenkinsParts, jenkinsTabs, sameBuild, visibleBuilds } from "./jenkins-workspace-model.js";
+import {
+  buildStates, canImportJenkinsBuild, chooseBuild, isConfiguredJob, jobOptions,
+  jenkinsParts, jenkinsTabs, sameBuild, visibleBuilds,
+} from "./jenkins-workspace-model.js";
 
 const filters = () => ({ query: "", status: "all" });
-const initial = () => ({ tab: "overview", part: "logs", ciBuildFilters: filters(), selection: null,
-  builds: null, detail: null, meta: null, runtime: {}, importsOpen: false, selectionNotice: "" });
+const initial = (job) => ({
+  job, jobs: null, jobQuery: "", jobUnavailable: false,
+  tab: "overview", part: "logs", ciBuildFilters: filters(), selection: null,
+  builds: null, detail: null, meta: null, runtime: {}, importsOpen: false, selectionNotice: "",
+});
 const isBuildTab = (tab) => tab === "overview" || tab === "history";
 const sameSelection = (a, b) => a?.buildNumber === b?.buildNumber && a?.timestampMs === b?.timestampMs && a?.stageId === b?.stageId;
 
 export function createJenkinsWorkspaceController({ state, api, render, requireAuthentication, focus = () => {} }) {
   const requests = new Map();
+  const waiting = new Map();
+  const maxReads = 3;
+  function dispatch() {
+    while (waiting.size && requests.size - waiting.size < maxReads) {
+      // Give the selected evidence the next slot. Background metadata can wait.
+      const key = waiting.has("detail") ? "detail" :
+        [...waiting.keys()].find((name) => name !== "meta") ?? "meta";
+      const start = waiting.get(key);
+      waiting.delete(key);
+      void start();
+    }
+  }
   let scope;
   const current = () => state.jenkinsWorkspace;
-  function binding() {
+  function binding(catalog = false) {
     if (state.view !== "jenkins" || state.mode !== "live" || state.authRequired || state.authPending ||
         state.pendingAction === "session-logout" || !state.snapshot?.project) return null;
     const { project, csrfToken, integrations } = state.snapshot;
-    const sourceFingerprint = integrations?.jenkins?.sourceFingerprint ?? null;
+    const source = integrations?.jenkins;
+    const job = catalog ? null : current()?.job;
+    const sourceFingerprint = job?.sourceFingerprint ?? source?.sourceFingerprint ?? null;
     return {
       projectId: project.id, sourceFingerprint,
-      key: JSON.stringify([project.id, project.repo, project.defaultBranch, csrfToken, sourceFingerprint, integrations?.jenkins?.configured, integrations?.jenkins?.runtimeCapacity]),
+      jobName: job?.jobName ?? source?.jobName,
+      query: job && !isConfiguredJob(job, source) ? { job: job.jobName, source: sourceFingerprint } : {},
+      key: JSON.stringify([project.id, project.repo, project.defaultBranch, csrfToken, source?.sourceFingerprint, source?.sourceId,
+        source?.jobName, source?.configured, source?.runtimeCapacity]),
     };
   }
   function stop(key) {
     const token = requests.get(key);
     requests.delete(key);
+    waiting.delete(key);
     token?.abort();
+    if (token && waiting.size) queueMicrotask(dispatch);
   }
   function reset() {
     for (const key of requests.keys()) stop(key);
@@ -35,13 +60,18 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     stop(key);
     const lease = new AbortController();
     requests.set(key, lease);
-    const expected = binding();
+    const expected = binding(key === "jobs");
     const valid = () => requests.get(key) === lease && binding()?.key === expected.key;
-    void (async () => {
+    waiting.set(key, async () => {
+      if (!valid()) return;
       try {
-        const value = await invoke({ signal: lease.signal });
+        const value = await invoke({ signal: lease.signal }, expected.query);
         if (!valid()) return;
-        if (value.projectId !== expected.projectId || value.sourceFingerprint !== expected.sourceFingerprint) unavailable("source-changed");
+        const namedBuilds = key === "builds" && (value.jobName != null || value.items?.length);
+        if (value.projectId !== expected.projectId || value.sourceFingerprint !== expected.sourceFingerprint ||
+            (namedBuilds && value.jobName !== expected.jobName) ||
+            (value.metadata && value.metadata.jobName !== expected.jobName))
+          unavailable("source-changed");
         else receive(value);
       } catch (error) {
         if (!valid()) return;
@@ -55,10 +85,40 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       } finally {
         if (valid()) {
           requests.delete(key);
+          dispatch();
           render();
         }
       }
-    })();
+    });
+    dispatch();
+  }
+  function switchJob(work, job) {
+    for (const key of requests.keys()) if (key !== "jobs") stop(key);
+    Object.assign(work, initial(job), { tab: work.tab, jobs: work.jobs });
+  }
+  function loadJobs(work) {
+    const source = state.snapshot.integrations?.jenkins;
+    // A directory refresh must not wait on metadata from the old selection.
+    stop("meta");
+    work.jobs = { state: "loading", items: [] };
+    function accept(value) {
+      work.jobs = value;
+      if (!work.job || isConfiguredJob(work.job, source)) return;
+      if (!value.items.some((item) => item.jobName === work.job.jobName &&
+          item.sourceFingerprint === work.job.sourceFingerprint)) {
+        switchJob(work, work.job);
+        work.jobUnavailable = true;
+      } else {
+        work.jobUnavailable = false;
+        loadSelected(work, true);
+      }
+    }
+    const fail = (status) => accept({ state: status, items: [] });
+    read("jobs", (options) => api.getJenkinsJobs(options), (value) => {
+      if (value.items.some((item) => (item.jobName === source?.jobName) !==
+          (item.sourceFingerprint === source?.sourceFingerprint))) fail("source-changed");
+      else accept(value);
+    }, fail);
   }
   const builds = (work) => visibleBuilds(work.builds?.items, work.ciBuildFilters);
   function selection(work, prefer = work.selection) {
@@ -68,16 +128,19 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       work.selectionNotice = "原选中构建不在当前列表。";
     else work.selectionNotice = "";
     stop("detail");
+    if (work.selection?.buildNumber !== next?.buildNumber || work.selection?.timestampMs !== next?.timestampMs) {
+      stop("meta");
+      work.meta = null;
+    }
     work.selection = next;
     work.detail = null;
-    work.meta = null;
   }
   function loadMeta(work) {
     const selected = work.selection, b = binding();
     if (!b?.sourceFingerprint || !selected) return;
     const key = `${b.projectId}:${b.sourceFingerprint}:${selected.buildNumber}:${selected.timestampMs}`;
     if (work.meta?.key === key || requests.has("meta")) return;
-    const params = { projectId: b.projectId, source: b.sourceFingerprint,
+    const params = { ...b.query, projectId: b.projectId, source: b.sourceFingerprint,
       number: selected.buildNumber, timestampMs: selected.timestampMs, part: "parameters" };
     read("meta", (options) => api.getJenkinsBuildDetail(params, options), (value) => {
       if (value.buildNumber === params.number && value.timestampMs === params.timestampMs && value.part === "parameters")
@@ -93,7 +156,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       return;
     }
     const stageId = part === "logs" ? selected.stageId : null;
-    const params = { projectId: b.projectId, source: b.sourceFingerprint,
+    const params = { ...b.query, projectId: b.projectId, source: b.sourceFingerprint,
       number: selected.buildNumber, timestampMs: selected.timestampMs, part,
       ...(stageId === null ? {} : { stageId }) };
     work.detail = { state: "loading" };
@@ -107,7 +170,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     if ((!force && work.builds) || requests.has("builds")) return;
     const previous = work.builds;
     work.builds = { ...previous, state: "loading", items: previous?.items ?? [] };
-    read("builds", (options) => api.getJenkinsBuilds(options), (value) => {
+    read("builds", (options, query) => api.getJenkinsBuilds({ ...options, ...query }), (value) => {
       work.builds = value;
       selection(work);
       loadMeta(work);
@@ -130,7 +193,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     }
     if ((!force && work.runtime[view]) || requests.has(key)) return;
     work.runtime[view] = { state: "loading" };
-    read(key, (options) => api.getJenkinsRuntime(view, options), (value) => {
+    read(key, (options, query) => api.getJenkinsRuntime(view, { ...options, ...query }), (value) => {
       work.runtime[view] = value.view === view ? value : { state: "upstream-error" };
       for (const resource of ["nodes", "queue"]) {
         if (value[resource]?.state !== "forbidden") continue;
@@ -144,6 +207,16 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       }
     }, (status) => { work.runtime[view] = { state: status }; });
   }
+  function loadSelected(work, force) {
+    if (force && work.tab === "overview") {
+      stop("detail");
+      work.detail = null;
+    }
+    if (isBuildTab(work.tab)) loadBuilds(work, force);
+    if (!force) loadDetail(work);
+    loadMeta(work);
+    loadRuntime(work, force);
+  }
   function sync(force = false) {
     const key = binding()?.key;
     if (!key) {
@@ -154,26 +227,29 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     if (fresh) {
       reset();
       scope = key;
-      state.jenkinsWorkspace = initial();
+      const source = state.snapshot.integrations?.jenkins;
+      state.jenkinsWorkspace = initial(source?.jobName && source.sourceFingerprint
+        ? { jobName: source.jobName, sourceFingerprint: source.sourceFingerprint } : null);
     }
     const work = current();
-    if (force && work.tab === "overview") {
-      stop("detail");
-      work.detail = null;
-    }
-    if (isBuildTab(work.tab)) loadBuilds(work, force);
-    if (!force) loadDetail(work);
-    loadMeta(work);
-    loadRuntime(work, force);
+    if (fresh || force) loadJobs(work);
+    const waitingForList = work.jobs.state === "loading" && work.job &&
+      !isConfiguredJob(work.job, state.snapshot.integrations?.jenkins);
+    if (!work.jobUnavailable && !waitingForList) loadSelected(work, force);
     if (force || fresh) render();
   }
   function applyFilter(work) {
     selection(work);
+    loadMeta(work);
     loadDetail(work);
     render();
   }
   function handleClick(event, button) {
     const work = current();
+    if (state.view === "jenkins" && button?.dataset.action === "ci-import-open" && !canImportJenkinsBuild(state)) {
+      event.preventDefault?.();
+      return true;
+    }
     if (!binding() || !work || button?.disabled) return false;
     const { action, tab, number, timestamp, stage } = button.dataset;
     if (action === "jenkins-workspace-tab") {
@@ -197,6 +273,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       selection(work, { buildNumber: item.number, timestampMs: item.timestampMs, stageId: stage ?? (sameBuild(item, previous) ? previous.stageId : null) });
       if (action === "jenkins-history-cell") {
         work.tab = "overview";
+        work.part = "logs";
         sync();
       }
       loadMeta(work);
@@ -219,15 +296,30 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
   }
   function handleInput(event) {
     const work = current();
-    if (!binding() || !work || event.target?.id !== "jenkins-build-search") return false;
+    if (!binding() || !work) return false;
+    if (event.target?.id === "jenkins-job-search") {
+      work.jobQuery = event.target.value;
+      if (!event.isComposing) render();
+      return true;
+    }
+    if (event.target?.id !== "jenkins-build-search") return false;
     work.ciBuildFilters.query = String(event.target.value ?? "").slice(0, 40);
     if (!event.isComposing) applyFilter(work);
     return true;
   }
   function handleChange(event) {
     const work = current();
-    if (!binding() || !work || event.target?.id !== "jenkins-build-status") return false;
-    const value = event.target.value;
+    if (!binding() || !work || !event.target) return false;
+    const { id, value } = event.target;
+    if (id === "jenkins-build-job") {
+      const target = jobOptions(work, state.snapshot.integrations?.jenkins).find((item) => item.jobName === value);
+      if (!target || (target.jobName === work.job?.jobName && target.sourceFingerprint === work.job.sourceFingerprint)) return true;
+      switchJob(work, { jobName: target.jobName, sourceFingerprint: target.sourceFingerprint });
+      sync();
+      render();
+      return true;
+    }
+    if (id !== "jenkins-build-status") return false;
     work.ciBuildFilters.status = Object.hasOwn(buildStates, value) ? value : "all";
     applyFilter(work);
     return true;

@@ -108,6 +108,10 @@ export function validateJenkinsConfig(config) {
     return null;
   }
 }
+export function jenkinsJobUrl(baseUrl, segments) {
+  return baseUrl + segments.map((segment) => `job/${encodeURIComponent(segment)}/`).join("");
+}
+
 export function createJenkinsSource(
   raw,
   {
@@ -118,8 +122,7 @@ export function createJenkinsSource(
   } = {},
 ) {
   const config = validateJenkinsConfig(raw);
-  const jobUrl = config && config.baseUrl + config.jobSegments
-    .map((segment) => `job/${encodeURIComponent(segment)}/`).join("");
+  const jobUrl = config && jenkinsJobUrl(config.baseUrl, config.jobSegments);
   const jobName = config && config.jobSegments.join("/");
   // Shared with the management snapshot; no credential or secret reference is included.
   const sourceFingerprint = config && createHash("sha256").update(JSON.stringify([

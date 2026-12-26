@@ -203,4 +203,10 @@ node --test tests/console-monitoring.test.mjs tests/console-monitoring-controlle
 
 这些测试覆盖配置校验与秘密过滤、服务端保存和冲突、演示草稿隔离、检查目标绑定、精确允许来源、UID／名称匹配、超时、重定向、响应大小，以及链接变量、命名空间范围和模板 PromQL。具体结果以 [v11 验收记录](design/console-v11-integration.md) 为准。
 
-隔离测试和示例响应不表示已经访问用户的生产 Grafana、Prometheus 或 Kubernetes。当前没有实时指标代理、集群发现或预装生产 Agent；实际图表仍需在目标 Grafana 验证。本轮也没有把 Node 服务部署到静态 Site，仅发布静态资源不能提供保存或检查 API。
+隔离测试和示例响应只验证本地行为。实际图表需在目标环境核验，仅发布静态资源不能提供保存或检查 API。
+
+## 工作台只读指标
+
+默认通过 Grafana 查询。运维也可在 Hub 服务端设置 `HUB_PROMETHEUS_ORIGIN` 指向受信的集群 Prometheus 源站，只允许 HTTP(S) 源，不含路径、凭据、参数或片段。只在隔离的可信集群网络内使用 HTTP。直连使用固定查询与现有监控配置的命名空间白名单，不向 Prometheus 发送 Grafana 令牌。配置无效或读取失败时不切换来源。Grafana 连接检查仍独立运行。
+
+性能监控支持近 15 分钟、1 小时或 6 小时的容器 CPU（核）、内存工作集和累计重启次数。缺失采样不计作零。服务性能来自单独的 Hub 采样器，需开启 `HUB_ADVANCED_ENABLED=1` 和 `HUB_METRICS_SAMPLING=1`。

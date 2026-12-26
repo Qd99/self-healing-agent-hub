@@ -3,7 +3,7 @@ import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { uiButton, uiSearch, uiSelect } from "./ui.js";
 import {
-  buildStates, buildStatus, jenkinsAverages, jenkinsMatrix, jenkinsParts,
+  buildStates, buildStatus, isConfiguredJob, jobOptions, jenkinsAverages, jenkinsMatrix, jenkinsParts,
   jenkinsTabs, measuredDuration, sameBuild, stageStatus, visibleBuilds,
 } from "./jenkins-workspace-model.js";
 
@@ -21,10 +21,49 @@ const messages = Object.freeze({
   forbidden: "Jenkins 读取权限不足。",
   "upstream-error": "读取构建记录失败，请刷新后重试。",
   "no-data": "当前 Job 没有构建记录。",
+  "stale-selection": "构建或来源已变化，请刷新记录。",
   "source-changed": "Jenkins 来源刚更新，请刷新记录。",
   stale: "连接异常，显示上次读取的构建记录。",
   partial: "部分阶段尚不可读，以下只显示已观测的数据。",
 });
+const directoryMessages = Object.freeze({
+  loading: "正在读取流水线…",
+  partial: "流水线列表不完整",
+  "no-data": "没有发现其他流水线",
+  forbidden: "无权列出流水线",
+  unconfigured: "未配置流水线来源",
+  "source-changed": "流水线来源已变更，请刷新",
+  "stale-selection": "流水线列表已变化，请刷新",
+  "upstream-error": "流水线列表读取失败，请刷新",
+});
+
+function jobPicker(work, source) {
+  const query = work.jobQuery ?? "";
+  const needle = query.trim().toLowerCase();
+  const selected = work.job?.jobName ?? source?.jobName;
+  const options = jobOptions(work, source)
+    .filter(({ jobName }) => jobName.toLowerCase().includes(needle))
+    .map(({ jobName }) => ({ value: jobName, label: jobName }));
+  const count = options.length;
+  const status = directoryMessages[work.jobs?.state];
+  if (work.jobUnavailable || !options.some(({ value }) => value === selected)) {
+    const label = count ? "请选择流水线" : needle ? "没有匹配的流水线" : status ?? "暂无流水线";
+    options.unshift({ value: "", label });
+  }
+  return `<div class="jk-job-picker" role="group" aria-label="选择流水线">
+    ${uiSearch({ id: "jenkins-job-search", value: query, label: "搜索流水线路径", placeholder: "搜索流水线或文件夹" })}
+    ${uiSelect({ id: "jenkins-build-job", label: "Jenkins 流水线", options,
+      value: work.jobUnavailable ? "" : selected, disabled: !count })}
+    <small role="status">${needle && !count ? "没有匹配的流水线" : [status, count ? count + " 条可选" : ""].filter(Boolean).join(" · ")}</small>
+  </div>`;
+}
+
+function traceButton(work, build) {
+  if (!build || !work.builds?.jobName || !["ready", "partial"].includes(work.builds.state)) return "";
+  return uiButton({ label: `全链路 #${build.number}`, action: "jenkins-open-trace", icon: "ArrowUpRight",
+    attrs: `data-job="${e(work.builds.jobName)}" data-build="${build.number}"` });
+}
+
 function tabs(values, active, action, prefix, label) {
   return `<div class="jk-tabs" role="tablist" aria-label="${e(label)}">${Object.entries(values).map(([key, text]) =>
     `<button id="${prefix}-${key}" type="button" role="tab" aria-selected="${key === active}" aria-controls="${prefix}-panel" data-action="${action}" data-tab="${key}" class="${key === active ? "is-active" : ""}">${text}</button>`,
@@ -36,7 +75,7 @@ function buildRail(items, selection, configuredBranch) {
     return `<button id="jenkins-build-${build.number}" class="jk-build ${selected ? "is-selected" : ""}" type="button" data-action="jenkins-select-build" ${attr(build)} aria-pressed="${selected}" aria-label="构建 #${build.number}，${status.label}">
       <span class="jk-build-mark jk-${status.tone}">${statusIcon(status.icon, 15)}</span><span class="jk-grow">
       <span class="jk-build-line"><strong>#${build.number}</strong><time>${clock(build.timestampMs)}</time></span>
-      <span class="jk-branch">配置分支 ${e(configuredBranch || "未提供")}</span>
+      ${configuredBranch ? `<span class="jk-branch">配置分支 ${e(configuredBranch)}</span>` : ""}
       <span class="jk-ministages" aria-hidden="true">${build.stages.map((stage) => `<i class="jk-${stageStatus(stage).tone}"></i>`).join("") || '<i class="jk-neutral"></i>'}</span>
       <span class="jk-build-line">${pill(status)}<small>${duration(build.durationMs)}</small></span></span></button>`;
   }).join("")}</aside>`;
@@ -58,7 +97,10 @@ function evidence(work, build, stage) {
   const part = work.part ?? "logs";
   let body;
   if (!detail || detail.state === "loading") body = help("正在读取选中构建的证据…");
-  else if (detail.state === "forbidden") body = help("当前证据读取权限不足。", "forbidden");
+  else if (detail.state === "forbidden") body = help(
+    part === "logs" ? "无权查看此流水线的原始日志。仍可查看构建阶段、历史和测试报告。" : "当前证据读取权限不足。",
+    "forbidden",
+  );
   else if (["stale-selection", "source-changed"].includes(detail.state)) body = help("构建或来源已变化，请刷新后重新选择。");
   else if (detail.state === "upstream-error") body = help("读取构建证据失败，请刷新重试。", "upstream-error");
   else if (part === "logs") {
@@ -143,8 +185,8 @@ function queuePane(work) {
   const rows = queue.items ?? [], now = Date.parse(response.observedAt);
   const waiting = (item) => item.enteredAtMs !== null && Number.isFinite(now) && now >= item.enteredAtMs ? duration(now - item.enteredAtMs) : "—";
   return `<section class="jk-split jk-runtime"><aside class="jk-rail"><header><strong>等待状态</strong></header>${rows.length ? rows.map((item) => `<div class="jk-queue-item">${pill({ label: kinds[item.kind] ?? kinds.unknown, tone: "warning", icon: "Clock3" })}<small>队列 #${item.id} · ${waiting(item)}</small></div>`).join("") : help(queue.state === "partial" ? "队列读取不完整，不能判定为空。" : "当前 Job 队列为空。")}</aside><section class="jk-read"><h3>构建队列</h3>${queue.state === "partial" ? help("队列读取不完整，只显示确认属于当前 Job 的记录。") : ""}
-    ${rows.length ? `<table class="jk-runtime-table"><thead><tr><th>Job / 队列</th><th>排队时长</th><th>状态</th></tr></thead><tbody>${rows.map((item) => `<tr><th>${e(work.builds?.jobName ?? "当前 Job")} / #${item.id}</th><td>${waiting(item)}</td><td>${e(kinds[item.kind] ?? kinds.unknown)}</td></tr>`).join("")}</tbody></table>` : help(queue.state === "no-data" ? "当前 Job 队列为空。" : "尚无完整队列证据。")}
-    ${uiButton({ label: "查看节点与执行器", icon: "Cpu", action: "jenkins-workspace-tab", attrs: 'data-tab="nodes"' })}${help("只覆盖当前配置 Job，不代表整个 Jenkins 集群。")}</section></section>`;
+    ${rows.length ? `<table class="jk-runtime-table"><thead><tr><th>Job / 队列</th><th>排队时长</th><th>状态</th></tr></thead><tbody>${rows.map((item) => `<tr><th>${e(work.job?.jobName ?? work.builds?.jobName ?? "当前 Job")} / #${item.id}</th><td>${waiting(item)}</td><td>${e(kinds[item.kind] ?? kinds.unknown)}</td></tr>`).join("")}</tbody></table>` : help(queue.state === "no-data" ? "当前 Job 队列为空。" : "尚无完整队列证据。")}
+    ${uiButton({ label: "查看节点与执行器", icon: "Cpu", action: "jenkins-workspace-tab", attrs: 'data-tab="nodes"' })}${help("仅显示当前流水线的排队记录。")}</section></section>`;
 }
 function nodesPane(work) {
   const response = work.runtime?.nodes, nodes = response?.nodes;
@@ -163,22 +205,36 @@ export function renderJenkinsBuildWorkspace(state) {
   const feed = work.builds, items = visibleBuilds(feed?.items, work.ciBuildFilters);
   const selected = items.find((build) => sameBuild(build, work.selection));
   const source = state.snapshot?.integrations?.jenkins;
-  const summary = work.runtime?.summary;
+  const configured = isConfiguredJob(work.job, source);
+  const current = isBuildView(work.tab) ? feed : work.runtime?.[work.tab];
+  const loading = current?.state === "loading" || work.jobs?.state === "loading";
+  const summary = isBuildView(work.tab) ? work.runtime?.summary : current;
   const waiting = Number.isSafeInteger(summary?.queue?.count) ? summary.queue.count : "未知";
   const slots = Number.isSafeInteger(summary?.nodes?.busy) && Number.isSafeInteger(summary?.nodes?.total) ? `${summary.nodes.busy} / ${summary.nodes.total}` : "未采集";
-  const connected = ["ready", "partial", "no-data"].includes(feed?.state);
+  const connected = ["ready", "partial", "no-data"].includes(isBuildView(work.tab) ? feed?.state : current?.[work.tab]?.state);
+  const jobName = work.job?.jobName ?? feed?.jobName ?? source?.jobName;
+  const reading = current?.state === "loading";
+  const status = reading ? "读取中…" : connected ? "已读取" : "未读取";
+  const capacity = [
+    work.tab !== "nodes" && `当前 Job 队列 ${waiting}`,
+    work.tab !== "queue" && `可见 Executor 已占用 ${slots}`,
+  ].filter(Boolean).join(" · ");
   let body;
-  if (work.tab === "queue") body = queuePane(work);
+  if (work.jobUnavailable) body = help("当前流水线已不在可用列表中，请刷新或选择其他流水线。");
+  else if (work.tab === "queue") body = queuePane(work);
   else if (work.tab === "nodes") body = nodesPane(work);
   else if (!items.length) body = help(items.length === 0 && feed?.items?.length ? "没有匹配的构建。调整搜索或状态筛选。" : messages[feed?.state] ?? "正在读取构建记录中…", feed?.state);
   else if (work.tab === "history") body = history(work, items);
-  else body = `<div class="jk-split">${buildRail(items, work.selection, source?.branch)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
+  else body = `<div class="jk-split">${buildRail(items, work.selection, configured ? source.branch : null)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
   return `<section class="jk-prototype" aria-label="Jenkins 构建工作区">
-    <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading: feed?.state === "loading" })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
+    <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
     ${tabs(jenkinsTabs, work.tab, "jenkins-workspace-tab", "jenkins-workspace", "Jenkins 视图")}
-    <div class="jk-subline"><span>${pill({ label: connected ? "已读取" : "尚未连通", tone: connected ? "success" : "neutral", icon: "Circle" })} · ${e(feed?.jobName ?? source?.jobName ?? "未配置 Job")}${feed?.observedAt ? ` · ${clock(Date.parse(feed.observedAt))}` : ""}</span><span>当前 Job 队列 ${waiting} · 可见 Executor 已占用 ${slots}</span></div>
-    ${isBuildView(work.tab) ? `<div class="jk-toolbar"><div><label class="sr-only" for="jenkins-build-job">Jenkins Job</label><select class="jk-job ui-select-input" id="jenkins-build-job" disabled><option>${e(feed?.jobName ?? source?.jobName ?? "未配置 Job")}</option></select>${uiSearch({ id: "jenkins-build-search", value: work.ciBuildFilters?.query ?? "", label: "搜索构建号", placeholder: "搜索构建号" })}${uiSelect({ id: "jenkins-build-status", label: "构建状态", value: work.ciBuildFilters?.status ?? "all", options: [{ value: "all", label: "全部状态" }, ...Object.entries(buildStates).map(([value, [label]]) => ({ value, label }))] })}${uiButton({ label: "重置", action: "jenkins-build-reset", variant: "ghost" })}</div><span class="jk-window">${items.length} 个构建 · 最近窗口</span></div>` : ""}
-    ${feed?.state === "stale" || feed?.state === "partial" ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}
-    <div id="jenkins-workspace-panel" role="tabpanel" aria-labelledby="jenkins-workspace-${work.tab}">${body}</div></section>`;
+    ${jobPicker(work, source)}
+    <div class="jk-subline"><span class="jk-job-current" role="status">${pill({ label: status, tone: connected ? "success" : "neutral", icon: "Circle" })}
+      · ${configured ? "配置来源" : "只读"} · <strong>${e(jobName ?? "未配置 Job")}</strong>${current?.observedAt ? ` · ${clock(Date.parse(current.observedAt))}` : ""}</span>
+      <span>${capacity}</span>${isBuildView(work.tab) ? traceButton(work, selected) : ""}</div>
+    ${isBuildView(work.tab) ? `<div class="jk-toolbar"><div>${uiSearch({ id: "jenkins-build-search", value: work.ciBuildFilters?.query ?? "", label: "搜索构建号", placeholder: "搜索构建号" })}${uiSelect({ id: "jenkins-build-status", label: "构建状态", value: work.ciBuildFilters?.status ?? "all", options: [{ value: "all", label: "全部状态" }, ...Object.entries(buildStates).map(([value, [label]]) => ({ value, label }))] })}${uiButton({ label: "重置", action: "jenkins-build-reset", variant: "ghost" })}</div><span class="jk-window">${items.length} 个构建 · 最近窗口</span></div>` : ""}
+    ${isBuildView(work.tab) && (feed?.state === "stale" || feed?.state === "partial") ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}
+    <div id="jenkins-workspace-panel" role="tabpanel" aria-busy="${reading}" aria-labelledby="jenkins-workspace-${work.tab}">${body}</div></section>`;
 }
 function isBuildView(tab) { return tab === "overview" || tab === "history"; }

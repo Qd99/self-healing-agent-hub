@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import {
+  NAV_GROUPS,
+  renderSidebar,
+} from "../apps/console/public/navigation.js";
+import { pages } from "../apps/console/public/views.js";
+
+const routes = [...NAV_GROUPS.flatMap(([, ids]) => ids), "settings"];
+
+test("each sidebar route is the sole current link and the collapsed project keeps its name", () => {
+  for (const view of routes) {
+    const html = renderSidebar(
+      {
+        view,
+        sidebarCollapsed: true,
+        snapshot: { project: { repo: 'org/long-"name"&more' } },
+      },
+      pages,
+    );
+    const current = html.match(/<a [^>]*aria-current="page"[^>]*>/g);
+    assert.equal(current?.length, 1);
+    assert.ok(current[0].includes(`href="#${view}"`));
+    assert.match(html, /aria-label="当前项目：long-&quot;name&quot;&amp;more"/);
+  }
+});
+
+// NAV_BROWSER=chrome node --test tests/navigation-layout.test.mjs with local Playwright.
+if (process.env.NAV_BROWSER) {
+  test("legacy console sidebar in a browser", async (t) => {
+    const { chromium } = createRequire(import.meta.url)("playwright");
+    const browser = await chromium.launch({ channel: process.env.NAV_BROWSER });
+    t.after(() => browser.close());
+    t.diagnostic(`Chrome ${browser.version()}`);
+    const page = await browser.newPage({
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.setDefaultTimeout(3500);
+    const origin = "http://127.0.0.1";
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin || !/^\/healing\/[\w./-]*$/.test(url.pathname))
+        return route.abort();
+      const file = url.pathname.slice("/healing/".length) || "index.html";
+      const path = fileURLToPath(
+        new URL(`../apps/console/public/${file}`, import.meta.url),
+      );
+      return route.fulfill({ path });
+    });
+    await page.goto(`${origin}/healing/?demo=1#overview`);
+    const side = page.locator(".sidebar");
+    const toggle = page.locator(".sidebar-collapse");
+    const open = page.locator(".mobile-menu");
+    await side.waitFor();
+
+    const afterLayout = () =>
+      page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const win = globalThis;
+            win.requestAnimationFrame(() => win.requestAnimationFrame(resolve));
+          }),
+      );
+    async function check(width, height, collapsed, view) {
+      await page.setViewportSize({ width, height });
+      if (width <= 650) {
+        await open.click();
+      } else if (
+        (await toggle.getAttribute("aria-expanded")) === String(collapsed)
+      ) {
+        await toggle.click();
+      }
+      await side.locator(`[aria-current="page"][data-nav="${view}"]`).waitFor();
+      await side.locator(".project-copy b").evaluate((node) => {
+        node.textContent = "long-project-".repeat(15);
+      });
+      await afterLayout();
+      const result = await side.evaluate(measure);
+      t.diagnostic(`${width}x${height} ${view} ${JSON.stringify(result)}`);
+      assert.deepEqual(result.errors, []);
+      assert.equal(result.width, collapsed ? 64 : width <= 650 ? 224 : 200);
+      for (const id of routes) {
+        const item = side.locator(`[data-nav="${id}"]`);
+        await item.focus();
+        assert.ok(
+          await item.evaluate(hitTest),
+          `${id} must be fully reachable`,
+        );
+      }
+    }
+    await t.test("full height", () => check(1920, 920, false, "overview"));
+    await t.test("laptop", () => check(1366, 768, false, "overview"));
+    await t.test("collapsed", () => check(1366, 768, true, "overview"));
+    await t.test("short rail and last route", async () => {
+      await page.setViewportSize({ width: 900, height: 480 });
+      await page.goto(`${origin}/healing/?demo=1#radar`);
+      await check(900, 480, true, "radar");
+      const last = side.locator('[data-nav="radar"]');
+      await last.hover();
+      await afterLayout();
+      const tip = await last.locator(".nav-tooltip").boundingBox();
+      const row = await last.boundingBox();
+      t.diagnostic(JSON.stringify({ tip, row }));
+      assert.ok(tip && tip.x >= 64 && tip.y >= 0 && tip.y + tip.height <= 480);
+      assert.equal(tip.y + tip.height / 2, row.y + row.height / 2);
+    });
+    await t.test("narrow drawer after desktop collapse", async () => {
+      await check(390, 640, false, "radar");
+      for (const view of routes) {
+        await side.locator(`[data-nav="${view}"]`).click();
+        await side.waitFor({ state: "hidden" });
+        assert.equal(new URL(page.url()).hash, `#${view}`);
+        await open.click();
+        await afterLayout();
+        const current = side.locator('[aria-current="page"]');
+        assert.equal(await current.getAttribute("data-nav"), view);
+        assert.ok(await current.evaluate(hitTest), view);
+      }
+      await page.locator(".sidebar-close").click();
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await toggle.waitFor();
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      await side.locator(".sidebar-theme").click();
+      assert.equal(
+        await page.locator("html").getAttribute("data-theme"),
+        "dark",
+      );
+      await check(1366, 768, true, "settings");
+    });
+    await t.test(
+      "short expanded window keeps the selection on resize",
+      async () => {
+        await toggle.click();
+        await side.locator('[data-nav="radar"]').click();
+        await check(760, 360, false, "radar");
+        await check(320, 568, false, "radar");
+      },
+    );
+    assert.deepEqual(errors, []);
+  });
+}
+
+function hitTest(node) {
+  const r = node.getBoundingClientRect();
+  return [r.top + 1, r.bottom - 1].every((y) =>
+    node.contains(node.ownerDocument.elementFromPoint(r.x + r.width / 2, y)),
+  );
+}
+
+function measure(side) {
+  const errors = [];
+  const get = (selector) => side.querySelector(selector);
+  const style = (node) => side.ownerDocument.defaultView.getComputedStyle(node);
+  const rect = (node) => node.getBoundingClientRect();
+  const center = (r) => r.x + r.width / 2;
+  const scroll = get(".sidebar-scroll");
+  const frame = rect(scroll);
+  const width = rect(side).width;
+  const collapsed = width === 64;
+  const range = side.ownerDocument.createRange();
+  range.selectNodeContents(get(".brand-copy").firstChild);
+  const textTop = range.getBoundingClientRect().top;
+  range.selectNodeContents(get(".brand-dot"));
+  const dotDelta = range.getBoundingClientRect().top - textTop;
+  if (dotDelta || (!collapsed && !rect(get(".brand-copy")).width))
+    errors.push("heal.");
+  const project = get(".project-copy b");
+  if (
+    !collapsed &&
+    (project.clientWidth === 0 ||
+      project.scrollWidth <= project.clientWidth ||
+      style(project).textOverflow !== "ellipsis")
+  )
+    errors.push("long project");
+  const items = [...side.querySelectorAll("[data-nav]")];
+  const last = rect(items.at(-2)).bottom;
+  const settings = rect(items.at(-1)).top;
+  const iconX = center(rect(get(".nav-item svg")));
+  if (collapsed && iconX !== width / 2) errors.push("rail center");
+  if (collapsed && center(rect(get(".project-avatar"))) !== iconX)
+    errors.push("avatar");
+  for (const item of items) {
+    const icon = rect(item.querySelector("svg"));
+    const row = rect(item);
+    if (icon.y + icon.height / 2 !== row.y + row.height / 2)
+      errors.push("icon alignment");
+    const label = rect(item.querySelector(".nav-copy"));
+    if (
+      center(icon) !== iconX ||
+      (collapsed ? label.width : label.x - icon.right !== 11)
+    )
+      errors.push(item.dataset.nav);
+  }
+  const current = get('[aria-current="page"]');
+  const active = rect(current);
+  if (
+    scroll.contains(current) &&
+    (active.top < frame.top || active.bottom > frame.bottom)
+  )
+    errors.push("active clipped");
+  if (
+    !current.matches(".active") ||
+    style(current).backgroundColor === style(side).backgroundColor ||
+    style(current).backgroundColor === "rgba(0, 0, 0, 0)"
+  )
+    errors.push("active background");
+  if (
+    rect(get(".project-switch")).bottom > frame.top ||
+    rect(get(".brand")).bottom > rect(get(".project-switch")).top ||
+    rect(items.at(-1)).bottom > rect(get(".sidebar-tools")).top
+  )
+    errors.push("overlap");
+  if (
+    frame.bottom > settings ||
+    rect(get(".sidebar-tools")).bottom > rect(side).bottom
+  )
+    errors.push("footer overlap");
+  if (rect(side).height >= 768 && width !== 224 && last > frame.bottom)
+    errors.push("last clipped");
+  if (scroll.scrollWidth > scroll.clientWidth || side.scrollWidth > width)
+    errors.push("horizontal overflow");
+  return {
+    width,
+    dotDelta,
+    last,
+    settings,
+    scrollBottom: frame.bottom,
+    errors,
+  };
+}

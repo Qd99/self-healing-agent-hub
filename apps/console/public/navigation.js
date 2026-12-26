@@ -9,6 +9,33 @@ export const NAV_GROUPS = Object.freeze([
   ["其他", ["knowledge", "radar"]],
 ]);
 
+// The shell replaces the list on each render, including when the drawer opens.
+if (typeof customElements !== "undefined") {
+  customElements.define(
+    "heal-nav-scroll",
+    class extends HTMLElement {
+      #observer = new ResizeObserver(() => {
+        const current = this.querySelector('[aria-current="page"]');
+        if (!current) return;
+        const frame = this.getBoundingClientRect();
+        const row = current.getBoundingClientRect();
+        if (row.bottom > frame.bottom)
+          this.scrollTop += Math.ceil(row.bottom - frame.bottom);
+        else if (row.top < frame.top)
+          this.scrollTop -= Math.ceil(frame.top - row.top);
+      });
+
+      connectedCallback() {
+        this.#observer.observe(this);
+      }
+
+      disconnectedCallback() {
+        this.#observer.disconnect();
+      }
+    },
+  );
+}
+
 export function renderSidebar(s, pages) {
   const navItem = (id) => {
     const page = pages[id];
@@ -16,6 +43,7 @@ export function renderSidebar(s, pages) {
     return `<a href="#${id}" class="nav-item ${s.view === id ? "active" : ""}" aria-label="${e(page.title)}" title="${e(page.title)}" ${s.view === id ? 'aria-current="page"' : ""} data-nav="${id}">${icon(page.icon, 18)}<span class="nav-copy">${e(page.title)}</span><span class="nav-tooltip" aria-hidden="true">${e(page.title)}</span></a>`;
   };
   const project = s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
+  const projectLabel = e(`当前项目：${project}`);
   const initial = (s.snapshot?.project?.id || project).slice(0, 1).toUpperCase();
   const groups = NAV_GROUPS.map(
     ([label, ids]) =>
@@ -23,8 +51,8 @@ export function renderSidebar(s, pages) {
   ).join("");
   return `<aside id="primary-navigation" class="sidebar ${s.mobileNav ? "mobile-open" : ""}" aria-label="主导航">
     <div class="brand"><a href="#overview" aria-label="heal 工作台"><span class="brand-mark">${icon("Layers", 19)}</span><span class="brand-copy">heal<span class="brand-dot">.</span></span></a><button class="ui-icon-button icon-button sidebar-close" data-action="close-nav" aria-label="关闭导航">${icon("X", 18)}</button></div>
-    <button class="project-switch" type="button" title="当前项目：${e(project)}"><span class="project-avatar">${e(initial)}</span><span class="project-copy"><b>${e(project)}</b><small>工作空间</small></span>${icon("ChevronDown", 15)}</button>
-    <div class="sidebar-scroll">${groups}</div>
+    <button class="project-switch" type="button" aria-label="${projectLabel}" title="${projectLabel}"><span class="project-avatar">${e(initial)}</span><span class="project-copy"><b>${e(project)}</b><small>工作空间</small></span>${icon("ChevronDown", 15)}</button>
+    <heal-nav-scroll class="sidebar-scroll">${groups}</heal-nav-scroll>
     <div class="sidebar-bottom"><nav class="nav-list sidebar-utilities" aria-label="设置">${navItem("settings")}</nav><div class="sidebar-tools"><button class="ui-icon-button icon-button sidebar-theme" data-action="theme" data-theme="${s.theme === "dark" ? "light" : "dark"}" aria-label="切换${s.theme === "dark" ? "浅色" : "深色"}主题" title="切换${s.theme === "dark" ? "浅色" : "深色"}主题">${icon(s.theme === "dark" ? "Moon" : "Sun", 17)}</button><button class="sidebar-collapse ui-icon-button icon-button" data-action="sidebar-toggle" aria-label="${s.sidebarCollapsed ? "展开" : "收起"}侧边栏" aria-expanded="${!s.sidebarCollapsed}" aria-controls="primary-navigation" title="${s.sidebarCollapsed ? "展开" : "收起"}侧边栏">${icon(s.sidebarCollapsed ? "PanelLeftOpen" : "PanelLeftClose", 17)}</button></div></div>
   </aside><div class="sidebar-backdrop ${s.mobileNav ? "open" : ""}" data-action="close-nav" aria-hidden="true"></div>`;
 }

@@ -92,3 +92,22 @@ export function jenkinsAverages(items) {
   }
   return [...samples].map(([name, { sum, count }]) => ({ name, durationMs: Math.round(sum / count), samples: count }));
 }
+
+export function isConfiguredJob(job, source) {
+  return Boolean(source?.jobName && source.sourceFingerprint &&
+    job?.jobName === source.jobName && job.sourceFingerprint === source.sourceFingerprint);
+}
+
+export function canImportJenkinsBuild(state) {
+  const source = state.snapshot?.integrations?.jenkins;
+  const work = state.jenkinsWorkspace;
+  return Boolean(state.mode === "live" && source?.configured && state.snapshot.capabilities?.importCi &&
+    !state.authRequired && !state.authPending && !state.pendingAction &&
+    isConfiguredJob(work?.job, source) && work.builds?.state !== "source-changed");
+}
+
+export function jobOptions(work, source) {
+  const items = work.jobs?.items ?? [];
+  if (!source?.jobName || !source.sourceFingerprint) return items;
+  return [source, ...items.filter((job) => job.jobName !== source.jobName)];
+}

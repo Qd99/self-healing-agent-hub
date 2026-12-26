@@ -6,6 +6,8 @@ import { runInNewContext } from "node:vm";
 import { createApiClient } from "../apps/console/public/api-client.js";
 import { createCiController } from "../apps/console/public/ci-controller.js";
 import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
+import { createTracePipelines } from "../apps/console/public/trace-pipelines.js";
+import { canImportJenkinsBuild } from "../apps/console/public/jenkins-workspace-model.js";
 import {
   pages,
   renderCreate,
@@ -109,6 +111,8 @@ function harness(fetch) {
     createMonitoringController: controller,
     createCiController,
     createJenkinsWorkspaceController,
+    createTracePipelines,
+    canImportJenkinsBuild,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,

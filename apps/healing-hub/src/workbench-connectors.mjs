@@ -47,6 +47,20 @@ function baseUrl(raw) {
   return u.href.replace(/\/$/, "");
 }
 const endpoint = (base, path) => new URL(base.replace(/\/$/, "") + path);
+function monitoringTransport(raw = "") {
+  if (typeof raw !== "string") return { mode: "invalid" };
+  const value = raw.trim();
+  if (!value) return { mode: "grafana" };
+  // Check the authority before URL normalization can erase userinfo or dot segments.
+  if (
+    !/^https?:\/\/(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d+)?\/?$/i.test(value) ||
+    !URL.canParse(value)
+  )
+    return { mode: "invalid" };
+  return { mode: "direct", origin: new URL(value).origin };
+}
+const isLabelMap = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
 const nextPage = (link) => typeof link === "string" && /rel="next"/.test(link);
 function githubPageRows(data) {
   const rows = list(data);
@@ -66,6 +80,7 @@ export function createWorkbenchConnectors({
   // once so a per-request path never touches the filesystem.
   const githubToken = readSecret(env, "HUB_GITHUB_READ_TOKEN");
   const zentaoToken = readSecret(env, "HUB_ZENTAO_TOKEN");
+  const transport = monitoringTransport(env.HUB_PROMETHEUS_ORIGIN);
   let lastIssuePage;
   function clean(v, max = 4000) {
     let s = typeof v === "string" ? v : "";
@@ -507,42 +522,56 @@ export function createWorkbenchConnectors({
       reader.close();
     }
   }
-  async function metrics(snapshot, p, kind) {
-    const m = normalizeMonitoringConfig(snapshot.monitoring);
-    if (m.status !== "ready") unavailable();
+  function monitoringSource(m, p, kind) {
+    if (transport.mode === "invalid") unavailable();
+    const headers = { Accept: "application/json" };
+    if (transport.mode === "direct") {
+      const allowed = new Set(
+        kind === "alerts" ? ["namespace"] : ["namespace", "metric", "range"],
+      );
+      for (const [key, value] of p)
+        if (!allowed.delete(key) || !value) invalid();
+      return { origin: transport.origin, headers, fetchImpl };
+    }
     const origin = new URL(m.grafana.baseUrl).origin;
     if (!grafanaAllowedOrigins.includes(origin)) unavailable();
-    const namespace = p.get("namespace") || m.namespaces[0];
-    if (!m.namespaces.includes(namespace)) invalid();
-    const headers = { Accept: "application/json" };
     if (grafanaToken) headers.Authorization = "Bearer " + grafanaToken;
     if (m.grafana.orgId !== undefined)
       headers["X-Grafana-Org-Id"] = String(m.grafana.orgId);
+    return { origin, headers, fetchImpl: grafanaFetch };
+  }
+  async function grafanaProxy(reader, m) {
     const base = m.grafana.baseUrl,
       uid = encodeURIComponent(m.datasource.uid);
-    const reader = createJsonReader({
-      origin,
-      headers,
-      fetchImpl: grafanaFetch,
-      timeoutMs: 8000,
-    });
+    const { data: ds } = await reader.get(
+      endpoint(base, "/api/datasources/uid/" + uid),
+    );
+    if (
+      ds?.uid !== m.datasource.uid ||
+      ds.type !== "prometheus" ||
+      (m.datasource.name && ds.name !== m.datasource.name)
+    )
+      fail(422, "DATASOURCE_MISMATCH", "Grafana 数据源身份不匹配。");
+    return base + "/api/datasources/proxy/uid/" + uid;
+  }
+  async function metrics(snapshot, p, kind) {
+    const m = normalizeMonitoringConfig(snapshot.monitoring);
+    if (m.status !== "ready") unavailable();
+    const source = monitoringSource(m, p, kind);
+    const namespace = p.get("namespace") || m.namespaces[0];
+    if (!m.namespaces.includes(namespace)) invalid();
+    const reader = createJsonReader({ ...source, timeoutMs: 8000 });
     try {
-      const { data: ds } = await reader.get(
-        endpoint(base, "/api/datasources/uid/" + uid),
-      );
-      if (
-        ds?.uid !== m.datasource.uid ||
-        ds.type !== "prometheus" ||
-        (m.datasource.name && ds.name !== m.datasource.name)
-      )
-        fail(422, "DATASOURCE_MISMATCH", "Grafana 数据源身份不匹配。");
-      const proxy = base + "/api/datasources/proxy/uid/" + uid;
+      const direct = transport.mode === "direct";
+      const base = direct ? source.origin : await grafanaProxy(reader, m);
       if (kind === "alerts") {
-        const { data } = await reader.get(endpoint(proxy, "/api/v1/alerts"));
+        const { data } = await reader.get(endpoint(base, "/api/v1/alerts"));
         if (data?.status !== "success")
           fail(502, "UPSTREAM_FORMAT", "Prometheus 告警响应无效。");
-        const raw = list(data.data?.alerts),
-          matches = raw.filter((x) => x.labels?.namespace === namespace);
+        const raw = list(data.data?.alerts);
+        if (direct && raw.some((x) => !isLabelMap(x?.labels)))
+          fail(502, "UPSTREAM_FORMAT", "Prometheus 告警响应无效。");
+        const matches = raw.filter((x) => x.labels?.namespace === namespace);
         return result("prometheus", {
           namespace,
           namespaces: m.namespaces,
@@ -582,7 +611,7 @@ export function createWorkbenchConnectors({
       const end = Math.floor(Number(new Date(clock())) / 1000),
         start = end - seconds[range],
         step = Math.max(15, Math.ceil(seconds[range] / 240));
-      const u = endpoint(proxy, "/api/v1/query_range");
+      const u = endpoint(base, "/api/v1/query_range");
       u.search = new URLSearchParams({
         query: queries[metric],
         start: String(start),
@@ -596,6 +625,15 @@ export function createWorkbenchConnectors({
       const rows = list(data.data.result);
       if (rows.length > 1)
         fail(502, "UPSTREAM_FORMAT", "聚合指标返回多条序列。");
+      if (direct && rows.length) {
+        const labels = rows[0]?.metric;
+        if (
+          !rows[0] ||
+          (labels !== undefined &&
+            (!isLabelMap(labels) || Object.keys(labels).length))
+        )
+          fail(502, "UPSTREAM_FORMAT", "聚合指标序列无效。");
+      }
       const points = rows.length
         ? list(rows[0].values).map((v) => {
             if (

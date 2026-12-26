@@ -3,6 +3,8 @@ import { icon } from "./icons.js";
 import { durationMs as taskDurationMs, getTaskDisplayStatus } from "./task-model.js";
 import { uiButton, uiEmpty, uiSearch, uiSelect, uiStatus } from "./ui.js";
 import { metricPlot, observationSpans, stageLabels } from "./workbench-model.js";
+import { buildStatus, measuredDuration, stageStatus } from "./jenkins-workspace-model.js";
+import { currentTracePipeline, linkedRuns } from "./trace-pipelines.js";
 
 const tabs = [
   ["waterfall", "瀑布"],
@@ -237,7 +239,117 @@ function renderRaw(item, mode, observation) {
   return `<div class="trace-raw"><p>${source} · ${events.length > eventLimit ? `显示前 ${eventLimit} / ${events.length} 条观测事件` : `${events.length} 条观测事件`}</p>${jsonBlock(raw, `trace-raw-json-${item.task.id}`, "任务快照 JSON", true)}</div>`;
 }
 
+function traceSource(state, pipeline) {
+  const options = [{ value: "hub", label: "Hub 任务" }];
+  if (state.mode === "live") options.push({ value: "jenkins", label: "Jenkins 流水线" });
+  return uiSelect({ id: "trace-source", label: "来源", showLabel: true,
+    value: pipeline ? "jenkins" : "hub", options, disabled: options.length === 1 });
+}
+
+function pipelineSelectors(state, pipeline) {
+  const { catalog, builds, job, build, status } = pipeline;
+  const jobs = (catalog?.items ?? []).map(({ jobName }) => ({ value: jobName, label: jobName }));
+  const history = (builds ?? []).map((item) => ({
+    value: item.number, label: `#${item.number} · ${buildStatus(item).label}`,
+  }));
+  if (!job) jobs.unshift({ value: "", label: "请选择流水线" });
+  if (!build) history.unshift({ value: "", label: "请选择构建" });
+  return `<div class="trace-pipeline-tools">
+    ${traceSource(state, pipeline)}
+    ${uiSelect({ id: "trace-job", label: "流水线", showLabel: true, value: job?.jobName ?? "",
+      options: jobs, disabled: !catalog?.items.length, attrs: `title="${e(job?.jobName)}"` })}
+    ${uiSelect({ id: "trace-build", label: "构建", showLabel: true, value: build?.number ?? "",
+      options: history, disabled: !builds?.length })}
+    ${uiButton({ label: "刷新", icon: "RefreshCw", action: "trace-pipeline-refresh", disabled: status === "loading" })}
+  </div>`;
+}
+
+function readMessage(status, resource) {
+  switch (status) {
+    case "pending":
+    case "loading": return `正在读取 Jenkins ${resource}…`;
+    case "unconfigured": return "未配置 Jenkins 来源或只读凭据。";
+    case "forbidden": return `没有读取 Jenkins ${resource}的权限。`;
+    case "source-changed": return "Jenkins 来源已变化，请刷新后重试。";
+    case "no-data": return `Jenkins 暂无${resource}记录。`;
+    case "not-collected": return `Jenkins 未采集${resource}记录。`;
+    default: return `读取 Jenkins ${resource}失败，请刷新后重试。`;
+  }
+}
+
+function pipelineStages(build) {
+  const { stages, stagesState, timestampMs } = build;
+  if (stagesState !== "ready" || !stages.length)
+    return uiEmpty({ title: readMessage(stagesState === "ready" ? "no-data" : stagesState, "阶段") });
+  const timed = stages.some((stage) => stage.startTimeMillis != null);
+  let total = timed ? build.durationMs ?? 0 : 0;
+  const rows = stages.map((stage) => {
+    if (timed && (!measuredDuration(stage.startTimeMillis) || stage.startTimeMillis < timestampMs))
+      return { stage, start: null };
+    const start = timed ? stage.startTimeMillis - timestampMs : total;
+    total = Math.max(total, start + stage.durationMs);
+    return { stage, start };
+  });
+  const percent = (ms) => total > 0 ? ms / total * 100 : 0;
+  const note = timed
+    ? "横轴从构建开始时刻计时，条宽为 Jenkins 报告的阶段耗时。"
+    : "Jenkins 未提供阶段开始时间。横轴按返回顺序累计阶段耗时，无法反映等待、并行或实际起点。";
+  return `<div class="trace-waterfall trace-pipeline-chart" id="trace-pipeline-chart" data-trace-scroll tabindex="0" role="group" aria-label="Jenkins 阶段瀑布">
+    <div class="trace-axis"><span>阶段 / ${timed ? "构建时间轴" : "累计耗时轴"}</span>${renderTicks(total)}<span class="trace-elapsed">耗时</span></div>
+    ${rows.map(({ stage, start }) => {
+      const { label, tone } = stageStatus(stage);
+      const duration = formatSpanTime(stage.durationMs);
+      const offset = start !== null ? "+" + formatSpanTime(start)
+        : stage.startTimeMillis == null ? "起点未提供" : "起点异常";
+      return `<div class="trace-pipeline-stage trace-tone-${tone}">
+        <span class="trace-span-name"><i class="trace-status-dot" aria-hidden="true"></i><span>${e(stage.name)}</span><small title="${e(stage.status)}">${label === "未知" ? e(stage.status) : label}</small></span>
+        <span class="trace-track" aria-hidden="true">${start !== null && stage.durationMs > 0 ?
+          `<span class="trace-mark" style="--trace-start: ${percent(start)}%; --trace-width: ${percent(stage.durationMs)}%"></span>` : ""}</span>
+        <span class="trace-elapsed"><b>${duration}</b>${timed ? `<small>${offset}</small>` : ""}</span>
+      </div>`;
+    }).join("")}
+  </div><p class="trace-foot">${note}</p>`;
+}
+
+function pipelineBody(state, pipeline) {
+  const { build, job, status } = pipeline;
+  if (status === "job-missing") return uiEmpty({ title: "未找到指定流水线，请从当前列表重新选择。" });
+  if (status === "build-missing")
+    return uiEmpty({ title: `构建 #${pipeline.number} 不在当前历史窗口或时间戳已变化，请重新选择。` });
+  if (!build) return uiEmpty({ title: readMessage(status, job ? "构建" : "流水线") });
+  const runs = linkedRuns(state, pipeline);
+  return `${pipelineStages(build)}
+    <section class="trace-linked-runs" aria-label="关联的 Hub 运行">
+      <h2>关联的 Hub 运行 · ${runs.length}</h2>
+      ${runs.map((item) => `<button type="button" class="trace-run" data-action="trace-pipeline-run" data-id="${e(item.task.id)}">
+        <strong class="trace-run-title">${e(item.title)}</strong>
+        <span class="trace-run-meta"><code>${e(item.task.id)}</code>${uiStatus(statusOf(getTaskDisplayStatus(item)))}</span>
+      </button>`).join("") || "<p>当前快照未找到关联的 Hub 运行。阶段数据来自 Jenkins，Hub 观测仅在对应任务中显示。</p>"}
+    </section>`;
+}
+
+function renderPipeline(state, pipeline) {
+  const { build, jobName, builds, catalog } = pipeline;
+  return `<section class="trace-page" aria-labelledby="trace-title">
+    <header class="trace-header">
+      ${pipelineSelectors(state, pipeline)}
+      <h1 id="trace-title">${e(jobName || "Jenkins 流水线")}${build ? ` · #${build.number}` : ""}</h1>
+      ${catalog?.state === "partial" ? '<p role="status">仅获取到部分流水线，列表可能不完整。</p>' : ""}
+      ${build ? `<div class="trace-summary">
+        ${uiStatus(buildStatus(build))}
+        <span>构建耗时 <b>${durationLabel(build.durationMs)}</b></span>
+        <span>北京时间 ${e(new Date(build.timestampMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }))}</span>
+        <span>Jenkins · 最近 ${builds.length} 次构建</span>
+      </div>` : ""}
+    </header>
+    <div class="trace-body" aria-live="polite">${pipelineBody(state, pipeline)}</div>
+  </section>`;
+}
+
 export function renderTracePage(state) {
+  const pipeline = currentTracePipeline(state);
+  if (pipeline) return renderPipeline(state, pipeline);
+  const source = `<div class="trace-pipeline-tools">${traceSource(state)}</div>`;
   const tasks = state.snapshot?.tasks ?? [];
   const selected = tasks.find(({ task }) => task.id === state.traceSelected);
   const item = selected ?? tasks[0];
@@ -256,7 +368,7 @@ export function renderTracePage(state) {
   </aside>`;
   if (!item)
     return `<section class="trace-page" aria-labelledby="trace-title">
-      <header class="trace-header"><h1 id="trace-title">全链路</h1></header>
+      <header class="trace-header">${source}<h1 id="trace-title">全链路</h1></header>
       <div class="trace-layout">${rail}${uiEmpty({ title: "暂无运行记录" })}</div>
     </section>`;
 
@@ -282,6 +394,7 @@ export function renderTracePage(state) {
 
   return `<section class="trace-page" aria-labelledby="trace-title">
     <header class="trace-header">
+      ${source}
       <div class="trace-heading"><button type="button" class="ui-icon-button icon-button" data-action="navigate" data-view="tasks" aria-label="返回任务列表">${icon("ArrowLeft", 15)}</button>
         <div><h1 id="trace-title">${e(item.title)}</h1><code class="trace-task-id">${e(item.task.id)}</code></div>
         <button type="button" class="ui-button" data-action="copy-trace-id" data-id="${e(item.task.id)}">${icon("Copy", 13)}复制 ID</button></div>
