@@ -423,6 +423,7 @@ function jenkinsBuilds(value) {
   for (const [i, build] of value.items.entries()) {
     check(record(build) && positiveInteger(build.number) && (i === 0 || value.items[i - 1].number > build.number) &&
       integer(build.timestampMs) && typeof build.building === "boolean" &&
+      (build.eventId === undefined || jenkinsFingerprint(build.eventId)) &&
       (build.result === null || one(build.result, jenkinsBuildResults)) && nullableInteger(build.durationMs) &&
       one(build.stagesState, jenkinsResourceStates) && Array.isArray(build.stages) && build.stages.length <= maxJenkinsStages);
     const ids = new Set();

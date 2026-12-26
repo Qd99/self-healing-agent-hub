@@ -171,6 +171,108 @@ test("first load prioritizes stage logs within three reads while catalog and que
   assert.ok(picker(h.html()).includes(third.jobName));
 });
 
+const busy = { status: 429, code: "JENKINS_WORKSPACE_BUSY" };
+
+test("A→B→C recovers busy builds and summary on normal sync without reviving superseded reads", async () => {
+  const h = harness();
+  await h.list();
+  const first = h.last("builds");
+  h.change(other.jobName);
+  const middle = h.last("builds");
+  h.last("summary").reject(busy);
+  await settle();
+  h.change(third.jobName);
+  const count = h.calls.length;
+  h.last("builds").reject(busy);
+  h.last("summary").reject(busy);
+  await settle();
+  assert.equal(h.calls.length, count);
+  first.resolve(feed(home, "late-stage"));
+  middle.reject({ status: 401 });
+  await settle();
+  h.controller.sync();
+  h.controller.sync();
+  assert.deepEqual(h.calls.slice(count).map(({ type, job, source }) => [type, job, source]), [
+    ["builds", third.jobName, third.sourceFingerprint],
+    ["summary", third.jobName, third.sourceFingerprint],
+  ]);
+  h.last("builds").resolve({ ...feed(third, ""), state: "no-data", items: [] });
+  h.last("summary").resolve(runtime(third, "summary", summary));
+  await settle();
+  assert.match(h.html(), /当前 Job 没有构建记录/);
+  assert.match(h.html(), /队列 9/);
+  assert.doesNotMatch(h.html(), /late-stage|读取构建记录失败/);
+  assert.match(importButton(h.html()), /disabled/);
+  assert.ok(!h.state.authRequired);
+});
+
+test("a busy read backs off automatically, stops on session change and never retries unrelated failures", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness();
+  await h.list();
+  h.change(third.jobName);
+  const count = h.calls.length;
+  h.last("builds").reject(busy);
+  h.last("summary").reject({ status: 429, code: "RATE_LIMITED" });
+  await settle();
+  t.mock.timers.tick(999);
+  assert.equal(h.calls.length, count);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(h.calls.slice(count).map(({ type }) => type), ["builds"]);
+  h.last("builds").reject(busy);
+  await settle();
+  h.state.snapshot.csrfToken = "next-session";
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(h.calls.length, count + 1);
+});
+
+test("busy reads cannot bypass a catalog refresh or outlive removal of the selected job", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness();
+  await h.list();
+  h.change(other.jobName);
+  h.last("builds").reject(busy);
+  h.last("summary").reject(busy);
+  await settle();
+  h.controller.sync(true);
+  const count = h.calls.length;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(h.calls.length, count);
+  await h.list({ ...catalog, state: "ready", items: [home, third] });
+  h.controller.sync();
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(h.calls.length, count);
+  assert.match(h.html(), /当前流水线已不在可用列表中/);
+  assert.match(importButton(h.html()), /disabled/);
+});
+
+test("persistent workspace pressure is bounded and a mismatched status is terminal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness();
+  await h.list();
+  const count = h.calls.length;
+  h.last("summary").reject({ ...busy, status: 503 });
+  for (const delay of [1000, 2000, 4000]) {
+    const request = h.last("builds");
+    request.reject(busy);
+    await settle();
+    t.mock.timers.tick(delay);
+    await settle();
+    assert.notEqual(h.last("builds"), request);
+  }
+  h.last("builds").reject(busy);
+  await settle();
+  t.mock.timers.tick(30000);
+  h.controller.sync();
+  await settle();
+  assert.equal(h.calls.length, count + 3);
+  assert.match(h.html(), /读取构建记录失败/);
+});
+
 test("a forbidden stage log leaves stages and report navigation available", async () => {
   const h = harness();
   await h.list();

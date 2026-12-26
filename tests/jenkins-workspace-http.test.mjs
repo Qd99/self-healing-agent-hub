@@ -297,6 +297,7 @@ test("build and stage rows intersect only on the fixed Job's build window", asyn
     items: [
       {
         number: 42,
+        eventId: "dd912671ad35b6bd0aedf55a2455f7d30bc6a82438184127281294b08dbab912",
         timestampMs: timestamp,
         building: true,
         result: null,
@@ -309,6 +310,7 @@ test("build and stage rows intersect only on the fixed Job's build window", asyn
       },
       {
         number: 41,
+        eventId: "31aec98fbb92475bdafbf9eaa08b6c4af421b8aecf3f2821f70a08b4817cc241",
         timestampMs: timestamp - 1000,
         building: false,
         result: "FAILURE",

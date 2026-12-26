@@ -376,6 +376,21 @@ test("malformed, nonaggregate, unordered or out-of-window upstream data cannot b
   }
 });
 
+test("Grafana cannot pass a foreign series off as the selected namespace", async () => {
+  const c = createWorkbenchConnectors({
+    env: {},
+    clock,
+    grafanaAllowedOrigins: [monitoring.grafana.baseUrl],
+    grafanaFetch: async (url) => Response.json(url.endsWith("/uid/prom")
+      ? monitoring.datasource
+      : matrix({ metric: { namespace: "other" }, values: [[end, "7.25"]] })),
+  });
+  await assert.rejects(c.read("metrics", snapshot), {
+    status: 502,
+    code: "UPSTREAM_FORMAT",
+  });
+});
+
 test("without an origin Grafana allowlist, datasource identity and proxy still apply", async () => {
   const calls = [];
   let datasource = { ...monitoring.datasource, name: "wrong" };

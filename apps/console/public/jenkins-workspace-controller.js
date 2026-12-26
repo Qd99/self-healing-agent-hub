@@ -16,9 +16,10 @@ const sameSelection = (a, b) => a?.buildNumber === b?.buildNumber && a?.timestam
 export function createJenkinsWorkspaceController({ state, api, render, requireAuthentication, focus = () => {} }) {
   const requests = new Map();
   const waiting = new Map();
+  const delayed = new Map();
   const maxReads = 3;
   function dispatch() {
-    while (waiting.size && requests.size - waiting.size < maxReads) {
+    while (waiting.size && requests.size - waiting.size - delayed.size < maxReads) {
       // Give the selected evidence the next slot. Background metadata can wait.
       const key = waiting.has("detail") ? "detail" :
         [...waiting.keys()].find((name) => name !== "meta") ?? "meta";
@@ -48,6 +49,8 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     const token = requests.get(key);
     requests.delete(key);
     waiting.delete(key);
+    clearTimeout(delayed.get(key)?.timer);
+    delayed.delete(key);
     token?.abort();
     if (token && waiting.size) queueMicrotask(dispatch);
   }
@@ -62,7 +65,15 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     requests.set(key, lease);
     const expected = binding(key === "jobs");
     const valid = () => requests.get(key) === lease && binding()?.key === expected.key;
-    waiting.set(key, async () => {
+    let retries = 0;
+    function resume() {
+      if (!valid() || waitingForCatalog(current())) return;
+      clearTimeout(delayed.get(key).timer);
+      delayed.delete(key);
+      waiting.set(key, start);
+      dispatch();
+    }
+    async function start() {
       if (!valid()) return;
       try {
         const value = await invoke({ signal: lease.signal }, expected.query);
@@ -81,15 +92,23 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
           render();
           return;
         }
+        // Aborting a fetch does not release the Hub's reader until its upstream call settles.
+        if (error.status === 429 && error.code === "JENKINS_WORKSPACE_BUSY" &&
+            (key === "builds" || key.startsWith("runtime:")) && retries < 3) {
+          delayed.set(key, { resume, timer: setTimeout(resume, 1000 * 2 ** retries) });
+          retries++;
+          return;
+        }
         unavailable(error.status === 409 ? "stale-selection" : "upstream-error");
       } finally {
         if (valid()) {
-          requests.delete(key);
+          if (!delayed.has(key)) requests.delete(key);
           dispatch();
           render();
         }
       }
-    });
+    }
+    waiting.set(key, start);
     dispatch();
   }
   function switchJob(work, job) {
@@ -167,6 +186,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     }, (status) => { work.detail = { state: status }; });
   }
   function loadBuilds(work, force) {
+    delayed.get("builds")?.resume();
     if ((!force && work.builds) || requests.has("builds")) return;
     const previous = work.builds;
     work.builds = { ...previous, state: "loading", items: previous?.items ?? [] };
@@ -191,6 +211,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
         delete work.runtime[other];
       }
     }
+    delayed.get(key)?.resume();
     if ((!force && work.runtime[view]) || requests.has(key)) return;
     work.runtime[view] = { state: "loading" };
     read(key, (options, query) => api.getJenkinsRuntime(view, { ...options, ...query }), (value) => {
@@ -217,6 +238,10 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     loadMeta(work);
     loadRuntime(work, force);
   }
+  function waitingForCatalog(work) {
+    return work.jobs.state === "loading" && work.job &&
+      !isConfiguredJob(work.job, state.snapshot.integrations?.jenkins);
+  }
   function sync(force = false) {
     const key = binding()?.key;
     if (!key) {
@@ -233,9 +258,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     }
     const work = current();
     if (fresh || force) loadJobs(work);
-    const waitingForList = work.jobs.state === "loading" && work.job &&
-      !isConfiguredJob(work.job, state.snapshot.integrations?.jenkins);
-    if (!work.jobUnavailable && !waitingForList) loadSelected(work, force);
+    if (!work.jobUnavailable && !waitingForCatalog(work)) loadSelected(work, force);
     if (force || fresh) render();
   }
   function applyFilter(work) {

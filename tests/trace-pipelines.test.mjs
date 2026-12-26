@@ -15,6 +15,7 @@ const catalog = {
   items: [other, main],
 };
 const start = Date.parse("2026-12-25T03:00:00Z");
+const eventId = "c".repeat(64);
 function builds(job, patch = {}) {
   return {
     projectId: "p",
@@ -24,6 +25,7 @@ function builds(job, patch = {}) {
       { number: 13, timestampMs: start + 5000, building: true, result: null,
         durationMs: null, stagesState: "not-collected", stages: [] },
       { number: 9, timestampMs: start, building: false, result: "FAILURE",
+        ...(job.jobName === main.jobName ? { eventId } : {}),
         durationMs: 4000, stagesState: "ready", stages: [
           { id: "1", name: "Compile <x>", status: "SUCCESS", durationMs: 1000 },
           { id: "2", name: "Verify", status: "FAILED", durationMs: 1250 },
@@ -33,7 +35,7 @@ function builds(job, patch = {}) {
   };
 }
 function task(id, fields = {}) {
-  const source = { kind: "jenkins", sourceId: "ci", jobName: main.jobName, buildNumber: 9, ...fields };
+  const source = { kind: "jenkins", sourceId: "ci", jobName: main.jobName, buildNumber: 9, eventId, ...fields };
   return {
     title: "任务 " + id, task: { id, payload: { context: { source } } },
     status: { status: "failed" }, trace: [],
@@ -157,6 +159,34 @@ test("associate only matching Jenkins task sources, and open the selected Hub ru
   assert.equal(f.state.traceSelected, "second");
   assert.match(f.html(), /data-id="second" aria-pressed="true"/);
   assert.doesNotMatch(f.html(), /Verify/);
+});
+
+test("only the current generation can be displayed and opened for a reused Job and number", async () => {
+  const f = await fixture([
+    task("current", { generation: "2" }),
+    task("previous", { generation: "1", eventId: "d".repeat(64) }),
+    task("unknown", { eventId: undefined }),
+  ]);
+  await f.controller.open(main.jobName, 9);
+  assert.match(f.html(), /任务 current/);
+  assert.doesNotMatch(f.html(), /任务 previous|任务 unknown/);
+  for (const id of ["previous", "unknown"]) {
+    assert.equal(f.controller.click({ dataset: { action: "trace-pipeline-run", id } }), true);
+    assert.equal(f.state.traceSelected, "current");
+    assert.match(f.html(), /Verify/);
+  }
+});
+
+test("missing or malformed event IDs never link even when both sides agree", async () => {
+  for (const invalid of [undefined, null, "", "c".repeat(63), "G".repeat(64), [eventId]]) {
+    const feed = builds(main);
+    feed.items[1].eventId = invalid;
+    const f = await fixture([task("invalid", { eventId: invalid })], { getJenkinsBuilds: async () => feed });
+    await f.controller.open(main.jobName, 9);
+    assert.doesNotMatch(f.html(), /trace-pipeline-run/);
+    f.controller.click({ dataset: { action: "trace-pipeline-run", id: "invalid" } });
+    assert.match(f.html(), /Verify/);
+  }
 });
 
 test("an unavailable requested job or build never silently shows the newest build", async () => {

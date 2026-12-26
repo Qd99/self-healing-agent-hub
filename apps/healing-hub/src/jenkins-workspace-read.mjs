@@ -603,6 +603,9 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
       const builds = await readWindow(reader, connection, false);
       if (!builds.length) return { state: "no-data", jobName, items: [] };
       const items = await projectBuildStages(reader, jobUrl, builds);
+      if (connection.eventIdForBuild) {
+        for (const item of items) item.eventId = connection.eventIdForBuild(item.number);
+      }
       const complete = items.every(
         ({ stagesState }) =>
           stagesState === "ready" || stagesState === "no-data",
@@ -743,6 +746,7 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
             target = {
               ...connection,
               verifiedScm: null,
+              eventIdForBuild: null,
               jobName,
               jobUrl: jenkinsJobUrl(connection.baseUrl, item.jobName.split("/")),
               scope: JSON.stringify([scope, item.sourceFingerprint]),

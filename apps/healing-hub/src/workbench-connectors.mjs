@@ -625,7 +625,7 @@ export function createWorkbenchConnectors({
       const rows = list(data.data.result);
       if (rows.length > 1)
         fail(502, "UPSTREAM_FORMAT", "聚合指标返回多条序列。");
-      if (direct && rows.length) {
+      if (rows.length) {
         const labels = rows[0]?.metric;
         if (
           !rows[0] ||

@@ -50,6 +50,23 @@ for (const [name, definitions, contract] of [
   ["browser", browser, browser],
 ]) {
   const { validateExisting } = contract;
+  test(name + " rejects malformed build event identities", () => {
+    function validate(eventId) {
+      validateExisting("jenkinsBuildsRead", {
+        ...catalog,
+        observedAt,
+        jobName: configured.jobName,
+        items: [{
+          number: 9, timestampMs: 100, building: false, result: "FAILURE",
+          durationMs: 100, stagesState: "no-data", stages: [], eventId,
+        }],
+      });
+    }
+    validate(undefined);
+    validate("f".repeat(64));
+    for (const id of [null, "x".repeat(64), "0".repeat(63), 9])
+      assert.throws(() => validate(id));
+  });
   test(name + " registers the catalog as a session-only GET", () => {
     assert.deepEqual(definitions.existingOperations[action], {
       method: "GET",

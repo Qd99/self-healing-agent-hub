@@ -124,6 +124,14 @@ export function createJenkinsSource(
   const config = validateJenkinsConfig(raw);
   const jobUrl = config && jenkinsJobUrl(config.baseUrl, config.jobSegments);
   const jobName = config && config.jobSegments.join("/");
+  const eventIdForBuild = (buildNumber) => createHash("sha256")
+    .update(JSON.stringify({
+      baseUrl: config.baseUrl,
+      jobSegments: config.jobSegments,
+      generation: config.generation,
+      buildNumber,
+    }))
+    .digest("hex");
   // Shared with the management snapshot; no credential or secret reference is included.
   const sourceFingerprint = config && createHash("sha256").update(JSON.stringify([
     config.sourceId, config.generation, config.repo, config.branch, jobUrl,
@@ -184,6 +192,7 @@ export function createJenkinsSource(
       if (!headers) return { binding, jobName };
       return {
         binding, jobName, jobUrl, baseUrl: config.baseUrl,
+        eventIdForBuild,
         scope: readScope(project, headers),
         capacityApproved: config.runtimeProjection === "capacity",
         scmScope,
@@ -255,23 +264,13 @@ export function createJenkinsSource(
           return { outcome: "ignored", result: b.result };
         }
         const commitSha = verifiedGitCommit(b, config, buildNumber);
-        const eventId = createHash("sha256")
-          .update(
-            JSON.stringify({
-              baseUrl: config.baseUrl,
-              jobSegments: config.jobSegments,
-              generation: config.generation,
-              buildNumber,
-            }),
-          )
-          .digest("hex");
         const observedAt = new Date(clock());
         const read = {
           outcome: "created",
           source: {
             kind: "jenkins",
             sourceId: config.sourceId,
-            eventId,
+            eventId: eventIdForBuild(buildNumber),
             generation: config.generation,
             jobName,
             buildNumber,

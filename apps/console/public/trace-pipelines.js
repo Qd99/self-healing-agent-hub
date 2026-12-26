@@ -17,11 +17,13 @@ export function currentTracePipeline(state) {
 export function linkedRuns(state, pipeline) {
   const { job, build } = pipeline;
   const configured = state.snapshot.integrations?.jenkins;
-  if (!build || !configured?.sourceId || configured.jobName !== job.jobName ||
+  if (typeof build?.eventId !== "string" || !/^[a-f0-9]{64}$/.test(build.eventId) ||
+      !configured?.sourceId || configured.jobName !== job.jobName ||
       configured.sourceFingerprint !== job.sourceFingerprint) return [];
   return state.snapshot.tasks.filter((item) => {
     const source = jenkinsSource(item);
-    return source?.kind === "jenkins" && source.sourceId === configured.sourceId &&
+    return source?.kind === "jenkins" && source.eventId === build.eventId &&
+      source.sourceId === configured.sourceId &&
       source.jobName === job.jobName && source.buildNumber === build.number &&
       (source.result == null || source.result === build.result);
   });
