@@ -126,12 +126,16 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 | PATCH `/rules/:id`                  | `{ enabled: boolean, expectedConfigRevision }`；兼容旧 `expectedRevision`                                |
 | PUT `/monitoring`                   | `{ monitoring: { grafana, datasource, namespaces }, expectedConfigRevision }`；兼容旧 `expectedRevision` |
 | POST `/monitoring/check`            | `{}`；返回 `{ check, monitoring, revision }`，无保存副作用                                               |
-| POST `/integrations/jenkins/builds` | `{ sourceId, buildNumber, requestId? }`；返回 `{snapshot,taskId?,outcome,message}`                       |
+| POST `/integrations/jenkins/builds` | `{ sourceId, buildNumber, requestId? }`；返回 `{snapshot,taskId?,triggerEvent?,outcome,message}`                       |
 | POST `/tasks/:id/verification`      | `{ expectedRevision }`；返回 `{snapshot,verification?,message}`                                          |
 
 ### Jenkins 来源和独立核验
 
 以上两个新接口均要求管理身份和浏览器 CSRF，Worker 令牌无权调用。导入 URL 由配置构造，buildNumber 必须是正整数；同一来源代次/构建编号按事件原子去重，结果 outcome 为 created、duplicate 或 ignored。运行中构建返回冲突，SCM 来源不支持返回 `SCM_PROVENANCE_UNSUPPORTED`。手动 trigger 无法注入 trustedSource。
+
+首次建单及重复投递均返回原始 `taskId` 和 `triggerEvent`，快照的原始任务也保留该记录。指纹 `fingerprint` 来自来源 ID、构建事件 ID、提交与失败结果。事件 ID 包含 Jenkins 地址、Job 路径、来源代次和构建号。每次独立投递增加 `count` 并更新 `lastSeenAt`，保留 `firstSeenAt`、任务版本和审批依据。同一操作者、项目、来源、SCM 绑定与请求内容重放相同 `requestId` 时，新版回执可在上游离线时返回，计数不增加。旧回执缺少任务和提交依据时仍需上游核验。投递时间取 Hub 时钟，`lastSeenAt` 在时钟回拨时不倒退。旧任务从一次投递开始计数，同一构建提交冲突返回 409。任务存在期间始终去重，重试任务不占用事件指纹。
+
+带时间的失败构建按 Jenkins `timestamp + duration`（毫秒，缺少时长按 0）计算完成时间。超过 24 小时，或同一 Job 的 [`lastStableBuild`](https://javadoc.jenkins.io/hudson/model/Job.html#getLastStableBuild()) 证实之后已有成功构建时，记录 `trigger-ignored`，不新建任务。已建单的迟到事件仍关联原任务，保持其状态。明确超窗时不再查询恢复状态。直接导入成功构建也留下恢复记录。Hub 在同一事务中保存来源、Job 和代次对应的最高已确认成功构建号，防止另一个副本晚到的旧响应重新建单。Job 重置构建编号时须同步更新来源代次。无效时间、未来时间和不明确的恢复查询均拒绝。旧 Jenkins 响应缺少 `timestamp` 时保留手动导入兼容路径，只验证来源并去重，无法确认时效和后续恢复。
 
 可信来源在 `task.payload.context.source` 保存 `kind/sourceId/eventId/generation/jobName/buildNumber/buildUrl/repo/branch/commitSha/result/observedAt`。重试保留原 repo、branch、来源与冻结 CI policy。v2 proposal 公开 version、candidate manifest 和稳定 contentHash，字段约束见 [Agent 协议](agent-worker-api.md)。
 
@@ -183,6 +187,18 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 代码方案验证必需检查、文件数、保护路径；无代码操作方案保留实际诊断证据。候选哈希绑定 diff 与证据，执行结果不能带出未授权的文件或动作。具体 Worker 状态约束见 [Agent 协议](agent-worker-api.md)。
 
+### 保护路径和清单审批
+
+内置保护由 [共享候选校验模块](../packages/framework/src/candidate.mjs) 统一定义。Hub 与 Worker 不区分大小写地保护 `.git` 路径分量、Git 属性与子模块配置、常见 CI 文件和依赖锁文件。项目可通过 `configs/healing-config.json` 的 `safety.protectedPaths` 追加区分大小写的规则。目录以 `/` 结尾并从仓库根匹配，不含斜杠的模式匹配任一路径分量。
+
+每个仓库首次加载时，以最近一条已存任务的冻结清单为基线。没有历史任务时采用当时的文件配置。后续文件变更须由管理者批准。V20 的「设置」页显示新增和移除的项目规则，取消确认保留原清单。要撤回请求，将配置改回已生效的项目清单。
+
+1. 读取 `GET /api/healing/snapshot`。生效清单在 `safety.protectedPaths`，含不可关闭的内置保护。若有待审变更，`protectedPathChange` 给出项目列表 `previousPaths`、`protectedPaths` 及绑定项目、仓库和前后版本的 `changeId`。
+2. 管理者核对后向 `POST /api/healing/safety/protected-paths/approve` 发送仅含 `changeId` 的 JSON 对象。沿用管理鉴权，会话和本机模式须带 CSRF。过期或重复批准返回 409。审批与 `approve-protected-paths` 操作记录在同一事务保存。现有管理身份为单一操作者。
+3. Hub 在提交、审批和签发执行租约前同时检查任务冻结规则与当前保护。命中时写入 `protected-path-denied`，已批准但尚未领取的违规候选转为失败。已签发的执行租约不会被追溯撤销。单独修改路由或任务审批状态无法关闭保护。
+
+内置 CI 目录在任意层级生效，项目追加的目录仍从仓库根匹配。新配置最多 1,000 条，每条最多 500 个字符。旧任务冻结的清单即使超出这些限制也保留原值供审批，重复规则只展示一次。
+
 ### 规则与监控
 
 规则修改是显式设置 enabled，不是无条件翻转。新版配置写入发送 `expectedConfigRevision`，分别使用 `snapshot.configRevisions.rules` 或 `.monitoring`，同资源的过期版本返回 409，Worker 心跳和空领取不使其失效。没有提供新字段时，继续用旧 `expectedRevision` 校验全局 `snapshot.revision`。规则开关和监控配置保存在状态文档，并被后续快照及任务路由实际读取；不改写原配置文件中的凭据。
@@ -193,15 +209,56 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 ## 状态持久化与运维
 
-单个进程持有 `console-state.lock`，每次事务同时提交任务/配置与审计：临时文件写入并 sync，再原子 rename。写入失败保留原状态，损坏的状态文件明确报错。状态、临时文件和锁权限限制为服务用户可用；不把数据目录放在公开资源内。
+默认由单个进程持有 `console-state.lock`，每次事务同时提交任务/配置与审计：临时文件写入并 sync，再原子 rename。写入失败保留原状态，损坏的状态文件明确报错。状态、临时文件和锁权限限制为服务用户可用；不把数据目录放在公开资源内。
 
-正常退出使用 `SIGTERM`，服务等待请求并释放写锁。异常终止可能留下锁：先确认旧服务已经退出，备份状态，再移除该目录的 `console-state.lock`。不要在运行中的另一实例持锁时删除它。该版本不支持多个进程共用一个数据目录。
+同一台主机可将所有实例的 `HEALING_SHARED_STATE` 设为 `1`，使用同一版本、相同配置和同一个本地 `HEALING_DATA_DIR`。读写各自在排他锁内重新载入并校验文档，提交后释放。争锁最多等待约 2 秒，超时返回 `503 STORE_LOCKED`，不接管残留锁。要求文件系统支持排他创建和原子替换。不支持网络盘、跨主机副本或跨两个文件的原子提交。会话仍在进程内，浏览器请求需保持会话亲和。
+
+主目录、`advanced/` 和 `issue-drafts/` 各自有锁。首次写入或打开已有状态后，会保留 `console-state.initialized` 标记。备份和恢复应包含每个目录的状态文件和标记。存在标记但没有状态文件时，服务会拒绝初始化空库，防止重复建单。此时应从备份恢复缺失状态。不要删除标记来跳过检查。
+
+正常退出使用 `SIGTERM`，服务等待请求并释放写锁。异常终止可能留下锁。请确认所有实例已经停止并备份状态，再移除残留的 `console-state.lock`。如果提交完成后释放锁失败，已提交的操作仍保留成功回执，当前实例报告存储异常并停止后续写入。先检查状态和锁的归属，再恢复服务。
 
 容量限制为 10,000 任务、50,000 审计记录、50,000 幂等记录、1,000 Worker、32 MiB 状态文件；不会自动清理历史。上线前安排持久卷和备份，长期大规模历史应迁移数据库。
 
 容量耗尽或租约过期事务无法保存时，管理快照仍返回最后成功提交的数据，并通过 `storage` 显示只读原因、用量和上限，全部写能力关闭。未保存的过期状态不会伪装为已提交结果；有效超限文档仍能读取和导出。恢复方法与兼容迁移见 [配置版本与存储恢复](console-storage-recovery.md)。
 
 租约默认 60 秒。失联任务标记失败并保留未知执行结果说明，不自动重复执行，避免一次外部写入被再次触发。服务没有事务性控制远程 Git/CI，因此 Worker 也必须对外部动作做幂等，并在重试前核对已经产生的外部结果。
+
+## 经验台账
+
+管理端沿用 `/api/healing/workbench/records` 的会话与写入 CSRF 校验。写入时项目 ID、仓库、来源任务和提交必须匹配当前项目。来源任务须已结束且保存了可核对的项目及提交。旧任务没有项目归属时不能用作来源。失败经验选 `dead-end`，只接受失败任务。普通经验选 `lesson`。
+
+用 POST 提交候选。下列示例中的项目、来源任务、40 位提交及证据链接需换成实际值。
+
+```json
+{
+  "kind": "lesson",
+  "key": "cache-view",
+  "projectId": "project",
+  "repo": "owner/repo",
+  "expectedVersion": 0,
+  "payload": {
+    "title": "Jenkins 缓存失效",
+    "statement": "旧缓存未包含新依赖，按锁文件版本重建。",
+    "category": "dead-end",
+    "sourceTaskId": "来源任务 UUID",
+    "sourceRefs": ["https://ci.example/job/check/7/"],
+    "baselineSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "validFrom": "2026-12-01T00:00:00Z",
+    "validTo": null,
+    "status": "candidate",
+    "reviewNote": ""
+  }
+}
+```
+
+- 键使用小写英文字母、数字和连字符，首字符为字母或数字，最长 80 字符。来源至少包含一条 HTTPS 链接，不允许凭据、查询串或片段。链接由审批人核对，Hub 不主动抓取内容。
+- 审批沿用管理身份。用候选版本作为 `expectedVersion` 再次 POST，只更新 `status` 为 `approved` 或 `rejected` 并填写 `reviewNote`。同一版本的相同内容重放返回原回执。写入竞争返回 409，项目操作记录保留冲突，读取最新历史后人工合并为新候选。审批和写入沿用单管理身份，无独立账号分权。
+- GET `?kind=lesson` 默认返回每个键当前有效的批准版本。时间使用 UTC，含起点、不含终点，`validTo: null` 表示无截止。新候选、驳回或尚未生效的替代版本不覆盖当前事实。替代版本过期不会恢复已被替代的事实。GET `?kind=lesson&key=cache-view&history=1` 返回含候选、驳回和失效版本的历史。回滚时以旧内容和最新版本号创建候选，核对有效期后重新审批。
+- 启用 `HUB_KNOWLEDGE_INJECTION=1` 后，仅在诊断领取时按项目、基线 SHA 和关键词匹配，沿用现有知识注入预算。返回的 `context.knowledge.items` 附带版本、内容摘要、来源任务、有效期及证据引用。经验只作为不可信上下文，不改变审批和执行权限。
+
+Hub 先在状态文件中提交审批，再使用本机 Git 将每次批准同步为一个独立提交。裸仓库在数据目录的 `lesson-git/<项目摘要>.git`，摘要按 `JSON.stringify([projectId,repo])` 的 UTF-8 字节做 SHA-256。文件为 `lessons/<key>.md` 或 `dead-ends/<key>.md`。用审批响应的 `gitCommit` 和 `git --git-dir=<仓库路径> show <gitCommit>` 查看差异。Git 历史保留过期记录，查询当前事实应使用 API。
+
+本机须安装支持 `git init --initial-branch` 和 `fast-import` 的 Git。同步失败返回 `503 LESSON_GIT_SYNC_FAILED`，审批已经生效。恢复本地 Git 后重放相同审批可补齐历史，无需重新审批。若本地分支已有不同历史，先备份并排查偏差，服务不会强推或访问远端。
 
 ## 验证范围
 

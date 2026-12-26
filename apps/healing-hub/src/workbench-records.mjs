@@ -21,13 +21,103 @@ const nullable=(v,fn)=>v==null?null:fn(v);
 const iso=v=>{if(typeof v!=="string"||v.length>40||!Number.isFinite(Date.parse(v)))invalid();return new Date(v).toISOString();};
 const url=v=>{let u;try{u=new URL(text(v,1500));}catch{invalid();}if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash)invalid();return u.href;};
 const result=v=>one(v,["pass","fail","skip","error","timeout","cancelled","unknown"]);
-export const recordKinds=["review","case-map","test-plan","test-run","knowledge","evaluation","radar"];
+export const recordKinds = [
+  "review",
+  "case-map",
+  "test-plan",
+  "test-run",
+  "knowledge",
+  "lesson",
+  "evaluation",
+  "radar",
+];
+
+function lessonTime(value) {
+  const canonical = iso(value);
+  if (canonical !== value && canonical.replace(".000Z", "Z") !== value)
+    invalid();
+  return canonical;
+}
+
+function lessonPayload(p) {
+  fields(p, [
+    "title",
+    "statement",
+    "category",
+    "sourceTaskId",
+    "sourceRefs",
+    "baselineSha",
+    "validFrom",
+    "validTo",
+    "status",
+    "reviewNote",
+  ]);
+  const status = one(p.status, ["candidate", "approved", "rejected"]);
+  const sourceRefs = array(p.sourceRefs, 10, url);
+  const validFrom = lessonTime(p.validFrom);
+  const validTo = p.validTo === null ? null : lessonTime(p.validTo);
+  if (!sourceRefs.length || (validTo && validTo <= validFrom)) invalid();
+  return {
+    title: text(p.title, 200),
+    statement: text(p.statement, 5000),
+    category: one(p.category, ["lesson", "dead-end"]),
+    sourceTaskId: text(p.sourceTaskId, 100),
+    sourceRefs,
+    baselineSha: hex(p.baselineSha, 40),
+    validFrom,
+    validTo,
+    status,
+    reviewNote: text(p.reviewNote ?? "", 2000, status === "candidate"),
+  };
+}
+
+function validateLesson(payload, scope, previous, task) {
+  if (
+    !task ||
+    task.projectScope !== scope ||
+    task.task.payload.context.commitSha !== payload.baselineSha ||
+    !["failed", "completed"].includes(task.status.status) ||
+    (payload.category === "dead-end" && task.status.status !== "failed")
+  )
+    invalid();
+  if (payload.status !== "candidate") {
+    if (
+      previous?.status !== "candidate" ||
+      hash({
+        ...previous,
+        status: payload.status,
+        reviewNote: payload.reviewNote,
+      }) !== hash(payload)
+    )
+      invalid();
+  }
+}
+
+// A pending edit never displaces an approved version. A superseded version
+// cannot become current again when its replacement expires.
+export function currentLessons(records, scope, at) {
+  const effective = new Map();
+  for (const r of records ?? []) {
+    if (
+      r.kind === "lesson" &&
+      r.project === scope &&
+      r.payload.status === "approved" &&
+      r.payload.validFrom <= at &&
+      r.at <= at
+    )
+      effective.set(r.key, r);
+  }
+  return [...effective.values()].filter(
+    (r) => r.payload.validTo === null || at < r.payload.validTo,
+  );
+}
 const mappedCase=v=>{
   fields(v,["productId","caseId","caseVersion","automatedId"]);
   return {productId:integer(v.productId,1,1e9),caseId:integer(v.caseId,1,1e9),caseVersion:integer(v.caseVersion,1,1e9),automatedId:text(v.automatedId,500)};
 };
 export function normalizeWorkbenchPayload(kind,input){
   const p=obj(input);
+  if(kind==="lesson")return lessonPayload(p);
   if(kind==="review"){
     fields(p,["issueNumber","contractHash","baselineSha","role","verdict","note"]);
     return {issueNumber:integer(p.issueNumber,1,1e9),contractHash:hex(p.contractHash,64),baselineSha:hex(p.baselineSha,40),role:one(p.role,["product","development","testing"]),verdict:one(p.verdict,["pass","changes-required","blocked"]),note:text(p.note,4000)};
@@ -76,58 +166,188 @@ export function normalizeWorkbenchPayload(kind,input){
   invalid();
 }
 function keyFor(kind,p,key){
+  if(kind==="lesson" && (typeof key !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(key)))invalid();
   if(kind==="review")return [p.issueNumber,p.contractHash,p.baselineSha,p.role].join(":");
   if(kind==="case-map")return [p.productId,p.caseId,p.caseVersion].join(":");
   if(kind==="test-run")return p.runId;
   if(kind==="radar")return hash([p.sourceUrl,p.sourceVersion]);
   return text(key,120);
 }
-const projectOf=p=>JSON.stringify([p.id,p.repo]);
-const MAX_RECORDS=1000,MAX_BYTES=4*1024*1024;
-export function validateWorkbenchRecords(records){
-  if(records===undefined)return;
-  if(!Array.isArray(records)||records.length>MAX_RECORDS||Buffer.byteLength(JSON.stringify(records))>MAX_BYTES)invalid();
-  const versions=new Map();
-  for(const r of records){
-    fields(r,["kind","project","key","version","payload","digest","actor","at"]);
-    one(r.kind,recordKinds);text(r.project,500);text(r.key,300);integer(r.version,1,MAX_RECORDS);text(r.actor,160);iso(r.at);
-    const p=normalizeWorkbenchPayload(r.kind,r.payload);
-    if(hash(p)!==r.digest||keyFor(r.kind,p,r.key)!==r.key)invalid();
-    const id=JSON.stringify([r.project,r.kind,r.key]),previous=versions.get(id)||0;
-    if(r.version!==previous+1)invalid();
-    versions.set(id,r.version);
+export const projectOf = (p) => JSON.stringify([p.id, p.repo]);
+const MAX_RECORDS = 1000,
+  MAX_BYTES = 4 * 1024 * 1024;
+export function validateWorkbenchRecords(records, tasks = []) {
+  if (records === undefined) return;
+  if (
+    !Array.isArray(records) ||
+    records.length > MAX_RECORDS ||
+    Buffer.byteLength(JSON.stringify(records)) > MAX_BYTES
+  )
+    invalid();
+  const versions = new Map();
+  const sources = new Map(tasks.map((entry) => [entry.task.id, entry]));
+  for (const r of records) {
+    fields(r, [
+      "kind",
+      "project",
+      "key",
+      "version",
+      "payload",
+      "digest",
+      "actor",
+      "at",
+    ]);
+    one(r.kind, recordKinds);
+    text(r.project, 500);
+    text(r.key, 300);
+    integer(r.version, 1, MAX_RECORDS);
+    text(r.actor, 160);
+    iso(r.at);
+    const p = normalizeWorkbenchPayload(r.kind, r.payload);
+    if (hash(p) !== r.digest || keyFor(r.kind, p, r.key) !== r.key) invalid();
+    const id = JSON.stringify([r.project, r.kind, r.key]),
+      previous = versions.get(id);
+    if (r.version !== (previous?.version ?? 0) + 1) invalid();
+    if (r.kind === "lesson") {
+      if (hash(r.payload) !== r.digest || iso(r.at) !== r.at) invalid();
+      validateLesson(
+        p,
+        r.project,
+        previous?.payload,
+        sources.get(p.sourceTaskId),
+      );
+    }
+    versions.set(id, r);
   }
 }
-export function appendWorkbenchRecord(state,project,body,actor,at){
-  fields(body,["kind","key","expectedVersion","payload","requestId"]);
-  const kind=one(body.kind,recordKinds),payload=normalizeWorkbenchPayload(kind,body.payload),key=keyFor(kind,payload,body.key);
-  const scope=projectOf(project),records=state.workbenchRecords??[];
-  const previous=records.findLast(r=>r.project===scope&&r.kind===kind&&r.key===key);
-  const digest=hash(payload),expected=integer(body.expectedVersion,0,MAX_RECORDS);
-  if(previous?.digest===digest)return {changed:false,value:{record:previous,duplicate:true}};
-  if(expected!==(previous?.version??0))conflict();
-  if(kind==="test-run"&&previous)conflict();
-  if(kind==="knowledge"&&payload.status!=="candidate"){
-    if(!previous)invalid();
-    const prior=previous.payload;
-    if(["title","statement","category","baselineSha","sourceRefs"].some(k=>JSON.stringify(prior[k])!==JSON.stringify(payload[k])))invalid();
-    if(payload.status==="approved"&&prior.status!=="candidate")invalid();
+export function appendWorkbenchRecord(state, project, body, actor, at) {
+  fields(body, [
+    "kind",
+    "key",
+    "expectedVersion",
+    "payload",
+    "requestId",
+    ...(body.kind === "lesson" ? ["projectId", "repo"] : []),
+  ]);
+  if (
+    body.kind === "lesson" &&
+    (!project.id ||
+      !project.repo ||
+      project.id !== body.projectId ||
+      project.repo !== body.repo)
+  )
+    invalid();
+  const kind = one(body.kind, recordKinds),
+    payload = normalizeWorkbenchPayload(kind, body.payload),
+    key = keyFor(kind, payload, body.key);
+  const scope = projectOf(project),
+    records = state.workbenchRecords ?? [];
+  const previous = records.findLast(
+    (r) => r.project === scope && r.kind === kind && r.key === key,
+  );
+  const digest = hash(payload),
+    expected = integer(body.expectedVersion, 0, MAX_RECORDS);
+  const replay =
+    kind === "lesson"
+      ? records.find(
+          (r) =>
+            r.project === scope &&
+            r.kind === kind &&
+            r.key === key &&
+            r.version === expected + 1,
+        )
+      : previous;
+  if (replay?.digest === digest)
+    return { changed: false, value: { record: replay, duplicate: true } };
+  if (expected !== (previous?.version ?? 0)) conflict();
+  if (kind === "lesson")
+    validateLesson(
+      payload,
+      scope,
+      previous?.payload,
+      state.tasks.find((entry) => entry.task.id === payload.sourceTaskId),
+    );
+  if (kind === "test-run" && previous) conflict();
+  if (kind === "knowledge" && payload.status !== "candidate") {
+    if (!previous) invalid();
+    const prior = previous.payload;
+    if (
+      ["title", "statement", "category", "baselineSha", "sourceRefs"].some(
+        (k) => JSON.stringify(prior[k]) !== JSON.stringify(payload[k]),
+      )
+    )
+      invalid();
+    if (payload.status === "approved" && prior.status !== "candidate")
+      invalid();
   }
-  const record={kind,project:scope,key,version:(previous?.version??0)+1,payload,digest,actor:text(actor,160),at:iso(at)};
-  const next=[...records,record];
-  if(next.length>MAX_RECORDS||Buffer.byteLength(JSON.stringify(next))>MAX_BYTES)
-    throw new HealingError(503,"WORKBENCH_FULL","工作区记录已达容量上限。");
-  state.workbenchRecords=next;
-  return {changed:true,value:{record,duplicate:false}};
+  const record = {
+    kind,
+    project: scope,
+    key,
+    version: (previous?.version ?? 0) + 1,
+    payload,
+    digest,
+    actor: text(actor, 160),
+    at: iso(at),
+  };
+  const next = [...records, record];
+  if (
+    next.length > MAX_RECORDS ||
+    Buffer.byteLength(JSON.stringify(next)) > MAX_BYTES
+  )
+    throw new HealingError(503, "WORKBENCH_FULL", "工作区记录已达容量上限。");
+  state.workbenchRecords = next;
+  return { changed: true, value: { record, duplicate: false } };
 }
-export function listWorkbenchRecords(records,project,{kind,key,page=1,pageSize=20,history=false,issueNumber,contractHash,baselineSha}={}){
-  one(kind,recordKinds);integer(page,1,100000);integer(pageSize,1,50);
-  if(issueNumber!==undefined)integer(issueNumber,1,1e9);
-  if(contractHash!==undefined)hex(contractHash,64);
-  if(baselineSha!==undefined)hex(baselineSha,40);
-  let matching=(records??[]).filter(r=>r.project===projectOf(project)&&r.kind===kind&&(!key||r.key===key)&&(issueNumber===undefined||r.payload.issueNumber===issueNumber)&&(contractHash===undefined||r.payload.contractHash===contractHash)&&(baselineSha===undefined||r.payload.baselineSha===baselineSha));
-  if(!history){const latest=new Map();for(const r of matching)latest.set(r.key,r);matching=[...latest.values()];}
-  matching.sort((a,b)=>b.at.localeCompare(a.at)||b.version-a.version);
-  const total=matching.length,pageCount=Math.max(1,Math.ceil(total/pageSize)),current=Math.min(page,pageCount);
-  return {items:matching.slice((current-1)*pageSize,current*pageSize),total,page:current,pageSize,pageCount,history};
+export function listWorkbenchRecords(
+  records,
+  project,
+  {
+    kind,
+    key,
+    page = 1,
+    pageSize = 20,
+    history = false,
+    issueNumber,
+    contractHash,
+    baselineSha,
+  } = {},
+  at = new Date().toISOString(),
+) {
+  one(kind, recordKinds);
+  integer(page, 1, 100000);
+  integer(pageSize, 1, 50);
+  if (issueNumber !== undefined) integer(issueNumber, 1, 1e9);
+  if (contractHash !== undefined) hex(contractHash, 64);
+  if (baselineSha !== undefined) hex(baselineSha, 40);
+  const rows =
+    kind === "lesson" && !history
+      ? currentLessons(records, projectOf(project), at)
+      : (records ?? []);
+  let matching = rows.filter(
+    (r) =>
+      r.project === projectOf(project) &&
+      r.kind === kind &&
+      (!key || r.key === key) &&
+      (issueNumber === undefined || r.payload.issueNumber === issueNumber) &&
+      (contractHash === undefined || r.payload.contractHash === contractHash) &&
+      (baselineSha === undefined || r.payload.baselineSha === baselineSha),
+  );
+  if (!history) {
+    const latest = new Map();
+    for (const r of matching) latest.set(r.key, r);
+    matching = [...latest.values()];
+  }
+  matching.sort((a, b) => b.at.localeCompare(a.at) || b.version - a.version);
+  const total = matching.length,
+    pageCount = Math.max(1, Math.ceil(total / pageSize)),
+    current = Math.min(page, pageCount);
+  return {
+    items: matching.slice((current - 1) * pageSize, current * pageSize),
+    total,
+    page: current,
+    pageSize,
+    pageCount,
+    history,
+  };
 }

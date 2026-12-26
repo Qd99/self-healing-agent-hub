@@ -6,6 +6,11 @@
  * worker-protocol transactions.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  budgetTriggers,
+  validContextLimits,
+} from "../../../packages/framework/src/context-budget.mjs";
 import {
   hashCandidateV2,
   matchesProtectedPath,
@@ -189,6 +194,117 @@ export function activeLease(
   return entry;
 }
 
+const budgetFields = [
+  "phase",
+  "maxInputTokens",
+  "maxMessages",
+  "tokens",
+  "messages",
+  "bytes",
+  "failedChecks",
+  "files",
+];
+
+function exactFields(value, fields) {
+  if (
+    Object.keys(object(value)).length !== fields.length ||
+    fields.some((key) => !Object.hasOwn(value, key))
+  )
+    invalid();
+}
+
+export function budgetLease(state, id, body, identity) {
+  exactFields(body, ["leaseId", "workerId", "budget"]);
+  if (
+    text(body.leaseId, 100) !== body.leaseId ||
+    text(body.workerId, 120) !== body.workerId
+  )
+    invalid();
+  const entry = activeLease(state, id, body, identity, "diagnose");
+  if (entry.lease.workerId !== body.workerId)
+    fail(403, "WORKER_ID_MISMATCH", "预算上报的执行器与租约不一致。");
+  if (
+    entry.executionPhase !== "diagnose" ||
+    entry.task.payload.context.source?.kind !== "jenkins" ||
+    entry.routingRule.processor.action !== "create-pr"
+  )
+    conflict("仅 Jenkins 修复任务的诊断租约可上报上下文预算。");
+  return entry;
+}
+
+function validateBudget(budget, entry) {
+  const log = budget?.phase === "started" && budget.oversizedLog === true;
+  exactFields(budget, log ? [...budgetFields, "oversizedLog"] : budgetFields);
+  const checks = entry.safety.requiredChecks?.length;
+  if (
+    !checks ||
+    !["started", "compacted", "blocked"].includes(budget.phase) ||
+    !validContextLimits(budget) ||
+    integer(budget.tokens) < 1 ||
+    (log && budget.tokens <= 8192) ||
+    budget.bytes !== budget.tokens ||
+    integer(budget.failedChecks, checks) < 1
+  )
+    invalid();
+  integer(budget.files, 20);
+  if (budget.phase === "started") {
+    if (budget.messages !== 2 + checks || !budgetTriggers(budget).length)
+      invalid();
+    return;
+  }
+  const outcome =
+    budget.tokens > budget.maxInputTokens ? "blocked" : "compacted";
+  if (budget.messages !== 2 || budget.phase !== outcome) invalid();
+}
+
+export function isNewBudgetReport(entry, reports, budget) {
+  validateBudget(budget, entry);
+  const previous = reports.find((item) => item.phase === budget.phase);
+  if (previous) {
+    if (!isDeepStrictEqual(previous, budget))
+      conflict("同一预算阶段已记录不同的统计。");
+    return false;
+  }
+  const [started] = reports;
+  if (
+    budget.phase !== "started" &&
+    (reports.length !== 1 ||
+      started.maxInputTokens !== budget.maxInputTokens ||
+      started.maxMessages !== budget.maxMessages ||
+      started.failedChecks !== budget.failedChecks ||
+      started.files !== budget.files)
+  )
+    conflict("预算上报必须与开始记录一致，且只能结束一次。");
+  return true;
+}
+
+export function budgetMessage(started, budget) {
+  const triggers = budgetTriggers(started);
+  const limits = triggers.filter((reason) => reason !== "log");
+  const reasons = [];
+  if (limits.length) reasons.push(`${limits.join("、")} 达到或超过 90%`);
+  if (triggers.includes("log"))
+    reasons.push("单个失败日志流超过 8192 个 UTF-8 字节");
+  const label = {
+    started: "开始压缩",
+    compacted: "压缩完成",
+    blocked: "压缩后仍超出输入上限，已阻止模型请求",
+  }[budget.phase];
+  const stats = budgetFields.slice(1).map((key) => `${key}=${budget[key]}`);
+  if (budget.oversizedLog) stats.push("oversizedLog=true");
+  return `上下文预算触发（${reasons.join("，")}），${label}。${stats.join("，")}。`;
+}
+
+function validateStoredBudget(lease, entry) {
+  if (lease.contextBudget === undefined) return;
+  if (lease.phase !== "diagnose" || !lease.contextBudget?.length) invalid();
+  const reports = [];
+  list(lease.contextBudget, 2, (budget) => {
+    if (!isNewBudgetReport(entry, reports, budget)) invalid();
+    reports.push(budget);
+  });
+}
+
 export function createApprovalGates() {
   return [
     {
@@ -208,6 +324,10 @@ export function createApprovalGates() {
       status: "blocked",
     },
   ];
+}
+
+function budgetBlocked(lease) {
+  return lease?.contextBudget?.at(-1)?.phase === "blocked";
 }
 
 export function failureResult(entry, code, message, at) {
@@ -231,7 +351,7 @@ export function failureResult(entry, code, message, at) {
       completedAt: at,
       durationMs: Math.max(0, Date.parse(at) - Date.parse(startedAt)),
     },
-    error: { code, message, retriable: true },
+    error: { code, message, retriable: !budgetBlocked(entry.lease) },
   };
 }
 
@@ -481,6 +601,15 @@ export function hasSideEffects(result) {
 export function readResult(value, entry, lease, at) {
   const source = object(value);
   if (typeof source.success !== "boolean") invalid();
+  if (
+    budgetBlocked(lease) &&
+    (source.success || source.error?.retriable === true)
+  )
+    fail(
+      422,
+      "EVIDENCE_REQUIRED",
+      "上下文预算已阻止模型请求，只能报告不可重试的失败。",
+    );
   const action = member(source.action, ACTIONS);
   if (
     (source.success && action === "failed") ||
@@ -622,14 +751,157 @@ export function retryAncestors(state, entry) {
   return ancestors;
 }
 
+// A verified build establishes CI failure, not a code defect. Only local
+// reproduction can turn this into a candidate for model-assisted repair.
+function repairFindings(entry) {
+  const source = entry.task.payload.context.source;
+  if (!source) return;
+  const { eventId, buildNumber, commitSha, result } = source;
+  const checks = entry.safety.requiredChecks;
+  const ready =
+    Array.isArray(checks) &&
+    checks.length > 0 &&
+    new Set(checks).size === checks.length &&
+    checks.every((check) => typeof check === "string" && check.trim());
+  return [
+    {
+      ruleId: ready ? "jenkins.verified-failure.v1" : "jenkins.no-checks.v1",
+      type: "ci-failure",
+      evidence: { eventId, buildNumber, commitSha, result },
+      confidence: ready ? "high" : "low",
+      repairability: ready ? "requires-reproduction" : "manual",
+    },
+  ];
+}
+
+export function hasRepairBaseline(entry, evidence) {
+  const source = entry.task.payload.context.source;
+  if (!source) return true;
+  if (evidence?.beforeState?.commitSha !== source.commitSha) return false;
+  if (entry.findings?.[0]?.repairability !== "requires-reproduction")
+    return false;
+  let checks;
+  try {
+    checks = JSON.parse(evidence?.beforeState?.summary);
+  } catch {
+    return false;
+  }
+  const required = entry.safety.requiredChecks;
+  if (
+    !Array.isArray(checks) ||
+    checks.length !== required.length ||
+    !checks.every(
+      (check, index) =>
+        check?.id === required[index] &&
+        Number.isInteger(check.exitCode) &&
+        check.exitCode >= 0 &&
+        check.exitCode < 125,
+    )
+  )
+    return false;
+  const failures = checks.filter((check) => check.exitCode !== 0).length;
+  const expectedFailures = entry.lease?.contextBudget?.[0].failedChecks;
+  return (
+    failures > 0 &&
+    (expectedFailures === undefined || failures === expectedFailures)
+  );
+}
+
+export function requireRepairBaseline(entry) {
+  if (!hasRepairBaseline(entry, entry.evidence))
+    fail(
+      422,
+      "EVIDENCE_REQUIRED",
+      "候选缺少同一提交的分诊或基线复现证据，请拒绝后重新诊断。",
+    );
+}
+
+export function recordRepairTriage(state, entry, actor, at, audit) {
+  const findings = repairFindings(entry);
+  if (!findings) return;
+  entry.findings = findings;
+  const [finding] = findings;
+  const manual = finding.repairability === "manual";
+  const message = manual
+    ? "缺少可用的复现检查，请人工核对检查配置后重试。"
+    : "已核实 Jenkins 失败构建和提交，等待执行器复现。";
+  if (manual) {
+    entry.status = {
+      ...entry.status,
+      status: "failed",
+      completedAt: at,
+      message,
+    };
+    entry.executionPhase = "done";
+    entry.result = failureResult(entry, "TRIAGE_MANUAL_REQUIRED", message, at);
+  }
+  audit(
+    state,
+    "repair-triage",
+    message,
+    actor,
+    at,
+    entry.task.id,
+    manual ? "warning" : "info",
+    finding.ruleId,
+  );
+}
+
+export function triggerFingerprint({ sourceId, eventId, commitSha, result }) {
+  return commandFingerprint("jenkins.failure.v1", {
+    sourceId,
+    eventId,
+    commitSha,
+    result,
+  });
+}
+
+function validateTrigger(entry, originalEvents) {
+  const { source, retryOf } = entry.task.payload.context;
+  if (!source || retryOf) {
+    if (entry.triggerEvent !== undefined) invalid();
+    return;
+  }
+  if (originalEvents.has(source.eventId)) invalid();
+  originalEvents.add(source.eventId);
+  if (entry.triggerEvent === undefined) return;
+  const event = object(entry.triggerEvent);
+  if (
+    Object.keys(event).length !== 4 ||
+    event.fingerprint !== triggerFingerprint(source) ||
+    integer(event.count) < 1 ||
+    event.firstSeenAt !== source.observedAt ||
+    typeof event.lastSeenAt !== "string" ||
+    !(Date.parse(event.lastSeenAt) >= Date.parse(event.firstSeenAt))
+  )
+    invalid();
+}
+
 export function validateStoredState(state) {
   object(state);
-  validateWorkbenchRecords(state.workbenchRecords);
+  validateWorkbenchRecords(state.workbenchRecords, state.tasks);
   if (state.schemaVersion !== 1) invalid();
   integer(state.revision);
   object(state.configRevisions);
   integer(state.configRevisions.rules);
   integer(state.configRevisions.monitoring);
+  const repos = new Set();
+  list(state.pathPolicies, 1000, (policy) => {
+    object(policy);
+    const repo = text(policy.repo, 200);
+    if (repo.toLowerCase() !== policy.repo || repos.has(repo)) invalid();
+    repos.add(repo);
+    integer(policy.revision);
+    strings(policy.protectedPaths, 1000, 500);
+  });
+  const originalEvents = new Set();
+  if (state.jenkinsRecoveries !== undefined) {
+    for (const [scope, build] of Object.entries(
+      object(state.jenkinsRecoveries),
+    )) {
+      if (!/^[a-f0-9]{64}$/.test(scope) || integer(build) < 1) invalid();
+    }
+  }
   list(state.tasks, MAX_TASKS, (entry) => {
     object(entry);
     if (!UUID.test(entry.task?.id)) invalid();
@@ -664,6 +936,7 @@ export function validateStoredState(state) {
       integer(source.buildNumber);
       if (source.buildNumber < 1) invalid();
     }
+    validateTrigger(entry, originalEvents);
     if (
       entry.verificationPolicy &&
       normalizeVerificationPolicy(entry.verificationPolicy)?.policyHash !==
@@ -675,6 +948,11 @@ export function validateStoredState(state) {
     if (!Array.isArray(entry.trace) || !Array.isArray(entry.diff)) invalid();
     object(entry.routingRule);
     object(entry.safety);
+    if (
+      entry.findings !== undefined &&
+      !isDeepStrictEqual(entry.findings, repairFindings(entry))
+    )
+      invalid();
     member(
       entry.executionPhase,
       new Set(["diagnose", "review", "execute", "done"]),
@@ -688,6 +966,7 @@ export function validateStoredState(state) {
       text(entry.lease.workerId, 120);
       text(entry.lease.actorId, 160);
       if (!Number.isFinite(Date.parse(entry.lease.expiresAt))) invalid();
+      validateStoredBudget(entry.lease, entry);
     } else if (entry.status.status === "running") invalid();
     if (entry.interruption !== undefined)
       member(entry.interruption, new Set(["cancelled", "lease-expired"]));
@@ -706,6 +985,7 @@ export function validateStoredState(state) {
       member(lease.phase, new Set(["diagnose", "execute"]));
       text(lease.actorId, 160);
       text(lease.workerId, 120);
+      validateStoredBudget(lease, entry);
       if (
         !Number.isFinite(Date.parse(lease.claimedAt)) ||
         !Number.isFinite(Date.parse(lease.expiresAt))
@@ -775,15 +1055,41 @@ export function validateStoredState(state) {
       validateProposal(entry);
     }
   });
-  if (
-    new Set(state.tasks.map((entry) => entry.task.id)).size !==
-    state.tasks.length
-  )
-    invalid();
+  const tasksById = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
+  if (tasksById.size !== state.tasks.length) invalid();
+  const pendingBudgets = new Map();
+  for (const [id, entry] of tasksById) {
+    const lease = entry.lease ?? entry.terminalLease;
+    if (lease?.phase === "diagnose")
+      pendingBudgets.set(id, lease.contextBudget?.slice() ?? []);
+  }
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
-    if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
+    if (item.action === "lesson-record" || item.action === "lesson-conflict")
+      text(item.projectScope, 500);
     text(item.action, 120);
+    // Activity is newest first. Only a retained claim proves the entire
+    // diagnosis is still in history; otherwise compare the retained suffix.
+    const reports = pendingBudgets.get(item.taskId);
+    if (reports && item.action === "running") {
+      if (reports.length) invalid();
+      pendingBudgets.delete(item.taskId);
+    }
+    if (
+      item.contextBudget !== undefined ||
+      (reports && item.action.startsWith("context-budget-"))
+    ) {
+      const entry = tasksById.get(item.taskId);
+      if (
+        !entry ||
+        item.action !== "context-budget-" + item.contextBudget?.phase
+      )
+        invalid();
+      validateBudget(item.contextBudget, entry);
+      if (reports && !isDeepStrictEqual(reports.pop(), item.contextBudget))
+        invalid();
+    }
+    if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
     text(item.message, 500);
     text(item.actor, 160);
   });
@@ -845,6 +1151,8 @@ export function publicTask(entry) {
     revision: entry.revision,
     title: entry.title,
     engineId: entry.engineId,
+    ...(entry.findings ? { findings: copy(entry.findings) } : {}),
+    ...(entry.triggerEvent ? { triggerEvent: copy(entry.triggerEvent) } : {}),
     status: copy(entry.status),
     trace: copy(entry.trace),
     diff: copy(entry.diff),

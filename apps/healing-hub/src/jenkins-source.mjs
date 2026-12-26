@@ -4,7 +4,7 @@ import { validateExisting } from "../../../packages/contract/src/validate.mjs";
 import { HealingError } from "./console-store.mjs";
 import { createJsonReader, upstreamError } from "./bounded-json.mjs";
 import { readSecret } from "./secrets.mjs";
-const bad = () => {
+export const rejectUnverifiedSource = () => {
   throw new HealingError(
     422,
     "SCM_PROVENANCE_UNSUPPORTED",
@@ -14,11 +14,27 @@ const bad = () => {
 const sha = (value) =>
   typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
 
+export function expiredBuild(completedAtMs, now) {
+  return completedAtMs !== undefined && now - completedAtMs > 24 * 60 * 60 * 1000;
+}
+
+function completionTime({ timestamp, duration = 0 }, now) {
+  if (timestamp === undefined) return undefined;
+  if (
+    !Number.isSafeInteger(timestamp) || timestamp < 0 ||
+    !Number.isSafeInteger(duration) || duration < 0 ||
+    timestamp + duration > now
+  )
+    throw upstreamError();
+  return timestamp + duration;
+}
+
 function verifiedGitCommit(build, config, buildNumber) {
-  const actions = (build.actions ?? []).filter(
+  if (!Array.isArray(build.actions)) rejectUnverifiedSource();
+  const actions = build.actions.filter(
     (action) => action?._class === "hudson.plugins.git.util.BuildData",
   );
-  if (actions.length !== 1) bad();
+  if (actions.length !== 1) rejectUnverifiedSource();
   const action = actions[0];
   if (
     !Array.isArray(action.remoteUrls) ||
@@ -26,21 +42,21 @@ function verifiedGitCommit(build, config, buildNumber) {
     new Set(action.remoteUrls).size !== action.remoteUrls.length ||
     action.remoteUrls.some((url) => !config.scmRemoteUrls.includes(url))
   )
-    bad();
+    rejectUnverifiedSource();
   const revision = action.buildsByBranchName?.[config.scmBranch];
-  if (revision?.buildNumber !== buildNumber) bad();
+  if (revision?.buildNumber !== buildNumber) rejectUnverifiedSource();
   const commit = revision.revision?.SHA1;
-  if (!sha(commit)) bad();
+  if (!sha(commit)) rejectUnverifiedSource();
   for (const candidate of [revision.revision, revision.marked, action.lastBuiltRevision])
     if (
       !candidate ||
       candidate.SHA1 !== commit ||
       !Array.isArray(candidate.branch) ||
       candidate.branch.length !== 1 ||
-      candidate.branch[0].name !== config.scmBranch ||
+      candidate.branch[0]?.name !== config.scmBranch ||
       candidate.branch[0].SHA1 !== commit
     )
-      bad();
+      rejectUnverifiedSource();
   return commit.toLowerCase();
 }
 
@@ -109,6 +125,9 @@ export function createJenkinsSource(
   const sourceFingerprint = config && createHash("sha256").update(JSON.stringify([
     config.sourceId, config.generation, config.repo, config.branch, jobUrl,
   ])).digest("hex");
+  const scmScope = config && createHash("sha256").update(JSON.stringify([
+    config.scmBranch, [...config.scmRemoteUrls].sort(),
+  ])).digest("hex");
   const matchesProject = (project) => config.repo === project.repo && config.branch === project.defaultBranch;
   const readScope = (project, headers) => createHash("sha256").update(JSON.stringify([
     project.id, sourceFingerprint, headers.Authorization ?? null,
@@ -125,8 +144,36 @@ export function createJenkinsSource(
   const readerFor = (headers, budget = timeoutMs, classifyHttpStatus = false) => createJsonReader({
     fetchImpl, origin: new URL(jobUrl).origin, headers, timeoutMs: budget, classifyHttpStatus,
   });
+  async function readJobBuild(reader, field) {
+    const tree = encodeURIComponent(
+      field === "lastStableBuild"
+        ? "lastStableBuild[number,building,result,timestamp,duration]"
+        : "lastCompletedBuild[number,building,result]",
+    );
+    const { data } = await reader.get(`${jobUrl}api/json?tree=${tree}`);
+    const build = data?.[field];
+    if (build === null) return null;
+    if (build?.building !== false || !Number.isSafeInteger(build.number) ||
+      build.number < 1 || !jenkinsBuildResults.includes(build.result))
+      throw upstreamError();
+    return build;
+  }
+  function buildHeaders({ sourceId, buildNumber }) {
+    if (!config || sourceId !== config.sourceId)
+      throw new HealingError(422, "SOURCE_UNAVAILABLE", "Jenkins 来源未配置或不匹配。");
+    if (!Number.isSafeInteger(buildNumber) || buildNumber < 1)
+      throw new HealingError(400, "INVALID_REQUEST", "构建编号必须为正整数。");
+    const headers = requestHeaders();
+    if (!headers)
+      throw new HealingError(422, "SOURCE_UNAVAILABLE", "Jenkins 读取凭据未配置。");
+    return headers;
+  }
   return {
     sourceFingerprint,
+    scmScope,
+    validateImport(body) {
+      buildHeaders(body);
+    },
     workspaceConnection(project) {
       const binding = { projectId: project.id, sourceFingerprint };
       if (!config || !matchesProject(project)) return { binding, jobName: null };
@@ -136,7 +183,7 @@ export function createJenkinsSource(
         binding, jobName, jobUrl, baseUrl: config.baseUrl,
         scope: readScope(project, headers),
         capacityApproved: config.runtimeProjection === "capacity",
-        scmScope: createHash("sha256").update(JSON.stringify([config.scmBranch, config.scmRemoteUrls])).digest("hex"),
+        scmScope,
         openReader: () => readerFor(headers, 5000, true),
         verifiedScm(build, number) {
           try {
@@ -158,13 +205,8 @@ export function createJenkinsSource(
       return runRead(readScope(project, headers), async () => {
         const reader = readerFor(headers, timeoutMs ?? 5000);
         try {
-          const tree = encodeURIComponent("lastCompletedBuild[number,building,result]");
-          const { data: summary } = await reader.get(`${jobUrl}api/json?tree=${tree}`);
-          const build = summary?.lastCompletedBuild;
+          const build = await readJobBuild(reader, "lastCompletedBuild");
           if (build === null) return { ...binding, state: "no-build", jobName };
-          if (build?.building !== false || !Number.isSafeInteger(build.number) ||
-            build.number < 1 || !jenkinsBuildResults.includes(build.result))
-            throw upstreamError();
           const { data: run } = await reader.get(`${jobUrl}${build.number}/wfapi/describe`);
           if ((run?.id !== build.number && run?.id !== String(build.number)) ||
             !Array.isArray(run.stages) || run.stages.length > maxJenkinsStages)
@@ -184,39 +226,30 @@ export function createJenkinsSource(
         }
       });
     },
-    async readBuild({ sourceId, buildNumber }) {
-      if (!config || sourceId !== config.sourceId)
-        throw new HealingError(
-          422,
-          "SOURCE_UNAVAILABLE",
-          "Jenkins 来源未配置或不匹配。",
-        );
-      if (!Number.isSafeInteger(buildNumber) || buildNumber < 1)
-        throw new HealingError(
-          400,
-          "INVALID_REQUEST",
-          "构建编号必须为正整数。",
-        );
+    async readBuild(body) {
+      const headers = buildHeaders(body);
+      const { buildNumber } = body;
       const buildUrl = `${jobUrl}${buildNumber}/`;
-      const headers = requestHeaders();
-      if (!headers)
-        throw new HealingError(422, "SOURCE_UNAVAILABLE", "Jenkins 读取凭据未配置。");
       const reader = readerFor(headers);
       try {
         const { data: b } = await reader.get(buildUrl + "api/json");
-        if (b.number !== buildNumber || typeof b.building !== "boolean") bad();
+        if (b?.number !== buildNumber)
+          throw new HealingError(
+            502,
+            "BUILD_NUMBER_MISMATCH",
+            "Jenkins 返回的构建编号与请求不一致，不能导入。",
+          );
+        if (typeof b.building !== "boolean") rejectUnverifiedSource();
         if (b.building)
           throw new HealingError(
             409,
             "BUILD_RUNNING",
             "构建仍在运行，请完成后再导入。",
           );
+        if (!jenkinsBuildResults.includes(b.result)) rejectUnverifiedSource();
         if (b.result !== "FAILURE") {
-          if (
-            !["SUCCESS", "UNSTABLE", "ABORTED", "NOT_BUILT"].includes(b.result)
-          )
-            bad();
-          return { outcome: "ignored" };
+          if (b.result === "SUCCESS") completionTime(b, new Date(clock()).getTime());
+          return { outcome: "ignored", result: b.result };
         }
         const commitSha = verifiedGitCommit(b, config, buildNumber);
         const eventId = createHash("sha256")
@@ -229,7 +262,8 @@ export function createJenkinsSource(
             }),
           )
           .digest("hex");
-        return {
+        const observedAt = new Date(clock());
+        const read = {
           outcome: "created",
           source: {
             kind: "jenkins",
@@ -243,8 +277,23 @@ export function createJenkinsSource(
             branch: config.branch,
             commitSha,
             result: "FAILURE",
-            observedAt: new Date(clock()).toISOString(),
+            observedAt: observedAt.toISOString(),
           },
+        };
+        const completedAtMs = completionTime(b, observedAt.getTime());
+        if (completedAtMs === undefined) return read;
+        if (expiredBuild(completedAtMs, observedAt.getTime()))
+          return { ...read, completedAtMs, recoveredBy: null, expiredAtRead: true };
+        // Jenkins lastSuccessfulBuild also accepts UNSTABLE.
+        const last = await readJobBuild(reader, "lastStableBuild");
+        if (last && (last.result !== "SUCCESS" || last.number === buildNumber))
+          throw upstreamError();
+        if (last) completionTime(last, new Date(clock()).getTime());
+        return {
+          ...read,
+          completedAtMs,
+          recoveredBy: last && last.number > buildNumber ? last.number : null,
+          ...(last && last.number < buildNumber ? { priorStableBuild: last.number } : {}),
         };
       } finally {
         reader.close();

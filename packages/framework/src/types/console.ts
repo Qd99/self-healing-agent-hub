@@ -104,7 +104,35 @@ export interface ConsoleReconciliation {
 
 /** Approval, trace and diff are UI metadata; they do not add values to TaskStatus. */
 export interface ConsoleTask {
+  triggerEvent?: {
+    fingerprint: string;
+    count: number;
+    firstSeenAt: string;
+    lastSeenAt: string;
+  };
   task: SerializedTask;
+  findings?: Array<
+    {
+      type: "ci-failure";
+      evidence: {
+        eventId: string;
+        buildNumber: number;
+        commitSha: string;
+        result: "FAILURE";
+      };
+    } & (
+      | {
+          ruleId: "jenkins.verified-failure.v1";
+          confidence: "high";
+          repairability: "requires-reproduction";
+        }
+      | {
+          ruleId: "jenkins.no-checks.v1";
+          confidence: "low";
+          repairability: "manual";
+        }
+    )
+  >;
   status: SerializedTaskStatusInfo;
   title: string;
   engineId: string;
@@ -144,6 +172,17 @@ export interface ConsoleTask {
 }
 
 export interface ConsoleActivity {
+  contextBudget?: {
+    oversizedLog?: true;
+    phase: "started" | "compacted" | "blocked";
+    maxInputTokens: number;
+    maxMessages: number;
+    tokens: number;
+    messages: number;
+    bytes: number;
+    failedChecks: number;
+    files: number;
+  };
   retentionId?: string;
   id: string;
   at: string;
@@ -160,6 +199,7 @@ export interface ConsoleCapabilities {
   cancel: boolean;
   retry: boolean;
   approve: boolean;
+  approveProtectedPaths?: boolean;
   updateRules: boolean;
   updateMonitoring?: boolean;
   reconcile?: boolean;
@@ -200,6 +240,8 @@ export interface ConsoleRule {
 export interface ConsoleSafety {
   maxFilesPerFix?: number;
   protectedPaths?: string[];
+  /** Built-in edit exclusions not explicitly configured by the repository. */
+  editOnlyPaths?: string[];
   requiredChecks?: string[];
   circuitBreaker?: {
     enabled?: boolean;
@@ -366,6 +408,11 @@ export interface ConsoleSnapshot {
   engines: ConsoleEngine[];
   rules: ConsoleRule[];
   safety: ConsoleSafety;
+  protectedPathChange?: {
+    changeId: string;
+    previousPaths: string[];
+    protectedPaths: string[];
+  };
   triggers: ConsoleTriggers;
   /** Optional for compatibility with existing API v1 snapshots. */
   monitoring?: MonitoringSnapshot;
@@ -487,6 +534,7 @@ export interface WorkerClaimRequest {
   actions?: ("auto-commit" | "create-pr" | "create-issue" | "retry")[];
   sourceKinds?: "jenkins"[];
   candidateVersions?: (1 | 2)[];
+  triageVersion?: 1;
   phases?: ("diagnose" | "execute")[];
 }
 export interface CandidateAcknowledgement {

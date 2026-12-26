@@ -1,3 +1,5 @@
+import { MAX_WORKER_RESPONSE_BYTES } from "../../../packages/framework/src/candidate.mjs";
+
 // Only these Hub protocol responses prove that this exact proposal was rejected.
 // Authentication failures, gateway responses and idempotency conflicts do not.
 const PROPOSAL_REJECTIONS = new Map([
@@ -17,7 +19,10 @@ const PROPOSAL_REJECTIONS = new Map([
 export function isDefinitiveProposalRejection(error) {
   return PROPOSAL_REJECTIONS.get(error?.status)?.has(error?.code) === true;
 }
-export async function boundedJson(response, maxBytes = 1024 * 1024) {
+export async function boundedJson(
+  response,
+  maxBytes = MAX_WORKER_RESPONSE_BYTES,
+) {
   const length = Number(response.headers.get("content-length"));
   if (length > maxBytes) {
     await response.body?.cancel().catch(() => {});
@@ -93,7 +98,15 @@ export function createHubClient(
   const client = {
     claim: (body, options) => request("/worker/claim", body, options),
   };
-  for (const method of ["heartbeat", "proposal", "complete", "cancelled", "observe", "quality-gate"])
+  for (const method of [
+    "heartbeat",
+    "proposal",
+    "complete",
+    "cancelled",
+    "observe",
+    "quality-gate",
+    "context-budget",
+  ])
     client[method] = (id, body, options) =>
       request(
         `/worker/tasks/${encodeURIComponent(id)}/${method}`,
