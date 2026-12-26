@@ -5,6 +5,7 @@ import { projectOf } from "./workbench-records.mjs";
 import {
   confirmsReportBinding,
   normalizeReportObserver,
+  reportRunKey,
   validateReportHealth,
   validateReportObservation,
 } from "./autoloop-report-observation.mjs";
@@ -13,9 +14,10 @@ const engine = "autoloop";
 const action = "report";
 const maxMappings = 2000;
 const maxInFlight = 50;
-const statuses = new Set(["intent", "received", "unrouted", "unknown"]);
+const statuses = new Set(["intent", "received", "unrouted", "unknown", "completed"]);
 const mappingKeys = new Set(["schemaVersion", "dispatchId", "projectScope", "projectId", "taskId", "attempt", "engine", "action", "sourceId", "expectedRule", "eventId", "generation", "engineInstanceId", "sourceSeq", "lastAck", "cursor", "mappingStatus", "createdAt"]);
 const observationFields = new Set([...mappingKeys, "ruleDigest", "observation"]);
+const terminalFields = new Set([...observationFields, "terminal"]);
 const bindingFields = [
   "schemaVersion", "dispatchId", "projectScope", "taskId", "attempt",
   "sourceId", "expectedRule", "generation", "eventId", "engineInstanceId", "ruleDigest",
@@ -39,15 +41,17 @@ function matchesReportRoute(type, rule) {
     rule.processor.engine === engine && rule.processor.action === action;
 }
 
-// Until verified completion is introduced, every mapping is conservatively in flight.
+const inFlight = (entries) => entries.filter((entry) => entry.engineDispatch?.mappingStatus !== "completed").length;
+
 export function validateAutoloopDispatches(state) {
   validateReportHealth(state);
   const entries = mappings(state);
-  if (entries.length > maxMappings || entries.length > maxInFlight) invalid();
-  const dispatchIds = new Set(), sequences = new Set();
+  if (entries.length > maxMappings || inFlight(entries) > maxInFlight) invalid();
+  const dispatchIds = new Set(), sequences = new Set(), completedRuns = new Set();
   for (const entry of entries) {
     const m = entry.engineDispatch;
-    const keys = m?.schemaVersion === 2 ? observationFields : mappingKeys;
+    const completed = m?.mappingStatus === "completed";
+    const keys = m?.schemaVersion !== 2 ? mappingKeys : completed ? terminalFields : observationFields;
     if (!m || typeof m !== "object" || Array.isArray(m) ||
         Object.keys(m).length !== keys.size || Object.keys(m).some((key) => !keys.has(key)) ||
         ![1, 2].includes(m.schemaVersion) || typeof m.dispatchId !== "string" || !UUID.test(m.dispatchId) ||
@@ -66,11 +70,18 @@ export function validateAutoloopDispatches(state) {
       invalid();
     if (m.schemaVersion === 2) validateReportObservation(m);
     const pending = ["intent", "received"].includes(m.mappingStatus);
-    if (pending ? entry.status.status !== "pending" || entry.executionPhase !== "diagnose" :
+    if (completed) {
+      if (m.schemaVersion !== 2 || entry.status.status !== "completed" || entry.status.progress !== 100 ||
+          entry.status.completedAt !== m.terminal.observedAt || entry.executionPhase !== "done" || entry.reconciliation)
+        invalid();
+      const runKey = reportRunKey(m, m.terminal.sourceRunId);
+      if (completedRuns.has(runKey)) invalid();
+      completedRuns.add(runKey);
+    } else if (pending ? entry.status.status !== "pending" || entry.executionPhase !== "diagnose" :
         entry.status.status !== "failed" || entry.executionPhase !== "done" || !entry.reconciliation) invalid();
     dispatchIds.add(m.dispatchId);
     if (m.sourceSeq === null) {
-      if (m.lastAck !== null || ["received", "unrouted"].includes(m.mappingStatus)) invalid();
+      if (m.lastAck !== null || ["received", "unrouted", "completed"].includes(m.mappingStatus)) invalid();
     } else {
       const key = JSON.stringify([m.sourceId, m.sourceSeq]);
       if (!positive(m.sourceSeq) || sequences.has(key) ||
@@ -78,7 +89,7 @@ export function validateAutoloopDispatches(state) {
           typeof m.lastAck.duplicate !== "boolean" || !timestamp(m.lastAck.receivedAt) ||
           !["received", "unrouted", "unknown"].includes(m.lastAck.routing) ||
           m.mappingStatus === "intent" ||
-          (m.mappingStatus !== "unknown" && m.lastAck.routing !== m.mappingStatus))
+          (m.mappingStatus !== "unknown" && m.lastAck.routing !== (completed ? "received" : m.mappingStatus)))
         invalid();
       sequences.add(key);
     }
@@ -163,8 +174,8 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
     prepare(state, project, entry) {
       if (observer && observer.binding.projectScope !== entry.projectScope)
         fail(422, "INVALID_REPORT_BINDING", "当前项目与可信报告观察绑定不一致。");
-      const count = mappings(state).length;
-      if (count >= maxMappings || count >= maxInFlight)
+      const entries = mappings(state);
+      if (entries.length >= maxMappings || inFlight(entries) >= maxInFlight)
         fail(429, "AUTOLOOP_BACKPRESSURE", "只读报告待核对数量已达上限。");
       const dispatchId = randomUUID();
       const eventId = eventIdFor(project.id, dispatchId);

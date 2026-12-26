@@ -383,6 +383,18 @@ export type ConsoleMonitoringSaveRequest = ConsoleConfigRevisionRequest & {
   monitoring: MonitoringConfig;
 };
 
+export interface ConsoleAutoloopReportReceipt {
+  schemaVersion: 1;
+  receiptId: string;
+  sourceRunId: number;
+  sourceFinishedAt: string;
+  conclusion: "up-to-date" | "outdated";
+  checkedCount: number;
+  outdatedCount: number;
+  evidenceSha256: string;
+  observedAt: string;
+}
+
 export interface ConsoleAutoloopReportObservation {
   configured: boolean;
   health: {
@@ -401,6 +413,8 @@ export interface ConsoleAutoloopReportObservation {
     lastObservedAt: string | null;
     reason: string | null;
     runs: Record<"queued" | "claimed" | "unknown" | "done" | "nothing" | "cancelled", number> | null;
+    /** Accepted historical diagnostic receipt, not a Worker execution result. */
+    receipt?: ConsoleAutoloopReportReceipt;
   }>;
 }
 
@@ -443,7 +457,7 @@ export interface ConsoleSnapshot {
   /** Optional for compatibility with existing API v1 snapshots. */
   monitoring?: MonitoringSnapshot;
   integrations?: ConsoleIntegrations;
-  /** Trusted-source read-only observations, never a task completion receipt. */
+  /** Scoped read-only observations and independently accepted diagnostic receipts. */
   autoloopReportObservation?: ConsoleAutoloopReportObservation;
   tasks: ConsoleTask[];
   activity: ConsoleActivity[];

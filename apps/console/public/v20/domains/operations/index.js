@@ -98,7 +98,7 @@ function renderReportObservation(view) {
       settings("提示", health.reason),
     ]) +
       listTable(
-        ["报告任务", "收件序号", "观察状态", "最近查询", "有效回执", "上游轮次"],
+        ["报告任务", "收件序号", "观察状态", "最近查询", "有效观察", "上游轮次", "诊断回执"],
         reports.map((report) => [
           text(report.taskId), text(report.sourceSeq),
           text(labels[report.status]) + (report.reason ? `<br>${text(report.reason)}` : ""),
@@ -106,10 +106,13 @@ function renderReportObservation(view) {
           report.runs
             ? text(Object.entries(runLabels).map(([key, label]) => `${label} ${report.runs[key]}`).join(" · "))
             : text(null),
+          report.receipt
+            ? `<strong>报告回执已核验</strong><br>${text(report.receipt.outdatedCount + "/" + report.receipt.checkedCount + " 份标记过期")}<br>${text("轮次 " + report.receipt.sourceRunId)} · ${when(report.receipt.observedAt)}<br>${text(report.receipt.evidenceSha256)}`
+            : text(null),
         ]),
         "当前项目暂无只读报告",
       ),
-    "这里仅显示上游轮次状态，不代表任务完成；最近有效回执与最新查询分开记录。",
+    "上游轮次状态不代表任务完成；只有已核验的结构化诊断回执才能确认只读报告完成，不代表代码变更、CI 或部署通过。",
   );
 }
 

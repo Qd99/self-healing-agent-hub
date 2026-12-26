@@ -225,7 +225,7 @@ export function createHealingService({
       throw new TypeError("clock must provide a valid time.");
     return value;
   };
-  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now });
+  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now, audit });
   function audit(
     state,
     action,
@@ -617,7 +617,9 @@ export function createHealingService({
     checkRevision(body.expectedRevision, entry.revision);
     const at = time.toISOString();
     if (entry.engineDispatch || (action === "retry" && autoloopOwns(entry.task.type)))
-      conflict("只读报告的外部运行结果尚无可信接管或撤回路径，请人工核对。");
+      conflict(entry.engineDispatch?.mappingStatus === "completed"
+        ? "只读报告已核验，不可重派或撤回。"
+        : "只读报告的外部运行结果尚无可信接管或撤回路径，请人工核对。");
     if (action === "retry") {
       if (!["failed", "cancelled"].includes(entry.status.status))
         conflict("只有失败或已取消的任务可以重试。");

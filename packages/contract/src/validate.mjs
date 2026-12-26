@@ -102,6 +102,15 @@ function reportObservation(view) {
     );
     check(row.runs === null || (record(row.runs) &&
       ["queued", "claimed", "unknown", "done", "nothing", "cancelled"].every((key) => integer(row.runs[key]))));
+    if (row.receipt !== undefined) {
+      const r = row.receipt;
+      check(row.sourceSeq !== null && record(r) && r.schemaVersion === 1 &&
+        text(r.receiptId) && /^hub-report:[a-f0-9]{64}$/.test(r.receiptId) &&
+        integer(r.sourceRunId) && r.sourceRunId > 0 && date(r.sourceFinishedAt) && date(r.observedAt) &&
+        integer(r.checkedCount) && r.checkedCount > 0 && integer(r.outdatedCount) && r.outdatedCount <= r.checkedCount &&
+        r.conclusion === (r.outdatedCount ? "outdated" : "up-to-date") &&
+        text(r.evidenceSha256) && /^[a-f0-9]{64}$/.test(r.evidenceSha256));
+    }
   }
 }
 
