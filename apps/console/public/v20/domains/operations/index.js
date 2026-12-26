@@ -166,7 +166,7 @@ export function renderAudit(s, { taskHref, auditQuery = "", autoloop, views = {}
     )
   );
 }
-export { projectScope } from "./delivery-model.js";
+export { projectScope, retainDeliveryExpansion } from "./delivery-model.js";
 export { renderDelivery } from "./delivery-views.js";
 export function renderHealing(s, { taskHref, autoloop, views = {} } = {}) {
   const rows = s.tasks;

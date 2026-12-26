@@ -22,6 +22,7 @@ import {
   renderJenkins,
   renderSettings,
   renderWorkers,
+  retainDeliveryExpansion,
 } from "../domains/operations/index.js";
 import * as autoloopViews from "../domains/autoloop/index.js";
 import {
@@ -58,7 +59,8 @@ export function mountConsole({
     page = 1,
     auditQuery = "",
     deliveryQuery = "",
-    deliveryStatus = "all";
+    deliveryStatus = "all",
+    expandedDelivery = new Set();
   let sessionState = { status: "loading", snapshot: null, error: null };
   let creating = false,
     disposed = false,
@@ -125,6 +127,7 @@ export function mountConsole({
   function resetDelivery() {
     deliveryQuery = "";
     deliveryStatus = "all";
+    expandedDelivery.clear();
     for (const detail of root.querySelectorAll("details[data-delivery-id][open]"))
       detail.open = false;
   }
@@ -187,13 +190,8 @@ export function mountConsole({
         return renderTrace(ws, { ...route, views: autoloopViews });
       case "tests":
         return renderTests(ws, advancedPage(route.record));
-      case "delivery": {
-        const expanded = new Set(Array.from(
-          root.querySelectorAll("details[data-delivery-id][open]"),
-          (detail) => detail.dataset.deliveryId,
-        ));
-        return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded });
-      }
+      case "delivery":
+        return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded: expandedDelivery });
       case "jenkins":
         return renderJenkins(s, { ...context, draft: draft("jenkinsImport") });
       case "monitor":
@@ -263,6 +261,13 @@ export function mountConsole({
       form.dataset.command === "monitoringUpdate"
     )
       return;
+    for (const detail of root.querySelectorAll("details[data-delivery-id]")) {
+      if (detail.open) expandedDelivery.add(detail.dataset.deliveryId);
+      else expandedDelivery.delete(detail.dataset.deliveryId);
+    }
+    if (!snapshot) expandedDelivery.clear();
+    else if (expandedDelivery.size)
+      expandedDelivery = retainDeliveryExpansion(snapshot, expandedDelivery);
     root.innerHTML = renderShell({
       route,
       snapshot,

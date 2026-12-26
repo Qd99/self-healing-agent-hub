@@ -16,7 +16,7 @@ const badge = (ci) => status(labels[ci.state], tones[ci.state]);
 
 function filters(query, state) {
   return '<form class="v-inline" data-local="delivery">' +
-    field("deliveryQuery", "搜索任务、仓库、PR 或 SHA", query) +
+    field("deliveryQuery", "搜索任务、仓库、PR 或 SHA（数字搜 PR；text:921 搜文本）", query) +
     choices("deliveryStatus", "CI 状态", { all: "全部", ...labels }, state) +
     submit("筛选") +
     '<button type="button" class="v-button" data-action="clear-delivery">清空筛选</button></form>';

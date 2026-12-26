@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { routeHref } from "../apps/console/public/v20/app/routes.js";
+import { mountConsole } from "../apps/console/public/v20/app/main.js";
+import { createV20Client } from "../apps/console/public/v20/api/client.js";
+import { json, memoryStorage, snapshot } from "../apps/console/test/helpers/snapshot.mjs";
 import { renderDelivery } from "../apps/console/public/v20/domains/operations/index.js";
 import {
   entryCandidateHash,
@@ -468,4 +471,202 @@ test("zero matches explains the filtered result and offers to clear the filters"
   assert.match(html, /<(?:button|a)\b[^>]*>(?:(?!<\/(?:button|a)>)[\s\S])*?(?:清空|清除|重置)/);
   const cleared = render(tasks, { deliveryQuery: "", deliveryStatus: "all" });
   for (const item of tasks) assert.ok(listed(cleared, item), "clear must restore each eligible task");
+});
+
+function numericSearchTasks() {
+  const pr = verified(101, { title: "归档", repo: "qa/atlas", pr: 921 });
+  const hash = verified(102, {
+    title: "队列重试", pr: 408, commit: "921" + "7".repeat(37),
+  }, "failed");
+  const title = verified(103, { title: "发布批号 921", pr: 409 });
+  const digest = publicTask(candidate(104, "仅候选"));
+  // Shape-only search fixture: 64 decimal digits are a legal hex query.
+  // No verification receipt claims this synthetic digest.
+  digest.proposal.contentHash = "6".repeat(64);
+  return [pr, hash, title, digest];
+}
+
+test("numeric PR remains exact while full numeric hashes, task ID and ordinary text still search", () => {
+  const tasks = numericSearchTasks();
+  const [pr, hash, title, digest] = tasks;
+  for (const [query, match] of [
+    ["921", pr], ["#921", pr], [hash.result.changes.commit, hash],
+    [digest.proposal.contentHash, digest], [title.task.id, title], ["qa/atlas", pr],
+  ]) {
+    const html = render(tasks, { deliveryQuery: query });
+    for (const item of tasks) assert.equal(listed(html, item), item === match, query);
+  }
+});
+
+test("explicit text: search finds numeric SHA and title while respecting status, with a discoverable hint", () => {
+  const tasks = numericSearchTasks();
+  const [, hash, title, digest] = tasks;
+  const html = render(tasks, { deliveryQuery: "text:921" });
+  assert.ok(listed(html, hash), "explicit text must find the SHA containing 921");
+  assert.ok(listed(html, title), "explicit text must find the title containing 921");
+  assert.ok(!listed(html, digest), "unrelated digest must not match");
+  const filtered = render(tasks, { deliveryQuery: "text:921", deliveryStatus: "failed" });
+  assert.ok(listed(filtered, hash), "explicit text and status intersect");
+  assert.ok(!listed(filtered, title));
+  assert.match(render(tasks), /text:/i, "show the explicit text syntax before typing");
+});
+
+test("only the precisely bound canonical receipt passes; differently cased head stays stale", () => {
+  const item = verified(105);
+  assert.equal(currentCiText(render([item])), "CI 通过");
+  item.verification.target.headCommitSha = item.verification.target.headCommitSha.toUpperCase();
+  assert.notEqual(item.verification.target.headCommitSha, item.result.changes.commit);
+  assert.match(currentCiText(render([item])), /过期|不匹配|未核验/);
+  assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item));
+});
+
+async function mountedDelivery(t) {
+  const [first, second] = searchTasks();
+  const original = snapshot({
+    project: { id: "qa", repo: "qa/console", defaultBranch: "main" },
+    generatedAt: at, tasks: [first, second],
+  });
+  let current = structuredClone(original), html = "", details = [];
+  const requests = [];
+  const events = () => {
+    const listeners = new Map();
+    return {
+      addEventListener(name, fn) { listeners.set(name, fn); },
+      removeEventListener(name) { listeners.delete(name); },
+      fire(name, target) { return listeners.get(name)?.({ target, preventDefault() {} }); },
+    };
+  };
+  const doc = { activeElement: null, documentElement: { dataset: {} }, getElementById: () => null };
+  const root = {
+    ...events(),
+    ownerDocument: doc,
+    contains: (element) => details.includes(element),
+    querySelector: () => null,
+    querySelectorAll(selector) {
+      return selector.includes("data-delivery-id")
+        ? details.filter((detail) => !selector.includes("[open]") || detail.open)
+        : [];
+    },
+    get innerHTML() { return html; },
+    set innerHTML(value) {
+      html = value;
+      details = [...value.matchAll(/<details\b[^>]*data-delivery-id="([^"]+)"([^>]*)>/g)]
+        .map(([, id, tail]) => ({
+          dataset: { deliveryId: id }, open: /\bopen\b/.test(tail), tagName: "DETAILS",
+          getAttribute(name) { return name === "data-delivery-id" ? id : null; },
+          matches(selector) { return selector.includes("data-delivery-id"); },
+          closest(selector) { return this.matches(selector) ? this : null; },
+        }));
+    },
+  };
+  const dialog = { ...events(), open: false, innerHTML: "", showModal() { this.open = true; }, close() { this.open = false; } };
+  const host = { ...events(), location: { hash: "#delivery" }, localStorage: memoryStorage(), matchMedia: () => ({ matches: false }) };
+  const api = createV20Client({
+    fetch: async (path, init) => {
+      requests.push([init.method, path]);
+      if (path === "/api/healing/snapshot" && init.method === "GET") return json(current);
+      if (path === "/api/healing/session" && init.method === "POST")
+        return json({ message: "合成会话", snapshot: current });
+      if (path === "/api/healing/session" && init.method === "DELETE")
+        return json({ message: "合成退出" });
+      assert.fail("unexpected network operation " + init.method + " " + path);
+    },
+  });
+  // Simulate only the browser's form/DOM boundary, not the production filters,
+  // session, client or composition root.
+  const NativeFormData = globalThis.FormData;
+  globalThis.FormData = class extends NativeFormData {
+    constructor(form) { super(); for (const [key, value] of Object.entries(form?.fields ?? {})) this.append(key, value); }
+  };
+  t.after(() => { globalThis.FormData = NativeFormData; });
+  const app = mountConsole({ root, host, detailDialog: dialog, api, storage: memoryStorage() });
+  t.after(() => app.dispose());
+  await app.ready;
+  const find = (item) => details.find((row) => row.dataset.deliveryId === item.task.id);
+  const action = (name) => root.fire("click", { closest: (selector) => selector === "[data-action]" ? { dataset: { action: name } } : null });
+  return {
+    first, second, original, requests,
+    visible: (item) => !!find(item),
+    open: (item) => find(item)?.open === true,
+    toggle(item, open) {
+      const row = find(item);
+      assert.ok(row, "toggle requires a visible disclosure");
+      row.open = open;
+      root.fire("toggle", row);
+    },
+    submit: (deliveryQuery = "", deliveryStatus = "all") =>
+      root.fire("submit", { dataset: { local: "delivery" }, fields: { deliveryQuery, deliveryStatus } }),
+    action,
+    async update(mutator) { mutator(current); current.revision++; await action("refresh"); },
+    login: () => root.fire("submit", {
+      id: "v20-login-form", elements: { namedItem: () => ({ value: "test-only" }) }, reset() {},
+    }),
+    signedOut: () => html.includes('id="v20-login-form"'),
+  };
+}
+
+test("a disclosure temporarily hidden by query or CI filter remains expanded when shown again", async (t) => {
+  const h = await mountedDelivery(t);
+  h.toggle(h.first, true);
+  for (const hide of [[h.second.title, "all"], ["", "failed"]]) {
+    await h.submit(...hide);
+    assert.ok(!h.visible(h.first));
+    await h.submit();
+    assert.ok(h.visible(h.first) && h.open(h.first), "hidden disclosure must reopen on removing the filter");
+  }
+});
+
+test("disclosure memory respects manually closing visible rows, clear, removed and ineligible records", async (t) => {
+  const h = await mountedDelivery(t);
+  h.toggle(h.first, true);
+  h.toggle(h.first, false);
+  await h.submit(h.second.title);
+  await h.submit();
+  assert.ok(h.visible(h.first) && !h.open(h.first), "manual close must not resurrect");
+
+  h.toggle(h.first, true);
+  await h.submit(h.second.title);
+  await h.action("clear-delivery");
+  assert.ok(h.visible(h.first) && !h.open(h.first), "explicit clear forgets hidden expansion");
+
+  const ineligible = structuredClone(h.first);
+  for (const key of ["proposal", "result", "verification", "evidence"]) delete ineligible[key];
+  ineligible.diff = [];
+  for (const replacement of [[h.second], [ineligible, h.second]]) {
+    h.toggle(h.first, true);
+    await h.submit(h.second.title);
+    await h.update((value) => { value.tasks = replacement; });
+    await h.update((value) => { value.tasks = [h.first, h.second]; });
+    await h.submit();
+    assert.ok(h.visible(h.first) && !h.open(h.first), "removed/ineligible ID must not regain an old expansion");
+  }
+});
+
+test("delivery disclosure memory never crosses actor, project, logout or fresh login boundaries", async (t) => {
+  const h = await mountedDelivery(t);
+  h.toggle(h.first, true);
+  await h.submit(h.second.title);
+  await h.update((value) => { value.auth.actor = "Second synthetic operator"; });
+  assert.ok(h.visible(h.first) && !h.open(h.first), "actor switch clears prior state");
+
+  h.toggle(h.first, true);
+  await h.submit(h.second.title);
+  await h.update((value) => {
+    value.project.id = "other";
+    value.tasks = value.tasks.map((item) => ({
+      ...item,
+      deliveryBinding: { ...item.deliveryBinding, projectScope: JSON.stringify(["other", "qa/console"]) },
+    }));
+  });
+  assert.ok(h.signedOut() && !h.visible(h.first));
+  await h.login();
+  assert.ok(h.visible(h.first) && !h.open(h.first), "same ID in new project has no previous expansion");
+
+  h.toggle(h.first, true);
+  await h.submit(h.second.title);
+  await h.action("logout");
+  assert.ok(h.signedOut() && !h.visible(h.first));
+  await h.login();
+  assert.ok(h.visible(h.first) && !h.open(h.first), "fresh login has no hidden expansion from logout");
+  assert.ok(h.requests.every(([method, path]) => method === "GET" || path === "/api/healing/session"));
 });

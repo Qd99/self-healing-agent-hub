@@ -35,7 +35,8 @@ export const targetFields = [
   ["policyHash", "冻结策略哈希", digest],
 ];
 
-function deliveryActivity(entry) {
+function deliveryActivity(entry, scope) {
+  if (!scope || entry.deliveryBinding?.projectScope !== scope) return null;
   const { proposal, result, verification } = entry;
   const changes = result?.changes;
   const files = Array.isArray(changes?.files) ? changes.files.filter(nonempty) : [];
@@ -104,16 +105,24 @@ function verificationState(entry, target, generatedAt) {
   return { state: "unknown", reason: "回执状态与四项检查未能共同确认 CI 结果" };
 }
 
+export function retainDeliveryExpansion(snapshot, expanded) {
+  const scope = projectScope(snapshot.project);
+  return new Set((snapshot.tasks ?? [])
+    .filter((entry) => deliveryActivity(entry, scope) && expanded.has(entry.task.id))
+    .map((entry) => entry.task.id));
+}
+
 export function deliveryList(snapshot, { deliveryQuery = "", deliveryStatus = "all" } = {}) {
   const scope = projectScope(snapshot.project);
-  const query = deliveryQuery.trim().toLowerCase();
-  const prMatch = /^#?([1-9]\d*)$/.exec(query);
+  const rawQuery = deliveryQuery.trim().toLowerCase();
+  const explicitText = rawQuery.startsWith("text:");
+  const query = explicitText ? rawQuery.slice(5).trim() : rawQuery;
+  const prMatch = !explicitText && /^#?([1-9]\d*)$/.exec(query);
   const queryPr = prMatch ? Number(prMatch[1]) : null;
   const rows = [];
   let total = 0;
   for (const entry of snapshot.tasks ?? []) {
-    if (!scope || entry.deliveryBinding?.projectScope !== scope) continue;
-    const activity = deliveryActivity(entry);
+    const activity = deliveryActivity(entry, scope);
     if (!activity) continue;
     total++;
     const target = currentTarget(entry);
