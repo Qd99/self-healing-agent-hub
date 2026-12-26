@@ -1,4 +1,5 @@
 import { createAdvancedStore } from "./advanced-store.mjs";
+import { createTestRetention } from "./test-retention-service.mjs";
 import {
   createObservationBuffer,
   normalizeObservation,
@@ -451,7 +452,9 @@ export function createHealingService({
       ...outcome.value,
       ...(includeSnapshot
         ? {
-            snapshot: snapshotFor(config, outcome.state, time, outcome.storage),
+            snapshot: await testRetention.withActivity(
+              snapshotFor(config, outcome.state, time, outcome.storage),
+            ),
           }
         : {}),
     };
@@ -685,8 +688,18 @@ export function createHealingService({
     cancelFlow,
     markReconciliation,
   });
+  const testRetention = createTestRetention({
+    dataDir: dataDir ?? join(root, ".healing"),
+    maxBytes,
+    loadConfig,
+    audit,
+    now,
+    enabled: advanced.enabled,
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+  });
   return {
     advanced,
+    testRetention,
     async advancedProject() {
       return (await loadConfig()).project;
     },
@@ -848,7 +861,9 @@ export function createHealingService({
         // Read the committed state, never the discarded expiry transaction.
         outcome = await store.inspect();
       }
-      return snapshotFor(config, outcome.state, time, outcome.storage);
+      return testRetention.withActivity(
+        snapshotFor(config, outcome.state, time, outcome.storage),
+      );
     },
     trigger(body, actor) {
       return mutate(actor, (state, config, identity, time) =>
@@ -1155,7 +1170,11 @@ export function createHealingService({
     },
     ...workerProtocol,
     close: async () => {
-      await Promise.all([store.close(), advanced.close()]);
+      await Promise.all([
+        store.close(),
+        advanced.close(),
+        testRetention.close(),
+      ]);
     },
   };
 }
