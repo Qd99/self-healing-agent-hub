@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runCommand } from "../apps/healing-worker/src/process-runner.mjs";
+import { createDockerTransport } from "./fixtures/worker/docker-transport.mjs";
 import {
   mkdtemp,
   mkdir,
@@ -13,8 +15,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { runCommand } from "../apps/healing-worker/src/process-runner.mjs";
-import { createDockerTransport } from "./fixtures/worker/docker-transport.mjs";
 const modulePath = "../apps/healing-worker/src/workspace.mjs";
 async function fixture(t, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), "worker-engine-"));
