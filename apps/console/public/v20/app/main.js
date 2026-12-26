@@ -15,14 +15,14 @@ import {
   taskOffers,
 } from "../domains/tasks/index.js";
 import {
+  projectScope,
   renderAudit,
+  renderDelivery,
   renderHealing,
   renderJenkins,
   renderSettings,
   renderWorkers,
 } from "../domains/operations/index.js";
-import { projectScope } from "../domains/delivery/model.js";
-import { renderDelivery } from "../domains/delivery/views.js";
 import * as autoloopViews from "../domains/autoloop/index.js";
 import {
   renderKnowledge,

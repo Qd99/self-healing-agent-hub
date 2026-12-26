@@ -1,6 +1,6 @@
 import { e, empty, formatTime, status } from "../../shared/view.js";
 import { choices, field, listTable, panel, properties, submit, text } from "../../shared/workspace.js";
-import { deliveryList, targetFields } from "./model.js";
+import { deliveryList, targetFields } from "./delivery-model.js";
 
 const labels = {
   passed: "CI 通过",

@@ -21,7 +21,7 @@ import {
 } from "../../../packages/contract/src/console-p1.mjs";
 import { exportMonitoringConfig } from "../../console/public/monitoring-model.js";
 import { HealingError } from "./console-store.mjs";
-import { normalizeVerificationPolicy } from "./github-verification.mjs";
+import { inspectDeliveryBinding } from "./github-verification.mjs";
 import { validateWorkbenchRecords } from "./workbench-records.mjs";
 
 export const TASK_TYPES = new Set(Object.keys(taskTypes));
@@ -945,8 +945,7 @@ export function validateStoredState(state) {
     validateTrigger(entry, originalEvents);
     if (
       entry.verificationPolicy &&
-      normalizeVerificationPolicy(entry.verificationPolicy)?.policyHash !==
-        entry.verificationPolicy.policyHash
+      inspectDeliveryBinding(entry).policyHashMismatch
     )
       invalid();
     object(entry.task.metadata);
@@ -1123,15 +1122,8 @@ export function validateStoredState(state) {
 export function publicTask(entry) {
   // Nothing from the private lease or routing/safety control state is spread.
   const task = entry.task;
-  const policy = normalizeVerificationPolicy(entry.verificationPolicy);
   return {
-    deliveryBinding: {
-      projectScope: entry.projectScope ?? null,
-      policyHash:
-        policy && policy.policyHash === entry.verificationPolicy.policyHash
-          ? policy.policyHash
-          : null,
-    },
+    deliveryBinding: inspectDeliveryBinding(entry).binding,
     task: {
       id: task.id,
       type: task.type,
