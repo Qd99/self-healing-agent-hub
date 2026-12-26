@@ -1,0 +1,247 @@
+import { randomUUID } from "node:crypto";
+import { conflict, copy, fail, invalid, taskFor, text, UUID } from "./console-domain.mjs";
+import { previousRequest } from "./console-requests.mjs";
+import { projectOf } from "./workbench-records.mjs";
+
+const engine = "autoloop";
+const action = "report";
+const maxMappings = 2000;
+const maxInFlight = 50;
+const statuses = new Set(["intent", "received", "unrouted", "unknown"]);
+const mappingKeys = new Set(["schemaVersion", "dispatchId", "projectScope", "projectId", "taskId", "attempt", "engine", "action", "sourceId", "expectedRule", "eventId", "generation", "engineInstanceId", "sourceSeq", "lastAck", "cursor", "mappingStatus", "createdAt"]);
+const positive = (n) => Number.isSafeInteger(n) && n > 0;
+const timestamp = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
+const sourceName = (value) => typeof value === "string" && /^[a-z][a-z0-9-]*$/.test(value);
+const eventIdFor = (projectId, dispatchId) => `hub:${projectId}:${dispatchId}`;
+const validEventId = (id) => id.isWellFormed() && [...id].length <= 200;
+
+export const autoloopOwns = (type) => type === "doc-outdated";
+
+function mappings(state) {
+  return state.tasks.filter((entry) => entry.engineDispatch !== undefined);
+}
+
+function matchesReportRoute(type, rule) {
+  return autoloopOwns(type) && rule.match.taskType === type &&
+    rule.processor.engine === engine && rule.processor.action === action;
+}
+
+// Until verified completion is introduced, every mapping is conservatively in flight.
+export function validateAutoloopDispatches(state) {
+  const entries = mappings(state);
+  if (entries.length > maxMappings || entries.length > maxInFlight) invalid();
+  const dispatchIds = new Set(), sequences = new Set();
+  for (const entry of entries) {
+    const m = entry.engineDispatch;
+    if (!m || typeof m !== "object" || Array.isArray(m) ||
+        Object.keys(m).length !== mappingKeys.size || Object.keys(m).some((key) => !mappingKeys.has(key)) ||
+        m.schemaVersion !== 1 || typeof m.dispatchId !== "string" || !UUID.test(m.dispatchId) ||
+        dispatchIds.has(m.dispatchId) || !autoloopOwns(entry.task.type) ||
+        entry.engineId !== engine || !matchesReportRoute(entry.task.type, entry.routingRule) ||
+        typeof m.projectId !== "string" || !m.projectId.trim() ||
+        m.projectScope !== projectOf({ id: m.projectId, repo: entry.task.payload.repo }) ||
+        m.projectScope !== entry.projectScope || m.taskId !== entry.task.id ||
+        m.attempt !== entry.task.payload.context.retryCount ||
+        m.engine !== engine || m.action !== action || !sourceName(m.sourceId) ||
+        typeof m.expectedRule !== "string" || !m.expectedRule.trim() ||
+        m.eventId !== eventIdFor(m.projectId, m.dispatchId) || !validEventId(m.eventId) ||
+        m.generation !== 1 || m.engineInstanceId !== null || m.cursor !== null ||
+        !timestamp(m.createdAt) || !statuses.has(m.mappingStatus) || entry.lease ||
+        entry.terminalLease || entry.proposal || entry.result || entry.cancellationRequested)
+      invalid();
+    const pending = ["intent", "received"].includes(m.mappingStatus);
+    if (pending ? entry.status.status !== "pending" || entry.executionPhase !== "diagnose" :
+        entry.status.status !== "failed" || entry.executionPhase !== "done" || !entry.reconciliation) invalid();
+    dispatchIds.add(m.dispatchId);
+    if (m.sourceSeq === null) {
+      if (m.lastAck !== null || ["received", "unrouted"].includes(m.mappingStatus)) invalid();
+    } else {
+      const key = JSON.stringify([m.sourceId, m.sourceSeq]);
+      if (!positive(m.sourceSeq) || sequences.has(key) ||
+          !m.lastAck || Object.keys(m.lastAck).length !== 4 || m.lastAck.event !== m.sourceSeq ||
+          typeof m.lastAck.duplicate !== "boolean" || !timestamp(m.lastAck.receivedAt) ||
+          !["received", "unrouted", "unknown"].includes(m.lastAck.routing) ||
+          m.mappingStatus === "intent" ||
+          (m.mappingStatus !== "unknown" && m.lastAck.routing !== m.mappingStatus))
+        invalid();
+      sequences.add(key);
+    }
+  }
+  for (const entry of state.tasks)
+    if ((entry.engineId === engine || entry.routingRule?.processor?.action === action) &&
+        entry.engineDispatch === undefined) invalid();
+}
+
+function ticketFor(entry) {
+  return {
+    mapping: copy(entry.engineDispatch),
+    event: {
+      id: entry.engineDispatch.eventId,
+      type: entry.task.type,
+      subject: entry.task.id,
+      summary: entry.title,
+      detail: [...entry.task.payload.errorDetails.message].slice(0, 4000).join(""),
+    },
+  };
+}
+
+function parseAck(response, expectedRule) {
+  if (!response || !positive(response.event) ||
+      typeof response.duplicate !== "boolean" ||
+      !Array.isArray(response.routed) || !response.routed.every((rule) => typeof rule === "string") ||
+      (response.paused !== undefined && (!Array.isArray(response.paused) ||
+        !response.paused.every((rule) => typeof rule === "string"))))
+    return null;
+  const routing = response.routed.length === 0 ? "unrouted" :
+    response.routed.length === 1 && response.routed[0] === expectedRule &&
+      !response.paused?.length ? "received" : "unknown";
+  return { event: response.event, duplicate: response.duplicate, routing };
+}
+
+/** An explicitly injected source boundary only. No environment tokens or network adapter. */
+export function createAutoloopDispatch(report, { markReconciliation, audit }) {
+  const configured = report !== undefined;
+  if (configured && (!report || !sourceName(report.sourceId) ||
+      typeof report.expectedRule !== "string" || !report.expectedRule.trim() ||
+      typeof report.postEvent !== "function"))
+    throw new TypeError("Invalid Autoloop report adapter.");
+  const adapter = configured ? {
+    sourceId: report.sourceId, expectedRule: report.expectedRule, postEvent: report.postEvent,
+  } : null;
+
+  function uncertain(state, entry, status, at, actor, message) {
+    entry.engineDispatch.mappingStatus = status;
+    entry.status = { ...entry.status, status: "failed", completedAt: at, message };
+    entry.executionPhase = "done";
+    entry.revision += 1;
+    markReconciliation(state, entry, message, at, actor);
+    audit(state, "autoloop-dispatch-unknown", message, actor, at, entry.task.id, "warning");
+  }
+
+  return {
+    route(type, rule) {
+      if (!autoloopOwns(type) && rule.processor.engine !== engine &&
+          rule.processor.action !== action) return false;
+      if (!matchesReportRoute(type, rule))
+        fail(422, "INVALID_ROUTE", "仅文档过期任务可使用明确的 Autoloop 只读报告路由。");
+      if (!adapter)
+        fail(422, "AUTOLOOP_REPORT_UNAVAILABLE", "Autoloop 只读报告派发尚未配置。");
+      return true;
+    },
+
+    replayKey(state, project, body, actor) {
+      if (!autoloopOwns(body?.type)) return undefined;
+      if (typeof body.requestId !== "string" || !body.requestId.trim())
+        fail(422, "REPORT_REQUEST_ID_REQUIRED", "只读报告须提供请求标识。");
+      const scope = projectOf(project);
+      const prior = previousRequest(state, text(body.requestId, 128), actor);
+      if (prior?.command === "trigger" && prior.result?.taskId &&
+          taskFor(state, prior.result.taskId).projectScope !== scope)
+        conflict("报告请求不属于当前项目。");
+      return scope;
+    },
+
+    prepare(state, project, entry) {
+      const count = mappings(state).length;
+      if (count >= maxMappings || count >= maxInFlight)
+        fail(429, "AUTOLOOP_BACKPRESSURE", "只读报告待核对数量已达上限。");
+      const dispatchId = randomUUID();
+      const eventId = eventIdFor(project.id, dispatchId);
+      if (!validEventId(eventId))
+        fail(422, "INVALID_REPORT_EVENT_ID", "项目标识不能构成有效的 Autoloop 事件编号。");
+      entry.engineDispatch = {
+        schemaVersion: 1,
+        dispatchId,
+        projectScope: entry.projectScope,
+        projectId: project.id,
+        taskId: entry.task.id,
+        attempt: entry.task.payload.context.retryCount,
+        engine,
+        action,
+        sourceId: adapter.sourceId,
+        expectedRule: adapter.expectedRule,
+        eventId,
+        generation: 1,
+        engineInstanceId: null,
+        sourceSeq: null,
+        lastAck: null,
+        cursor: null,
+        mappingStatus: "intent",
+        createdAt: entry.task.metadata.createdAt,
+      };
+      entry.status.message = "已保存只读报告意图，尚未确认外部收件。";
+    },
+
+    ticket(entry) {
+      return entry.engineDispatch ? ticketFor(entry) : null;
+    },
+
+    async send(ticket) {
+      const controller = new AbortController();
+      let timer;
+      try {
+        // Match the existing Autoloop connector's ten-second transport deadline.
+        const deadline = new Promise((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve(null);
+          }, 10000);
+        });
+        const response = await Promise.race([
+          deadline,
+          Promise.resolve().then(() => adapter.postEvent(copy(ticket.event), { signal: controller.signal })),
+        ]);
+        if (controller.signal.aborted) return null;
+        return parseAck(response, ticket.mapping.expectedRule);
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+      }
+    },
+
+    recover(state, at) {
+      let changed = false;
+      for (const entry of mappings(state)) {
+        if (entry.engineDispatch.mappingStatus !== "intent") continue;
+        uncertain(state, entry, "unknown", at, { name: "管理服务" },
+          "已保存的报告意图缺少确认回执，外部结果需要人工核对；未重新派发。");
+        changed = true;
+      }
+      return changed;
+    },
+
+    acknowledge(state, project, ticket, ack, actor, at) {
+      const expected = ticket.mapping;
+      const entry = state.tasks.find((item) => item.task.id === expected.taskId);
+      const m = entry?.engineDispatch;
+      if (!m || !["intent", "unknown"].includes(m.mappingStatus) ||
+          ["dispatchId", "projectScope", "taskId", "attempt", "sourceId", "generation", "eventId"]
+            .some((key) => m[key] !== expected[key])) return false;
+      const collision = ack && mappings(state).some((item) => item !== entry &&
+        item.engineDispatch.sourceId === m.sourceId && item.engineDispatch.sourceSeq === ack.event);
+      if (projectOf(project) !== m.projectScope || collision) ack = null;
+      if (ack && m.sourceSeq === null) {
+        m.sourceSeq = ack.event;
+        m.lastAck = { ...ack, receivedAt: at };
+      }
+      // A recovered/unknown mapping cannot be promoted by a late acknowledgement.
+      if (m.mappingStatus === "unknown") {
+        if (!ack) return false;
+        entry.revision += 1;
+        return true;
+      }
+      if (ack?.routing === "received") {
+        m.mappingStatus = "received";
+        entry.status.message = "已确认 Autoloop 收件，运行结果尚未核验。";
+        entry.revision += 1;
+        audit(state, "autoloop-report-received", entry.status.message, actor, at, entry.task.id);
+      } else {
+        uncertain(state, entry, ack?.routing === "unrouted" ? "unrouted" : "unknown", at, actor,
+          "Autoloop 收件或报告路由未确认，外部结果需要人工核对；未重新派发。");
+      }
+      return true;
+    },
+  };
+}

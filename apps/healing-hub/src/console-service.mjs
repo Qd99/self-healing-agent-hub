@@ -34,7 +34,6 @@ import {
   copy,
   createApprovalGates,
   fail,
-  failureResult,
   requireRepairBaseline,
   hasSideEffects,
   integer,
@@ -58,7 +57,8 @@ import {
   pathSnapshot,
   taskSafety,
 } from "./protected-paths.mjs";
-import { createWorkerProtocol } from "./worker-protocol.mjs";
+import { createWorkerProtocol, retireWorkerLeases } from "./worker-protocol.mjs";
+import { autoloopOwns, createAutoloopDispatch, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
 import {
   createRepairPolicyService,
   validateRepairPolicies,
@@ -77,8 +77,11 @@ export function createHealingService({
   integrationsConfig,
   integrationsFetch = globalThis.fetch,
   integrationsEnv = process.env,
+  autoloopReport,
 } = {}) {
   const root = resolve(rootDir);
+  const reportDispatch = createAutoloopDispatch(autoloopReport, { markReconciliation, audit });
+  let recoveredReports = false;
   const advanced = createAdvancedStore({
     dataDir: dataDir ?? join(root, ".healing"),
     env: integrationsEnv,
@@ -116,6 +119,7 @@ export function createHealingService({
     },
     validate(state) {
       validateStoredState(state);
+      validateAutoloopDispatches(state);
       validateRepairPolicies(state);
     },
     assertWritable(state) {
@@ -426,47 +430,14 @@ export function createHealingService({
     delete entry.reviewState;
   }
   async function refreshState(time, config) {
-    return store.transact((state) => {
+    const outcome = await store.transact((state) => {
       let changed = initializePathPolicy(state, config);
-      const at = time.toISOString();
-      for (const entry of state.tasks) {
-        if (!entry.lease || Date.parse(entry.lease.expiresAt) > time.getTime())
-          continue;
-        const message =
-          "执行器租约已过期，执行结果未知；请确认外部变更后再重试。";
-        entry.result = failureResult(entry, "LEASE_EXPIRED", message, at);
-        entry.status = {
-          ...entry.status,
-          status: "failed",
-          completedAt: at,
-          message,
-        };
-        entry.executionPhase = "done";
-        entry.revision += 1;
-        entry.terminalLease = copy(entry.lease);
-        entry.interruption = "lease-expired";
-        if (entry.lease.phase === "execute")
-          markReconciliation(
-            state,
-            entry,
-            "执行租约已过期，外部操作结果需要核对。",
-            at,
-            { name: "管理服务" },
-          );
-        delete entry.lease;
-        audit(
-          state,
-          "failed",
-          message,
-          { name: "管理服务" },
-          at,
-          entry.task.id,
-          "error",
-        );
-        changed = true;
-      }
+      if (!recoveredReports) changed = reportDispatch.recover(state, time.toISOString()) || changed;
+      changed = retireWorkerLeases(state, time, { audit, markReconciliation }) || changed;
       return { changed };
     });
+    recoveredReports = true;
+    return outcome;
   }
   async function mutate(actor, operation, includeSnapshot = true) {
     const identity = actorIdentity(actor);
@@ -525,6 +496,7 @@ export function createHealingService({
     });
     if (!rule)
       fail(422, "NO_MATCHING_RULE", "没有已启用的路由规则匹配此任务。");
+    if (reportDispatch.route(type, rule)) return rule;
     if (
       !config.engines.some((engine) => engine.id === rule.processor.engine) ||
       !ROUTE_ACTIONS.has(rule.processor.action)
@@ -620,6 +592,7 @@ export function createHealingService({
       executionPhase: "diagnose",
       cancellationRequested: false,
     };
+    if (autoloopOwns(type)) reportDispatch.prepare(state, config.project, entry);
     state.tasks.unshift(entry);
     audit(
       state,
@@ -637,6 +610,8 @@ export function createHealingService({
     const entry = taskFor(state, id);
     checkRevision(body.expectedRevision, entry.revision);
     const at = time.toISOString();
+    if (entry.engineDispatch || (action === "retry" && autoloopOwns(entry.task.type)))
+      conflict("只读报告的外部运行结果尚无可信接管或撤回路径，请人工核对。");
     if (action === "retry") {
       if (!["failed", "cancelled"].includes(entry.status.status))
         conflict("只有失败或已取消的任务可以重试。");
@@ -782,6 +757,7 @@ export function createHealingService({
     async checkAdvancedGate(id, body, actor) {
       const state = await store.read(),
         entry = activeLease(state, id, body, actorIdentity(actor), "execute");
+      if (autoloopOwns(entry.task.type)) conflict("旧文档任务不再获得 Worker 执行授权。");
       if (Date.parse(entry.lease.expiresAt) <= now().getTime())
         conflict("执行器租约已过期。");
       const config = await loadConfig();
@@ -860,24 +836,26 @@ export function createHealingService({
         snapshotFor(config, outcome.state, time, outcome.storage),
       );
     },
-    trigger(body, actor) {
-      return mutate(actor, (state, config, identity, time) =>
+    async trigger(body, actor) {
+      let ticket;
+      const result = await mutate(actor, (state, config, identity, time) =>
         idempotent(state, "trigger", body, identity, () => {
           if (config.triggers.manual?.enabled === false)
             fail(403, "TRIGGER_DISABLED", "手动创建任务已停用。");
-          const entry = newTask(
-            state,
-            config,
-            body,
-            identity,
-            time.toISOString(),
-          );
+          const entry = newTask(state, config, body, identity, time.toISOString());
+          ticket = reportDispatch.ticket(entry);
           return {
             changed: true,
             value: { message: "任务已创建。", taskId: entry.task.id },
           };
-        }),
+        }, reportDispatch.replayKey(state, config.project, body, identity)),
       );
+      if (!ticket) return result;
+      const ack = await reportDispatch.send(ticket);
+      return mutate(actor, (state, config, identity, time) => ({
+        changed: reportDispatch.acknowledge(state, config.project, ticket, ack, identity, time.toISOString()),
+        value: { message: result.message, taskId: result.taskId },
+      }));
     },
     taskAction(id, action, body, actor) {
       return mutate(actor, (state, config, identity, time) =>
@@ -1012,6 +990,8 @@ export function createHealingService({
           body.decision,
           new Set(["approve", "reject", "resubmit"]),
         );
+        if (autoloopOwns(entry.task.type) && decision !== "reject")
+          conflict("旧文档修改方案不再获得执行授权。");
         const flow = entry.approvalFlow;
         if (
           !flow ||
