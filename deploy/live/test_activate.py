@@ -460,6 +460,19 @@ class Switch(Fixture):
             self.run_switch()
         self.assertEqual(self.actions, ["stop", "start"])
 
+    def test_trace_quality_is_in_backup(self):
+        store = self.data / "trace-quality"
+        store.mkdir(exist_ok=True)
+        (store / a.STATE).write_bytes(b'{"runs":[]}')
+        (store / a.MARKER).touch()
+        copy = self.parent / "backup"
+        a.inventory(self.data, dest=copy, pid=self.proc.pid)
+        self.assertEqual((copy / "trace-quality" / a.STATE).read_bytes(), b'{"runs":[]}')
+        self.assertTrue((copy / "trace-quality" / a.MARKER).is_file())
+        (store / a.STATE).unlink()
+        with self.assertRaisesRegex(a.Refused, "state-marker"):
+            a.state_identity(self.data)
+
     def test_preflight_is_offline_read_only(self):
         data = self.parent / "probe"
         a.inventory(self.data, dest=data, pid=self.proc.pid)

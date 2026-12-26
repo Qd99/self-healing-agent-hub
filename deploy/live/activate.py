@@ -36,7 +36,7 @@ ENTRY = "apps/healing-hub/src/index.mjs"
 PUBLIC = "apps/console/public"
 TREES = ("apps/healing-hub/src", PUBLIC, "packages/framework/src", "packages/contract/src")
 EXAMPLES = {"configs/healing-config.example.json", "configs/healing-rules.example.json"}
-STORES = ("", "advanced", "issue-drafts", "test-retention")
+STORES = ("", "advanced", "issue-drafts", "test-retention", "trace-quality")
 STATE = "console-state.json"
 MARKER = "console-state.initialized"
 LOCK = "console-state.lock"
@@ -349,6 +349,8 @@ def preflight(root, data, runtime):
         paths.append("/api/healing/workbench/issue-draft?number=1")
     if runtime.options.get("HUB_ADVANCED_ENABLED") == "1":
         paths.extend(["/api/healing/advanced/jobs", "/api/healing/advanced/test-retention"])
+        if (root / "apps/healing-hub/src/trace-quality.mjs").is_file():
+            paths.append("/api/healing/advanced/trace-quality")
     token = secrets.token_hex(32)
     env = {**runtime.options, "HEALING_DATA_DIR": str(data), "HUB_METRICS_SAMPLING": "0",
            "PROBE_TOKEN": token, "PROBE_PATHS": json.dumps(paths),
