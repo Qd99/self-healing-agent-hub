@@ -402,9 +402,11 @@ def wait_for_service(root):
     while True:
         try:
             return running(root)
-        except (Refused, FileNotFoundError, ProcessLookupError) as error:
+        except (Refused, FileNotFoundError, ProcessLookupError, PermissionError) as error:
+            # Type=simple may expose the launcher PID before exec and socket binding.
+            # Never make an authenticated request until running() verifies both.
             if time.monotonic() >= deadline or (isinstance(error, Refused)
-                                               and str(error) not in ("inactive", "wrong-listener")):
+                                               and str(error) not in ("inactive", "wrong-process", "wrong-listener")):
                 raise
             time.sleep(0.25)
 
@@ -701,6 +703,12 @@ def main(argv=None):
         result.update(status=status, backup=backup)
         code = 0
     except Refused as error:
+        cause = error.__context__
+        if cause is not None:
+            result["cause"] = (cause.args[0] if isinstance(cause, Refused) else type(cause).__name__)
+            if cause.__context__:
+                first = cause.__context__
+                result["prior"] = (first.args[0] if isinstance(first, Refused) else type(first).__name__)
         if len(error.args) == 2:
             result.update(status=error.args[0], backup=error.args[1])
         else:

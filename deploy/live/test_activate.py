@@ -61,6 +61,20 @@ class Fixture(unittest.TestCase):
 
 
 class Archive(Fixture):
+    def test_simple_unit_waits_for_exec_before_probing(self):
+        expected = object()
+        self.mock("running",side_effect=[a.Refused("wrong-process"),
+                                         a.Refused("wrong-listener"),expected])
+        self.assertIs(a.wait_for_service(self.root),expected)
+
+    def test_persistent_wrong_process_never_receives_credentials(self):
+        self.mock("running",side_effect=a.Refused("wrong-process"))
+        request=self.mock("request")
+        with patch.object(a.time,"monotonic",side_effect=[0,21]):
+            with self.assertRaisesRegex(a.Refused,"wrong-process"):
+                a.wait_for_service(self.root)
+        request.assert_not_called()
+
     def test_linux_process_and_listener_identity(self):
         proc = self.parent / "proc"
         pid = proc / "1234"
