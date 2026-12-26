@@ -38,6 +38,7 @@ export const HUB_LAYERS = Object.freeze({
 
 export const WORKER_LAYERS = Object.freeze({
   "apps/healing-worker/src/config.mjs": 0,
+  "apps/healing-worker/src/context-budget.mjs": 0,
   "apps/healing-worker/src/hub-client.mjs": 0,
   "apps/healing-worker/src/journal.mjs": 0,
   "apps/healing-worker/src/model-client.mjs": 0,

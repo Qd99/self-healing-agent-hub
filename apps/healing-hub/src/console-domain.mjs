@@ -8,6 +8,10 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  budgetTriggers,
+  validContextLimits,
+} from "../../../packages/framework/src/context-budget.mjs";
+import {
   hashCandidateV2,
   matchesProtectedPath,
 } from "../../../packages/framework/src/candidate.mjs";
@@ -190,6 +194,117 @@ export function activeLease(
   return entry;
 }
 
+const budgetFields = [
+  "phase",
+  "maxInputTokens",
+  "maxMessages",
+  "tokens",
+  "messages",
+  "bytes",
+  "failedChecks",
+  "files",
+];
+
+function exactFields(value, fields) {
+  if (
+    Object.keys(object(value)).length !== fields.length ||
+    fields.some((key) => !Object.hasOwn(value, key))
+  )
+    invalid();
+}
+
+export function budgetLease(state, id, body, identity) {
+  exactFields(body, ["leaseId", "workerId", "budget"]);
+  if (
+    text(body.leaseId, 100) !== body.leaseId ||
+    text(body.workerId, 120) !== body.workerId
+  )
+    invalid();
+  const entry = activeLease(state, id, body, identity, "diagnose");
+  if (entry.lease.workerId !== body.workerId)
+    fail(403, "WORKER_ID_MISMATCH", "预算上报的执行器与租约不一致。");
+  if (
+    entry.executionPhase !== "diagnose" ||
+    entry.task.payload.context.source?.kind !== "jenkins" ||
+    entry.routingRule.processor.action !== "create-pr"
+  )
+    conflict("仅 Jenkins 修复任务的诊断租约可上报上下文预算。");
+  return entry;
+}
+
+function validateBudget(budget, entry) {
+  const log = budget?.phase === "started" && budget.oversizedLog === true;
+  exactFields(budget, log ? [...budgetFields, "oversizedLog"] : budgetFields);
+  const checks = entry.safety.requiredChecks?.length;
+  if (
+    !checks ||
+    !["started", "compacted", "blocked"].includes(budget.phase) ||
+    !validContextLimits(budget) ||
+    integer(budget.tokens) < 1 ||
+    (log && budget.tokens <= 8192) ||
+    budget.bytes !== budget.tokens ||
+    integer(budget.failedChecks, checks) < 1
+  )
+    invalid();
+  integer(budget.files, 20);
+  if (budget.phase === "started") {
+    if (budget.messages !== 2 + checks || !budgetTriggers(budget).length)
+      invalid();
+    return;
+  }
+  const outcome =
+    budget.tokens > budget.maxInputTokens ? "blocked" : "compacted";
+  if (budget.messages !== 2 || budget.phase !== outcome) invalid();
+}
+
+export function isNewBudgetReport(entry, reports, budget) {
+  validateBudget(budget, entry);
+  const previous = reports.find((item) => item.phase === budget.phase);
+  if (previous) {
+    if (!isDeepStrictEqual(previous, budget))
+      conflict("同一预算阶段已记录不同的统计。");
+    return false;
+  }
+  const [started] = reports;
+  if (
+    budget.phase !== "started" &&
+    (reports.length !== 1 ||
+      started.maxInputTokens !== budget.maxInputTokens ||
+      started.maxMessages !== budget.maxMessages ||
+      started.failedChecks !== budget.failedChecks ||
+      started.files !== budget.files)
+  )
+    conflict("预算上报必须与开始记录一致，且只能结束一次。");
+  return true;
+}
+
+export function budgetMessage(started, budget) {
+  const triggers = budgetTriggers(started);
+  const limits = triggers.filter((reason) => reason !== "log");
+  const reasons = [];
+  if (limits.length) reasons.push(`${limits.join("、")} 达到或超过 90%`);
+  if (triggers.includes("log"))
+    reasons.push("单个失败日志流超过 8192 个 UTF-8 字节");
+  const label = {
+    started: "开始压缩",
+    compacted: "压缩完成",
+    blocked: "压缩后仍超出输入上限，已阻止模型请求",
+  }[budget.phase];
+  const stats = budgetFields.slice(1).map((key) => `${key}=${budget[key]}`);
+  if (budget.oversizedLog) stats.push("oversizedLog=true");
+  return `上下文预算触发（${reasons.join("，")}），${label}。${stats.join("，")}。`;
+}
+
+function validateStoredBudget(lease, entry) {
+  if (lease.contextBudget === undefined) return;
+  if (lease.phase !== "diagnose" || !lease.contextBudget?.length) invalid();
+  const reports = [];
+  list(lease.contextBudget, 2, (budget) => {
+    if (!isNewBudgetReport(entry, reports, budget)) invalid();
+    reports.push(budget);
+  });
+}
+
 export function createApprovalGates() {
   return [
     {
@@ -209,6 +324,10 @@ export function createApprovalGates() {
       status: "blocked",
     },
   ];
+}
+
+function budgetBlocked(lease) {
+  return lease?.contextBudget?.at(-1)?.phase === "blocked";
 }
 
 export function failureResult(entry, code, message, at) {
@@ -232,7 +351,7 @@ export function failureResult(entry, code, message, at) {
       completedAt: at,
       durationMs: Math.max(0, Date.parse(at) - Date.parse(startedAt)),
     },
-    error: { code, message, retriable: true },
+    error: { code, message, retriable: !budgetBlocked(entry.lease) },
   };
 }
 
@@ -482,6 +601,15 @@ export function hasSideEffects(result) {
 export function readResult(value, entry, lease, at) {
   const source = object(value);
   if (typeof source.success !== "boolean") invalid();
+  if (
+    budgetBlocked(lease) &&
+    (source.success || source.error?.retriable === true)
+  )
+    fail(
+      422,
+      "EVIDENCE_REQUIRED",
+      "上下文预算已阻止模型请求，只能报告不可重试的失败。",
+    );
   const action = member(source.action, ACTIONS);
   if (
     (source.success && action === "failed") ||
@@ -659,17 +787,23 @@ export function hasRepairBaseline(entry, evidence) {
     return false;
   }
   const required = entry.safety.requiredChecks;
-  return (
-    Array.isArray(checks) &&
-    checks.length === required.length &&
-    checks.every(
+  if (
+    !Array.isArray(checks) ||
+    checks.length !== required.length ||
+    !checks.every(
       (check, index) =>
         check?.id === required[index] &&
         Number.isInteger(check.exitCode) &&
         check.exitCode >= 0 &&
         check.exitCode < 125,
-    ) &&
-    checks.some((check) => check.exitCode !== 0)
+    )
+  )
+    return false;
+  const failures = checks.filter((check) => check.exitCode !== 0).length;
+  const expectedFailures = entry.lease?.contextBudget?.[0].failedChecks;
+  return (
+    failures > 0 &&
+    (expectedFailures === undefined || failures === expectedFailures)
   );
 }
 
@@ -784,6 +918,7 @@ export function validateStoredState(state) {
       text(entry.lease.workerId, 120);
       text(entry.lease.actorId, 160);
       if (!Number.isFinite(Date.parse(entry.lease.expiresAt))) invalid();
+      validateStoredBudget(entry.lease, entry);
     } else if (entry.status.status === "running") invalid();
     if (entry.interruption !== undefined)
       member(entry.interruption, new Set(["cancelled", "lease-expired"]));
@@ -802,6 +937,7 @@ export function validateStoredState(state) {
       member(lease.phase, new Set(["diagnose", "execute"]));
       text(lease.actorId, 160);
       text(lease.workerId, 120);
+      validateStoredBudget(lease, entry);
       if (
         !Number.isFinite(Date.parse(lease.claimedAt)) ||
         !Number.isFinite(Date.parse(lease.expiresAt))
@@ -871,15 +1007,39 @@ export function validateStoredState(state) {
       validateProposal(entry);
     }
   });
-  if (
-    new Set(state.tasks.map((entry) => entry.task.id)).size !==
-    state.tasks.length
-  )
-    invalid();
+  const tasksById = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
+  if (tasksById.size !== state.tasks.length) invalid();
+  const pendingBudgets = new Map();
+  for (const [id, entry] of tasksById) {
+    const lease = entry.lease ?? entry.terminalLease;
+    if (lease?.phase === "diagnose")
+      pendingBudgets.set(id, lease.contextBudget?.slice() ?? []);
+  }
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
-    if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
     text(item.action, 120);
+    // Activity is newest first. Only a retained claim proves the entire
+    // diagnosis is still in history; otherwise compare the retained suffix.
+    const reports = pendingBudgets.get(item.taskId);
+    if (reports && item.action === "running") {
+      if (reports.length) invalid();
+      pendingBudgets.delete(item.taskId);
+    }
+    if (
+      item.contextBudget !== undefined ||
+      (reports && item.action.startsWith("context-budget-"))
+    ) {
+      const entry = tasksById.get(item.taskId);
+      if (
+        !entry ||
+        item.action !== "context-budget-" + item.contextBudget?.phase
+      )
+        invalid();
+      validateBudget(item.contextBudget, entry);
+      if (reports && !isDeepStrictEqual(reports.pop(), item.contextBudget))
+        invalid();
+    }
+    if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
     text(item.message, 500);
     text(item.actor, 160);
   });

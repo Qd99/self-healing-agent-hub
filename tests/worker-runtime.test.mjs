@@ -76,6 +76,33 @@ test("diagnose saves artifact/submission before sending, stores ACK and filters 
   assert.equal(s.sent[0][1].repo, s.cfg.repository.fullName);
   assert.equal(s.sent[0][1].branch, s.cfg.repository.branch);
 });
+test("budget audit acknowledgments must match task and phase before continuation", async () => {
+  for (const bad of [
+    null,
+    { taskId: "other", phase: "started" },
+    { phase: "blocked" },
+  ]) {
+    const s = setup();
+    let continued = false;
+    s.client["context-budget"] = async (id, body) => {
+      assert.equal(body.leaseId, s.c.lease.id);
+      assert.equal(body.workerId, s.cfg.workerId);
+      return bad && { taskId: id, ...bad };
+    };
+    s.engine.diagnose = async (_, options) => {
+      await options.onContextBudget({ phase: "started" });
+      continued = true;
+      return result();
+    };
+    await createWorkerRuntime(s.cfg, s).runOnce();
+    assert.equal(continued, false);
+    assert.equal(
+      s.sent.at(-1)[1].result.error.code,
+      "CONTEXT_BUDGET_AUDIT_FAILED",
+    );
+  }
+});
+
 test("a model response without changes reports a distinct failure and submits no proposal", async () => {
   const s = setup();
   s.engine.diagnose = async () => {

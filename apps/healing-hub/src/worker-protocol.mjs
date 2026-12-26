@@ -13,6 +13,8 @@ import {
   actionDiff,
   activeLease,
   branchName,
+  budgetLease,
+  budgetMessage,
   candidateHash,
   commandFingerprint,
   conflict,
@@ -25,6 +27,7 @@ import {
   hasRepairBaseline,
   hasSideEffects,
   invalid,
+  isNewBudgetReport,
   object,
   proposalKind,
   publicTask,
@@ -423,6 +426,30 @@ export function createWorkerProtocol({
       });
     },
 
+    contextBudget(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        const entry = budgetLease(state, id, body, identity);
+        const { budget } = body;
+        const reports = (entry.lease.contextBudget ??= []);
+        const changed = isNewBudgetReport(entry, reports, budget);
+        const value = { taskId: id, phase: budget.phase };
+        if (!changed) return { changed, value };
+        reports.push(copy(budget));
+        audit(
+          state,
+          `context-budget-${budget.phase}`,
+          budgetMessage(reports[0], budget),
+          identity,
+          time.toISOString(),
+          id,
+          budget.phase === "blocked" ? "warning" : "info",
+          undefined,
+          budget,
+        );
+        return { changed, value };
+      });
+    },
+
     proposal(id, body, actor) {
       return workerMutation(actor, (state, config, identity, time) => {
         object(body);
@@ -447,6 +474,13 @@ export function createWorkerProtocol({
           }
         }
         const entry = activeLease(state, id, body, identity, "diagnose");
+        const reports = entry.lease.contextBudget;
+        if (reports && reports.at(-1).phase !== "compacted")
+          fail(
+            422,
+            "EVIDENCE_REQUIRED",
+            "上下文预算检查未通过，不能提交候选。",
+          );
         const candidate =
           body.candidate === undefined
             ? undefined
@@ -489,7 +523,7 @@ export function createWorkerProtocol({
           fail(
             422,
             "EVIDENCE_REQUIRED",
-            "候选缺少分诊或可复现的基线检查结果。",
+            "候选缺少有效分诊、基线复现证据或失败数与预算不符。",
           );
         const trace = readTrace(body.trace);
         const at = time.toISOString();
@@ -618,6 +652,8 @@ export function createWorkerProtocol({
           diagnosticFailure && result.error.code === "TRIAGE_MANUAL_REQUIRED";
         const invalidTriage =
           diagnosticFailure && result.error.code === "TRIAGE_INPUT_INVALID";
+        const reproduced =
+          diagnosticFailure && hasRepairBaseline(entry, result.evidence);
         refreshWorker(state, entry, identity, at);
         entry.result = result;
         if (!late) {
@@ -693,7 +729,7 @@ export function createWorkerProtocol({
             ? "worker.baseline-execution-error.v1"
             : invalidTriage
               ? "worker.invalid-triage-input.v1"
-              : diagnosticFailure && hasRepairBaseline(entry, result.evidence)
+              : reproduced
                 ? "worker.baseline-reproduced.v1"
                 : undefined,
         );

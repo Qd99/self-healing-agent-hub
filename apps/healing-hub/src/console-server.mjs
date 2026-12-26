@@ -135,7 +135,7 @@ export function createConsoleServer({
       if (route.startsWith("/worker/")) {
         const identity = auth.authenticateWorker(request);
         const target =
-          /^\/worker\/tasks\/([^/]+)\/(heartbeat|proposal|complete|cancelled|observe|quality-gate)$/.exec(
+          /^\/worker\/tasks\/([^/]+)\/(heartbeat|context-budget|proposal|complete|cancelled|observe|quality-gate)$/.exec(
             route,
           );
         if (route !== "/worker/claim" && !target)
@@ -152,6 +152,7 @@ export function createConsoleServer({
             : await service[
                 {
                   heartbeat: "heartbeat",
+                  "context-budget": "contextBudget",
                   observe: "observe",
                   "quality-gate": "checkAdvancedGate",
                   proposal: "proposal",

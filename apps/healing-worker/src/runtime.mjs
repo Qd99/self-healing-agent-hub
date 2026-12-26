@@ -1,3 +1,4 @@
+import { BUDGET_FAILURES } from "./context-budget.mjs";
 import { randomUUID } from "node:crypto";
 import { isDefinitiveProposalRejection } from "./hub-client.mjs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +9,7 @@ import {
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
 const FAILURE_REASONS = new Map([
+  ...BUDGET_FAILURES,
   [
     "Proposal rejected",
     [
@@ -132,6 +134,12 @@ function failureReason(error, known) {
       code: "PUBLICATION_UNCERTAIN",
       message:
         "A publication request may have changed GitHub; manual reconciliation is required before retrying.",
+      retriable: false,
+    };
+  if (error?.code === "CONTEXT_BUDGET_BLOCKED_UNCONFIRMED")
+    return {
+      code: error.code,
+      message: "上下文压缩后仍超限，且预算记录未获确认。已停止模型请求。",
       retriable: false,
     };
   const [code, message] = FAILURE_REASONS.get(error?.message) ?? [
@@ -593,6 +601,17 @@ export function createWorkerRuntime(
           const output = await engine.diagnose(claim, {
             signal: controller.signal,
             assertActive,
+            async onContextBudget(budget) {
+              assertActive();
+              const ack = await client["context-budget"](
+                id,
+                { ...identity(claim), budget },
+                { signal: controller.signal },
+              );
+              assertActive();
+              if (ack?.taskId !== id || ack.phase !== budget.phase)
+                throw Error("Context budget audit failed");
+            },
             onResources,
             onBaseline: (beforeState) =>
               saveProgress({ baselineEvidence: { beforeState } }),
