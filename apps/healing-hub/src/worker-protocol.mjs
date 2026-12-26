@@ -116,7 +116,6 @@ export function createWorkerProtocol({
   leaseMs,
   integrationsEnv,
   advanced,
-  loadConfig,
   workerMutation,
   monitoringFor,
   audit,
@@ -126,9 +125,11 @@ export function createWorkerProtocol({
 }) {
   return {
     async claim(body, actor) {
+      let project;
       const response = await workerMutation(
         actor,
         async (state, config, identity, time) => {
+          project = config.project;
           object(body);
           const engineId = text(body.engineId, 120);
           const workerId = text(body.workerId, 120);
@@ -306,6 +307,8 @@ export function createWorkerProtocol({
                           entry.task.type,
                           ...(entry.task.payload.files || []),
                         ].join(" "),
+                        undefined,
+                        { at, taskScope: entry.projectScope },
                       ),
                     }
                   : {}),
@@ -315,9 +318,6 @@ export function createWorkerProtocol({
         },
       );
       if (advanced.enabled && response.task && response.context?.knowledge) {
-        const project = await loadConfig()
-          .then((c) => c.project)
-          .catch(() => null);
         if (project?.repo === response.task.task.payload.repo)
           void advanced
             .recordKnowledge(

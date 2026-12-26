@@ -1,6 +1,7 @@
 /** Pure contracts for advanced workbench. No outbound actions or task authorization. */
 import { createHash } from "node:crypto";
 import { HealingError } from "./console-store.mjs";
+import { currentLessons, projectOf } from "./workbench-records.mjs";
 export const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const bad = (message="高级工作区参数无效。") => { throw new HealingError(400,"ADVANCED_INVALID",message); };
 export const conflict = (message="记录状态已变化，请刷新。") => { throw new HealingError(409,"ADVANCED_CONFLICT",message); };
@@ -14,7 +15,7 @@ export const identifier = (v,max=120) => { if(typeof v!=="string"||v.length>max|
 export const hex = (v,n) => { if(typeof v!=="string"||v.length!==n||!/^[a-f0-9]+$/.test(v)||/^0+$/.test(v))bad();return v; };
 export const one = (v,values) => { if(!values.includes(v))bad();return v; };
 export const array = (v,max) => { if(!Array.isArray(v)||v.length>max)bad();return v; };
-export const projectScope = project => JSON.stringify([project.id,project.repo]);
+export const projectScope = projectOf;
 export const scopeText = (v,max=160) => { if(typeof v!=="string"||v.length>max)bad();return v; };
 const stamp = v => { if(typeof v!=="string"||!Number.isFinite(Date.parse(v)))bad();return new Date(v).toISOString(); };
 const optional = (v,fn) => v==null?null:fn(v);
@@ -132,13 +133,73 @@ export function normalizeProfiles(raw){
     return profile;
   });
 }
-export function approvedKnowledge(records,project,sha,keywords,budget=6000){
-  if(!sha||!Array.isArray(records))return {items:[],digest:digest([]),omitted:0};
-  const latest=new Map();
-  for(const r of records)if(r.kind==="knowledge"&&r.project===projectScope(project))latest.set(r.key,r);
-  const terms=[...new Set(String(keywords??"").toLowerCase().split(/[\s/_.-]+/).filter(x=>x.length>=3))].slice(0,30);
-  const candidates=[...latest.values()].filter(r=>r.payload.status==="approved"&&r.payload.baselineSha===sha&&r.payload.sourceRefs.length).map(r=>({r,score:terms.filter(t=>(r.payload.title+" "+r.payload.statement).toLowerCase().includes(t)).length})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.key.localeCompare(b.r.key));
-  const items=[];let used=0;
-  for(const {r} of candidates){const x={key:r.key,version:r.version,title:r.payload.title,statement:r.payload.statement,sourceRefs:r.payload.sourceRefs,contentDigest:r.digest};const n=Buffer.byteLength(JSON.stringify(x));if(used+n>budget||items.length>=8)continue;items.push(x);used+=n;}
-  return {items,digest:digest(items),omitted:candidates.length-items.length,bytes:used};
+export function approvedKnowledge(
+  records,
+  project,
+  sha,
+  keywords,
+  budget = 6000,
+  { at, taskScope } = {},
+) {
+  if (!sha || !Array.isArray(records))
+    return { items: [], digest: digest([]), omitted: 0 };
+  const latest = new Map(),
+    scope = projectScope(project);
+  for (const r of records)
+    if (r.kind === "knowledge" && r.project === scope) latest.set(r.key, r);
+  const lessons =
+    at && taskScope === scope ? currentLessons(records, scope, at) : [];
+  const terms = [
+    ...new Set(
+      String(keywords ?? "")
+        .toLowerCase()
+        .split(/[\s/_.-]+/)
+        .filter((x) => x.length >= 3),
+    ),
+  ].slice(0, 30);
+  const candidates = [...latest.values(), ...lessons]
+    .filter(
+      (r) =>
+        r.payload.status === "approved" &&
+        r.payload.baselineSha === sha &&
+        r.payload.sourceRefs.length,
+    )
+    .map((r) => ({
+      r,
+      score: terms.filter((t) =>
+        (r.payload.title + " " + r.payload.statement).toLowerCase().includes(t),
+      ).length,
+    }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.r.key.localeCompare(b.r.key));
+  const items = [];
+  let used = 0;
+  for (const { r } of candidates) {
+    const x = {
+      key: r.key,
+      version: r.version,
+      title: r.payload.title,
+      statement: r.payload.statement,
+      sourceRefs: r.payload.sourceRefs,
+      contentDigest: r.digest,
+    };
+    if (r.kind === "lesson")
+      Object.assign(x, {
+        kind: r.kind,
+        category: r.payload.category,
+        sourceTaskId: r.payload.sourceTaskId,
+        validFrom: r.payload.validFrom,
+        validTo: r.payload.validTo,
+      });
+    const n = Buffer.byteLength(JSON.stringify(x));
+    if (used + n > budget || items.length >= 8) continue;
+    items.push(x);
+    used += n;
+  }
+  return {
+    items,
+    digest: digest(items),
+    omitted: candidates.length - items.length,
+    bytes: used,
+  };
 }

@@ -1,12 +1,10 @@
 import { createAdvancedStore } from "./advanced-store.mjs";
+import { createWorkbenchService } from "./workbench-service.mjs";
 import {
   createObservationBuffer,
   normalizeObservation,
 } from "./workbench-observation.mjs";
-import {
-  appendWorkbenchRecord,
-  listWorkbenchRecords,
-} from "./workbench-records.mjs";
+import { projectOf } from "./workbench-records.mjs";
 import { loadHealingIntegrations } from "./healing-integrations.mjs";
 import { normalizeVerificationPolicy } from "./github-verification.mjs";
 import { randomUUID } from "node:crypto";
@@ -301,6 +299,7 @@ export function createHealingService({
     };
   }
   function snapshotFor(config, state, time, stored) {
+    const scope = projectOf(config.project);
     const storage = storageFor(state, stored);
     const writable = storage.status === "ready";
     const liveWorkers = state.workers.filter(
@@ -364,7 +363,12 @@ export function createHealingService({
           ...(observation.events.length ? { observation } : {}),
         };
       }),
-      activity: copy(state.activity),
+      activity: copy(
+        state.activity.filter(
+          (event) =>
+            event.projectScope === undefined || event.projectScope === scope,
+        ),
+      ),
     };
   }
   function history(entry, decision, nodeId, comment, actor, at) {
@@ -529,6 +533,7 @@ export function createHealingService({
     const rule = route(config, state, type, retryCount);
     const id = randomUUID();
     const entry = {
+      projectScope: retryOf ? retryOf.projectScope : projectOf(config.project),
       task: {
         id,
         type,
@@ -677,7 +682,6 @@ export function createHealingService({
     leaseMs,
     integrationsEnv,
     advanced,
-    loadConfig,
     workerMutation,
     monitoringFor,
     audit,
@@ -776,64 +780,15 @@ export function createHealingService({
         observing--;
       }
     },
-    async workbenchRecords(query) {
-      const config = await loadConfig();
-      return listWorkbenchRecords(
-        (await store.read()).workbenchRecords,
-        config.project,
-        query,
-      );
-    },
-    saveWorkbenchRecord(body, actor, binding) {
-      return mutate(
-        actor,
-        (state, config, identity, time) => {
-          if (
-            body.kind === "review" &&
-            (!binding ||
-              binding.projectId !== config.project.id ||
-              binding.repo !== config.project.repo ||
-              binding.contractHash !== body.payload?.contractHash ||
-              binding.baselineSha !== body.payload?.baselineSha ||
-              binding.issueNumber !== body.payload?.issueNumber)
-          )
-            fail(
-              409,
-              "WORKBENCH_REVIEW_STALE",
-              "需求正文或仓库基线已变化，请重新读取后评审。",
-            );
-          const result = appendWorkbenchRecord(
-            state,
-            config.project,
-            body,
-            identity.name,
-            time.toISOString(),
-          );
-          if (result.changed) {
-            // A manual import must not consume the remaining authoritative task capacity.
-            const capacity = maxBytes ?? 32 * 1024 * 1024;
-            if (
-              Buffer.byteLength(JSON.stringify(state)) >
-              Math.floor(capacity * 0.85)
-            )
-              fail(
-                503,
-                "WORKBENCH_FULL",
-                "工作区导入会侵占任务存储预留空间，已拒绝此次记录。",
-              );
-            audit(
-              state,
-              "workbench-record",
-              "保存工作区记录：" + body.kind,
-              identity,
-              time.toISOString(),
-            );
-          }
-          return result;
-        },
-        false,
-      );
-    },
+    ...createWorkbenchService({
+      store,
+      loadConfig,
+      now,
+      mutate,
+      audit,
+      maxBytes,
+      dataDir: dataDir ?? join(root, ".healing"),
+    }),
     ...ciVerification,
     async snapshot() {
       const config = await loadConfig();

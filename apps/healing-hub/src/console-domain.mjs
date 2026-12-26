@@ -624,7 +624,7 @@ export function retryAncestors(state, entry) {
 
 export function validateStoredState(state) {
   object(state);
-  validateWorkbenchRecords(state.workbenchRecords);
+  validateWorkbenchRecords(state.workbenchRecords, state.tasks);
   if (state.schemaVersion !== 1) invalid();
   integer(state.revision);
   object(state.configRevisions);
@@ -782,6 +782,8 @@ export function validateStoredState(state) {
     invalid();
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
+    if (item.action === "lesson-record" || item.action === "lesson-conflict")
+      text(item.projectScope, 500);
     if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
     text(item.action, 120);
     text(item.message, 500);
