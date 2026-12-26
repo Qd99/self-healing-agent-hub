@@ -107,8 +107,9 @@ export function renderReviewEvidence(r, selected, project, href, fresh) {
     return !latest || row.version > latest.version ||
       (row.version === latest.version && row.digest !== latest.digest);
   });
-  const observedLabels = binding && Array.isArray(r.detail.value.item.labels)
-    ? `<p class="v-note">GitHub 标签（仅观察，不具授权效力）：${text(r.detail.value.item.labels.filter((label) => typeof label === "string").join("、"))}</p>`
+  const labels = binding ? r.detail.value.item.labels : null;
+  const observedLabels = Array.isArray(labels)
+    ? `<p class="v-note">GitHub 标签（仅观察，不具授权效力）：${text(labels.filter((label) => typeof label === "string").map((label) => label.trim()).filter(Boolean).join("、"), "本次未读到标签")}</p>`
     : "";
   const currentContent = !binding
     ? sourceContent(r.detail, () => empty("当前需求绑定未核验", "来源、编号、状态、完整正文摘要或仓库基线无法确认。"))

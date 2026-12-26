@@ -170,6 +170,15 @@ export function createWorkspaceLoader({
       value = Object.fromEntries(
         specs.map(({ key: item }) => [item, { state: "loading" }]),
       );
+      function settle(spec, result) {
+        value = { ...value, [spec.key]: result };
+        for (const next of specs) {
+          if (next.after !== spec.key) continue;
+          if (result.state === "ready") load(next, result.value);
+          else value = { ...value, [next.key]: { state: "missing" } };
+        }
+        onChange();
+      }
       function load(spec, dependency) {
         void Promise.resolve()
           .then(() => {
@@ -180,11 +189,7 @@ export function createWorkspaceLoader({
           .then(
             (data) => {
               if (signal.aborted) return;
-              value = { ...value, [spec.key]: data === null ? { state: "missing" } : { state: "ready", value: data } };
-              if (data !== null)
-                for (const next of specs)
-                  if (next.after === spec.key) load(next, data);
-              onChange();
+              settle(spec, data === null ? { state: "missing" } : { state: "ready", value: data });
             },
             (error) => {
               if (signal.aborted) return;
@@ -196,8 +201,7 @@ export function createWorkspaceLoader({
                 onUnauthorized();
                 return;
               }
-              value = { ...value, [spec.key]: { state: errorState(error) } };
-              onChange();
+              settle(spec, { state: errorState(error) });
             },
           );
       }

@@ -296,3 +296,73 @@ for (const field of ["role", "verdict", "at"]) {
     noWrites(h);
   });
 }
+
+for (const [name, labels, expected] of [
+  ["absent", undefined, null],
+  ["not an array", "unknown", null],
+  ["empty array", [], "本次未读到标签"],
+  ["blank label", [" "], "本次未读到标签"],
+  ["null label", [null], "本次未读到标签"],
+  ["mixed valid and blank", [" feature ", null, " ", "review/已通过"], "feature、review/已通过"],
+]) {
+  test(`observed Issue labels: ${name}`, async (t) => {
+    const h = await mounted(t, { readDetail(_number, fallback) {
+      const d = fallback();
+      if (labels === undefined) delete d.item.labels;
+      else d.item.labels = labels;
+      return json(d);
+    } });
+    assert.match(evidenceSections(h.html()).current, currentOpinion);
+    const line = h.html().match(/GitHub 标签（仅观察，不具授权效力）：([^<]*)/);
+    assert.equal(line?.[1] ?? null, expected);
+    noWrites(h);
+  });
+}
+
+async function dependentReviewRead(t, reply) {
+  const { createWorkspaceLoader, workspaceRequests } = await import("../apps/console/public/v20/app/workspace-resources.js");
+  const { renderReviewEvidence } = await import("../apps/console/public/v20/domains/analysis/review-evidence.js");
+  const reads = [], records = fixture();
+  const loader = createWorkspaceLoader({ api: { readExisting(action, { query }) {
+    reads.push({ action, query });
+    if (action === "githubIssues") return Promise.resolve({ items: [] });
+    if (action === "githubIssue") return reply();
+    if (action === "recordsRead") return Promise.resolve(listWorkbenchRecords(records.state.workbenchRecords, project, { ...query, history: query.history === 1 }));
+    assert.fail(`unexpected read ${action}`);
+  } }, onChange() {} });
+  t.after(() => loader.dispose());
+  loader.change("selected", workspaceRequests({ page: "requirements", record: "issues:open:1:17:1" }, { project }));
+  const idle = async () => { await settled(); await settled(); };
+  await idle();
+  return { idle, state: () => loader.state(), currentReads: () => reads.filter(({ action, query }) => action === "recordsRead" && !query.history), html: () => renderReviewEvidence(loader.state(), { mode: "issues", number: 17 }, project, () => "#requirements", true) };
+}
+
+for (const [name, reply, detailState, display] of [
+  ["404", () => Promise.reject({ status: 404 }), "missing", /此入口未接入/],
+  ["403", () => Promise.reject({ status: 403 }), "forbidden", /无权读取/],
+  ["503", () => Promise.reject({ status: 503 }), "error", /读取失败/],
+  ["missing detail", () => Promise.resolve(null), "missing", /此入口未接入/],
+]) {
+  test(`review current settles without a request on prerequisite ${name}`, async (t) => {
+    const h = await dependentReviewRead(t, reply);
+    assert.equal(h.state().detail.state, detailState);
+    assert.equal(h.currentReads().length, 0);
+    assert.match(evidenceSections(h.html()).current, display);
+    assert.doesNotMatch(evidenceSections(h.html()).current, /正在读取|CURRENT-PRODUCT/);
+    assert.equal(h.state().reviewCurrent.state, "missing", "unrequested dependent read is no longer pending");
+  });
+}
+
+test("review current waits on a pending detail and loads once after its successful resolution", async (t) => {
+  const pending = deferred();
+  t.after(() => pending.resolve(detail(17)));
+  const h = await dependentReviewRead(t, () => pending.promise);
+  assert.equal(h.state().detail.state, "loading");
+  assert.equal(h.state().reviewCurrent.state, "loading");
+  assert.equal(h.currentReads().length, 0);
+  pending.resolve(detail(17));
+  await h.idle();
+  assert.equal(h.state().reviewCurrent.state, "ready");
+  assert.equal(h.currentReads().length, 1);
+  assert.match(evidenceSections(h.html()).current, currentOpinion);
+});
