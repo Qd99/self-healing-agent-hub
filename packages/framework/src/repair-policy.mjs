@@ -99,7 +99,7 @@ export function validateRepairPolicy(policy) {
         !check.id.isWellFormed() ||
         !check.id ||
         check.id.trim() !== check.id ||
-        check.id.length > 200 ||
+        check.id.length > 300 ||
         /[\r\n\t]/.test(check.id) ||
         !digest(check.digest),
     ) ||

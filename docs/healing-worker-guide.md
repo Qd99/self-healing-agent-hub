@@ -111,6 +111,8 @@ Hub 先核对 Jenkins 构建与 Git 来源，再去重。新导入任务和重�
 
 `writePaths` 只匹配精确文件或以斜杠结尾的目录下的文件，空数组禁止修改。受保护路径和数量限制仍生效。默认 `publish.enabled` 为 `false`，可在隔离副本中验证候选，禁止写入远端。发布还要求策略 `allowPublish: true`、代码审查及执行授权全部通过。策略拒绝记录在 `repair-action-denied`，错误码为 `REPAIR_SCOPE_DENIED`。命令摘要不能证明脚本内容可信，仍需维护受信任的镜像和检查入口。
 
+受管项目只支持来源已核实的 Jenkins `create-pr` 代码修复。手动 `auto-commit` 等缺少可信来源的代码修改，在匹配的执行器领取时会被标为失败并记录拒绝；只读任务仍可按路由执行。接入前请先检查原有自动提交路由。单个检查标识最多 300 个字符，提交的通过项和运行项须与必检项顺序及内容一致。
+
 ### 模型输入预算
 
 在 Worker 的 `model.contextBudget` 中设置 `maxInputTokens`（1,024–196,608，默认 196,608）和 `maxMessages`（2–1,024，默认 64）。省略任一字段会使用该字段的默认值。先更新 Hub，再使用启用预算的 Worker。

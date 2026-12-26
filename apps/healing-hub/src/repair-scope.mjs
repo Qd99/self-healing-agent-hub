@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { allowsEdit } from "../../../packages/framework/src/repair-policy.mjs";
 import { projectScope } from "./advanced-model.mjs";
 import { commandFingerprint, proposalKind } from "./console-domain.mjs";
@@ -7,9 +8,8 @@ import { repairPolicyFor } from "./repair-policy.mjs";
 const code = "REPAIR_SCOPE_DENIED";
 
 export function auditScopeDenial(
-  { state, project, identity, at, audit },
+  { state, project, identity, at, audit, entry },
   message,
-  taskId,
 ) {
   audit(
     state,
@@ -17,11 +17,11 @@ export function auditScopeDenial(
     message,
     identity,
     at,
-    taskId,
+    entry?.task.id,
     "warning",
     "repair.scope.v1",
   );
-  state.activity[0].projectScope = projectScope(project);
+  state.activity[0].projectScope = entry?.projectScope ?? projectScope(project);
 }
 
 export function claimScopeDenied(
@@ -68,6 +68,7 @@ export function denyRepairScope(context) {
   const { payload } = entry.task;
   const scope = entry.projectScope;
   const diff = submission ? submission.diff : entry.diff;
+  const evidence = submission ? submission.evidence : entry.evidence;
   let reason;
   if (scope && scope !== projectScope(project)) {
     reason = "任务所属项目已变更";
@@ -95,6 +96,13 @@ export function denyRepairScope(context) {
     reason = "检查命令未经批准";
   } else if (
     phase !== "诊断" &&
+    (!isDeepStrictEqual(evidence?.testsRun, entry.safety.requiredChecks) ||
+      !isDeepStrictEqual(evidence?.checksPass, entry.safety.requiredChecks) ||
+      !isDeepStrictEqual(evidence?.checksFail ?? [], []))
+  ) {
+    reason = "检查证据与批准的必检项不一致";
+  } else if (
+    phase !== "诊断" &&
     (!Array.isArray(diff) ||
       diff.some((item) => !allowsEdit(policy, item?.path)))
   ) {
@@ -103,6 +111,6 @@ export function denyRepairScope(context) {
     reason = "修复策略未授权发布";
   } else return;
   const message = phase + "已拒绝，" + reason + "。";
-  auditScopeDenial(context, message, entry.task.id);
+  auditScopeDenial(context, message);
   return { changed: true, value: new HealingError(422, code, message) };
 }

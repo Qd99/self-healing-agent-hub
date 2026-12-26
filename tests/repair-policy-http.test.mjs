@@ -339,6 +339,148 @@ test("changing project IDs on the same repo leaves the previous queue untouched"
   assert.equal((await f.claim(1)).task.task.id, f.taskId);
 });
 
+test("managed projects explicitly refuse manual code changes without Jenkins provenance", async (t) => {
+  const f = await fixture(t);
+  const p = await f.http(proposePath, { ...f.proposal, allowPublish: true });
+  await f.http(decisionPath, f.decide(p.id));
+  const trigger = await f.hub.request("/api/healing/trigger", {
+    method: "POST",
+    headers: f.admin,
+    body: { title: "Manual lint", type: "lint-error", priority: "high" },
+  });
+  assert.equal(trigger.status, 201);
+  const { taskId } = await trigger.json();
+  const result = await f.http(
+    "/api/healing/worker/claim",
+    {
+      engineId: "fast",
+      workerId: "manual",
+      repo: f.policy.repo,
+      branch: f.policy.branch,
+      phases: ["diagnose"],
+      candidateVersions: [1],
+    },
+    f.worker,
+  );
+  assert.equal(result.task, null);
+  const snapshot = await f.http("/api/healing/snapshot");
+  const task = snapshot.tasks.find((item) => item.task.id === taskId);
+  assert.equal(task.status.status, "failed");
+  assert.equal(task.result.error.code, "REPAIR_SCOPE_DENIED");
+  assert.ok(
+    snapshot.activity.some(
+      (e) => e.taskId === taskId && e.action === "repair-action-denied",
+    ),
+  );
+});
+
+async function managedBuild(t) {
+  const f = await queuedBuild(t);
+  const pending = await f.http(proposePath, f.proposal);
+  await f.http(decisionPath, f.decide(pending.id));
+  const { lease, task } = await f.claim(1);
+  return { ...f, task, auth: { leaseId: lease.id, workerId: "http-worker" } };
+}
+
+test("managed proposals reject extra check evidence before approval", async (t) => {
+  const f = await managedBuild(t);
+  const checks = f.policy.checks.map((check) => check.id);
+  const base = f.task.task.payload.context.commitSha;
+  const result = await f.hub.request(
+    "/api/healing/worker/tasks/" + f.taskId + "/proposal",
+    {
+      method: "POST",
+      headers: f.worker,
+      body: {
+        ...f.auth,
+        submissionId: randomUUID(),
+        summary: "Extra check",
+        candidate: {
+          version: 2,
+          baseCommitSha: base,
+          patchSha256: "b".repeat(64),
+          artifactId: "b".repeat(64),
+          treeSha: "c".repeat(40),
+        },
+        diff: [
+          {
+            path: "src/a.js",
+            additions: 1,
+            deletions: 0,
+            lines: [{ type: "add", content: "ok" }],
+          },
+        ],
+        evidence: {
+          beforeState: {
+            commitSha: base,
+            summary: JSON.stringify(checks.map((id) => ({ id, exitCode: 1 }))),
+          },
+          testsRun: [...checks, "extra"],
+          checksPass: [...checks, "extra"],
+          checksFail: [],
+        },
+      },
+    },
+  );
+  assert.equal(result.status, 422);
+  assert.equal((await result.json()).error.code, "REPAIR_SCOPE_DENIED");
+  const snapshot = await f.http("/api/healing/snapshot");
+  assert.equal(snapshot.tasks[0].proposal, undefined);
+  assert.ok(
+    snapshot.activity.some(
+      (e) => e.taskId === f.taskId && e.action === "repair-action-denied",
+    ),
+  );
+});
+
+for (const endpoint of ["complete", "cancelled"]) {
+  test(
+    "denial stays in the owning project exactly once on " + endpoint,
+    async (t) => {
+      const f = await managedBuild(t);
+      if (endpoint === "cancelled")
+        await f.http("/api/healing/tasks/" + f.taskId + "/cancel", {
+          expectedRevision: f.task.revision,
+        });
+      const config = JSON.parse(
+        await readFile(
+          join(f.hub.rootDir, "configs/healing-config.example.json"),
+          "utf8",
+        ),
+      );
+      const file = join(f.hub.rootDir, "configs/healing-config.json");
+      const count = async () =>
+        (await f.http("/api/healing/snapshot")).activity.filter(
+          (e) => e.action === "repair-action-denied" && e.taskId === f.taskId,
+        ).length;
+      await writeFile(
+        file,
+        JSON.stringify({
+          ...config,
+          project: { ...config.project, id: "another" },
+        }),
+      );
+      const body = {
+        ...f.auth,
+        result: {
+          success: false,
+          action: "failed",
+          error: { code: "REPAIR_SCOPE_DENIED", message: "blocked" },
+        },
+      };
+      for (let i = 0; i < 2; i++)
+        await f.http(
+          "/api/healing/worker/tasks/" + f.taskId + "/" + endpoint,
+          body,
+          f.worker,
+        );
+      assert.equal(await count(), 0);
+      await writeFile(file, JSON.stringify(config));
+      assert.equal(await count(), 1);
+    },
+  );
+}
+
 test("scope denial removes private parameters from task and receipts", async (t) => {
   const f = await queuedBuild(t);
   const p = await f.http(proposePath, f.proposal);

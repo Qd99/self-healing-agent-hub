@@ -55,6 +55,13 @@ import {
   validateSuccessfulResult,
 } from "./console-domain.mjs";
 
+function receiptResult(raw, entry, lease, context) {
+  const result = readResult(raw, entry, lease, context.at);
+  if (result.error?.code === "REPAIR_SCOPE_DENIED")
+    auditScopeDenial({ ...context, entry }, result.error.message);
+  return result;
+}
+
 function refreshWorker(state, entry, actor, at) {
   const lease = entry.lease ?? entry.terminalLease;
   const registered = state.workers.find(
@@ -272,6 +279,7 @@ export function createWorkerProtocol({
               if (
                 policy !== undefined &&
                 !filters.sourceKinds?.includes("jenkins") &&
+                candidate.task.payload.context.source?.kind === "jenkins" &&
                 proposalKind(candidate) === "code-change"
               )
                 continue;
@@ -731,13 +739,13 @@ export function createWorkerProtocol({
         const { entry, lease, fingerprint, late } = context;
         validateCompletionBinding(entry, body, lease);
         const at = time.toISOString();
-        const result = readResult(body.result, entry, lease, at);
-        if (!result.success && result.error.code === "REPAIR_SCOPE_DENIED")
-          auditScopeDenial(
-            { state, project: config.project, identity, at, audit },
-            "执行器已拒绝超出修复策略的操作。",
-            id,
-          );
+        const result = receiptResult(body.result, entry, lease, {
+          state,
+          project: config.project,
+          identity,
+          at,
+          audit,
+        });
         const interrupted = late || entry.cancellationRequested;
         // Interrupted reports record facts only; they never authorize or resume an action.
         if (!interrupted) validateSuccessfulResult(result, entry, lease);
@@ -849,7 +857,13 @@ export function createWorkerProtocol({
         const result =
           body.result === undefined
             ? undefined
-            : readResult(body.result, entry, lease, at);
+            : receiptResult(body.result, entry, lease, {
+                state,
+                project: config.project,
+                identity,
+                at,
+                audit,
+              });
         refreshWorker(state, entry, identity, at);
         if (result) entry.result = result;
         else if (!entry.result)

@@ -28,6 +28,25 @@ test("repair permissions bind the image, argument boundaries and preparation ind
   );
 });
 
+test("managed check IDs follow the candidate evidence length limit", () => {
+  const withId = (length) =>
+    validateRepairPolicy({
+      revision: 1,
+      repo: "owner/repo",
+      branch: "main",
+      allowPublish: false,
+      writePaths: [],
+      ...workerCommands({
+        checks: {
+          image,
+          commands: { ["x".repeat(length)]: ["node", "check"] },
+        },
+      }),
+    });
+  assert.doesNotThrow(() => withId(300));
+  assert.throws(() => withId(301));
+});
+
 test("repair paths are literal files or directory descendants, never aliases or globs", () => {
   const policy = {
     revision: 1,
