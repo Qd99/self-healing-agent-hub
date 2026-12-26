@@ -383,6 +383,27 @@ export type ConsoleMonitoringSaveRequest = ConsoleConfigRevisionRequest & {
   monitoring: MonitoringConfig;
 };
 
+export interface ConsoleAutoloopReportObservation {
+  configured: boolean;
+  health: {
+    status: "unknown" | "online" | "stale" | "unavailable";
+    commit: string | null;
+    lastSuccessAt: string | null;
+    lastAttemptAt: string | null;
+    lastResultAt: string | null;
+    reason: string | null;
+  };
+  reports: Array<{
+    taskId: string;
+    sourceSeq: number | null;
+    status: "unbound" | "not-observed" | "observed" | "unavailable" | "unverified";
+    lastAttemptAt: string | null;
+    lastObservedAt: string | null;
+    reason: string | null;
+    runs: Record<"queued" | "claimed" | "unknown" | "done" | "nothing" | "cancelled", number> | null;
+  }>;
+}
+
 export interface ConsoleSnapshot {
   testRetentionError?:
     | "STORE_INVALID"
@@ -422,6 +443,8 @@ export interface ConsoleSnapshot {
   /** Optional for compatibility with existing API v1 snapshots. */
   monitoring?: MonitoringSnapshot;
   integrations?: ConsoleIntegrations;
+  /** Trusted-source read-only observations, never a task completion receipt. */
+  autoloopReportObservation?: ConsoleAutoloopReportObservation;
   tasks: ConsoleTask[];
   activity: ConsoleActivity[];
 }

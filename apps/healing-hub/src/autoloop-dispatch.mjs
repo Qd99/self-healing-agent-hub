@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { conflict, copy, fail, invalid, taskFor, text, UUID } from "./console-domain.mjs";
 import { previousRequest } from "./console-requests.mjs";
 import { projectOf } from "./workbench-records.mjs";
+import {
+  confirmsReportBinding,
+  normalizeReportObserver,
+  validateReportHealth,
+  validateReportObservation,
+} from "./autoloop-report-observation.mjs";
 
 const engine = "autoloop";
 const action = "report";
@@ -9,9 +15,10 @@ const maxMappings = 2000;
 const maxInFlight = 50;
 const statuses = new Set(["intent", "received", "unrouted", "unknown"]);
 const mappingKeys = new Set(["schemaVersion", "dispatchId", "projectScope", "projectId", "taskId", "attempt", "engine", "action", "sourceId", "expectedRule", "eventId", "generation", "engineInstanceId", "sourceSeq", "lastAck", "cursor", "mappingStatus", "createdAt"]);
+const observationFields = new Set([...mappingKeys, "ruleDigest", "observation"]);
 const bindingFields = [
   "schemaVersion", "dispatchId", "projectScope", "taskId", "attempt",
-  "sourceId", "expectedRule", "generation", "eventId",
+  "sourceId", "expectedRule", "generation", "eventId", "engineInstanceId", "ruleDigest",
 ];
 const sameDispatch = (actual, expected) =>
   !!actual && !!expected && bindingFields.every((key) => actual[key] === expected[key]);
@@ -34,14 +41,16 @@ function matchesReportRoute(type, rule) {
 
 // Until verified completion is introduced, every mapping is conservatively in flight.
 export function validateAutoloopDispatches(state) {
+  validateReportHealth(state);
   const entries = mappings(state);
   if (entries.length > maxMappings || entries.length > maxInFlight) invalid();
   const dispatchIds = new Set(), sequences = new Set();
   for (const entry of entries) {
     const m = entry.engineDispatch;
+    const keys = m?.schemaVersion === 2 ? observationFields : mappingKeys;
     if (!m || typeof m !== "object" || Array.isArray(m) ||
-        Object.keys(m).length !== mappingKeys.size || Object.keys(m).some((key) => !mappingKeys.has(key)) ||
-        m.schemaVersion !== 1 || typeof m.dispatchId !== "string" || !UUID.test(m.dispatchId) ||
+        Object.keys(m).length !== keys.size || Object.keys(m).some((key) => !keys.has(key)) ||
+        ![1, 2].includes(m.schemaVersion) || typeof m.dispatchId !== "string" || !UUID.test(m.dispatchId) ||
         dispatchIds.has(m.dispatchId) || !autoloopOwns(entry.task.type) ||
         entry.engineId !== engine || !matchesReportRoute(entry.task.type, entry.routingRule) ||
         typeof m.projectId !== "string" || !m.projectId.trim() ||
@@ -51,10 +60,11 @@ export function validateAutoloopDispatches(state) {
         m.engine !== engine || m.action !== action || !sourceName(m.sourceId) ||
         typeof m.expectedRule !== "string" || !m.expectedRule.trim() ||
         m.eventId !== eventIdFor(m.projectId, m.dispatchId) || !validEventId(m.eventId) ||
-        m.generation !== 1 || m.engineInstanceId !== null || m.cursor !== null ||
+        (m.schemaVersion === 1 && (m.generation !== 1 || m.engineInstanceId !== null)) || m.cursor !== null ||
         !timestamp(m.createdAt) || !statuses.has(m.mappingStatus) || entry.lease ||
         entry.terminalLease || entry.proposal || entry.result || entry.cancellationRequested)
       invalid();
+    if (m.schemaVersion === 2) validateReportObservation(m);
     const pending = ["intent", "received"].includes(m.mappingStatus);
     if (pending ? entry.status.status !== "pending" || entry.executionPhase !== "diagnose" :
         entry.status.status !== "failed" || entry.executionPhase !== "done" || !entry.reconciliation) invalid();
@@ -114,6 +124,7 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
   const adapter = configured ? {
     sourceId: report.sourceId, expectedRule: report.expectedRule, postEvent: report.postEvent,
   } : null;
+  const observer = normalizeReportObserver(report);
   const ackFailures = new Map();
 
   function uncertain(state, entry, status, at, actor, message) {
@@ -126,6 +137,7 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
   }
 
   return {
+    observer,
     route(type, rule) {
       if (!autoloopOwns(type) && rule.processor.engine !== engine &&
           rule.processor.action !== action) return false;
@@ -149,6 +161,8 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
     },
 
     prepare(state, project, entry) {
+      if (observer && observer.binding.projectScope !== entry.projectScope)
+        fail(422, "INVALID_REPORT_BINDING", "当前项目与可信报告观察绑定不一致。");
       const count = mappings(state).length;
       if (count >= maxMappings || count >= maxInFlight)
         fail(429, "AUTOLOOP_BACKPRESSURE", "只读报告待核对数量已达上限。");
@@ -157,7 +171,7 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
       if (!validEventId(eventId))
         fail(422, "INVALID_REPORT_EVENT_ID", "项目标识不能构成有效的 Autoloop 事件编号。");
       entry.engineDispatch = {
-        schemaVersion: 1,
+        schemaVersion: observer ? 2 : 1,
         dispatchId,
         projectScope: entry.projectScope,
         projectId: project.id,
@@ -168,8 +182,9 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
         sourceId: adapter.sourceId,
         expectedRule: adapter.expectedRule,
         eventId,
-        generation: 1,
-        engineInstanceId: null,
+        generation: observer?.binding.generation ?? 1,
+        engineInstanceId: observer?.binding.engineInstanceId ?? null,
+        ...(observer ? { ruleDigest: observer.binding.ruleDigest, observation: null } : {}),
         sourceSeq: null,
         lastAck: null,
         cursor: null,
@@ -183,9 +198,9 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
       return entry.engineDispatch ? ticketFor(entry) : null;
     },
 
-    async send(ticket) {
+    async send(ticket, currentScope) {
       const controller = new AbortController();
-      let timer;
+      let timer, posted = false;
       try {
         // Match the existing Autoloop connector's ten-second transport deadline.
         const deadline = new Promise((resolve) => {
@@ -196,12 +211,21 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
         });
         const response = await Promise.race([
           deadline,
-          Promise.resolve().then(() => adapter.postEvent(copy(ticket.event), { signal: controller.signal })),
+          Promise.resolve().then(async () => {
+            const { signal } = controller;
+            if (observer && (!await confirmsReportBinding(observer, signal) ||
+                await currentScope() !== ticket.mapping.projectScope || signal.aborted)) return null;
+            posted = true;
+            const received = await adapter.postEvent(copy(ticket.event), { signal });
+            if (observer && !await confirmsReportBinding(observer, signal)) return null;
+            return received;
+          }),
         ]);
+        if (observer && !posted) return { notSent: true };
         if (controller.signal.aborted) return null;
         return parseAck(response, ticket.mapping.expectedRule);
       } catch {
-        return null;
+        return observer && !posted ? { notSent: true } : null;
       } finally {
         clearTimeout(timer);
         controller.abort();
@@ -247,6 +271,8 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
       const m = entry?.engineDispatch;
       if (!sameDispatch(m, expected) || !["intent", "unknown"].includes(m.mappingStatus) ||
           m.sourceSeq !== null) return false;
+      const notSent = ack?.notSent === true;
+      if (notSent) ack = null;
       const collision = ack && mappings(state).some((item) => item !== entry &&
         item.engineDispatch.sourceId === m.sourceId && item.engineDispatch.sourceSeq === ack.event);
       if (projectOf(project) !== m.projectScope || collision) ack = null;
@@ -267,7 +293,8 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
         audit(state, "autoloop-report-received", entry.status.message, actor, at, entry.task.id);
       } else {
         uncertain(state, entry, ack?.routing === "unrouted" ? "unrouted" : "unknown", at, actor,
-          "Autoloop 收件或报告路由未确认，外部结果需要人工核对；未重新派发。");
+          notSent ? "未确认可信报告绑定，本次未发送；需要人工核对，未重新派发。" :
+            "Autoloop 收件或报告路由未确认，外部结果需要人工核对；未重新派发。");
       }
       return true;
     },
