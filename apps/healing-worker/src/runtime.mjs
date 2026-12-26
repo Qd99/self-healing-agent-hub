@@ -166,16 +166,14 @@ export function createWorkerRuntime(
         }
       : {}),
   });
-  const failure = (
-    { known = {}, claim, state, baselineEvidence, artifact },
-    error,
-  ) => ({
+  const failureEvidence = (record) =>
+    record.claim.lease.phase === "diagnose" && record.state === "claimed"
+      ? record.baselineEvidence
+      : record.artifact?.evidence;
+  const failure = (known = {}, evidence = {}, error) => ({
     success: false,
     action: "failed",
-    evidence:
-      claim.lease.phase === "diagnose" && state === "claimed"
-        ? (baselineEvidence ?? {})
-        : (artifact?.evidence ?? {}),
+    evidence,
     logs: [],
     error: failureReason(error, known),
     ...(known.commit || known.pr || known.files
@@ -293,7 +291,8 @@ export function createWorkerRuntime(
       record,
       cancelRequested ? "cancelled" : "complete",
       failure(
-        record,
+        record.known,
+        record.artifact?.evidence,
         Error(cancelRequested ? "Cancellation requested" : "Proposal rejected"),
       ),
     );
@@ -387,7 +386,11 @@ export function createWorkerRuntime(
           id,
           recovered,
           record.cancelRequested ? "cancelled" : "complete",
-          failure(recovered, Error(record.stopReason ?? "Worker stopped")),
+          failure(
+            recovered.known,
+            failureEvidence(recovered),
+            Error(record.stopReason ?? "Worker stopped"),
+          ),
         );
         return true;
       }
@@ -766,7 +769,7 @@ export function createWorkerRuntime(
           id,
           record,
           cancellation ? "cancelled" : "complete",
-          failure(record, reason),
+          failure(record.known, failureEvidence(record), reason),
         );
         return { stopped: true };
       } finally {

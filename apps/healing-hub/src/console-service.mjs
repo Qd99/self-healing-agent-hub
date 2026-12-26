@@ -1020,13 +1020,13 @@ export function createHealingService({
           conflict("审批轮次已变化，或当前没有可处理的审批。");
         const comment = text(body.comment ?? "", 500, decision === "approve");
         const at = time.toISOString();
+        validateProposal(entry);
         if (decision !== "reject" && !hasRepairBaseline(entry, entry.evidence))
           fail(
             422,
             "EVIDENCE_REQUIRED",
             "候选缺少有效分诊或基线复现证据，请拒绝后重新诊断。",
           );
-        validateProposal(entry);
         if (decision === "resubmit") {
           if (flow.status !== "rejected" || entry.status.status !== "cancelled")
             conflict("只有已拒绝的方案可以重新发起审批。");
