@@ -36,8 +36,8 @@ function readCatalog(manifest) {
   requireValid(exclusiveDimensions.every((dimension) => dimensions.has(dimension)));
 
   const dimensionOf = (label) => {
-    const match = /^([^/:]+)[/:]/.exec(label);
-    return match && dimensions.has(match[1]) ? match[1] : null;
+    const dimension = /^([^/:]+)[/:]/.exec(label)?.[1].trim().toLowerCase();
+    return dimensions.has(dimension) ? dimension : null;
   };
   const aliases = new Map();
   for (const [label, target] of Object.entries(manifest.aliases)) {

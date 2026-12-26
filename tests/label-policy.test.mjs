@@ -198,3 +198,63 @@ test("sparse label arrays are invalid instead of silently reporting an empty com
   assert.deepEqual(empty.observations, []);
   assertNotAuthority(empty);
 });
+
+
+for (const [known, suspect] of [
+  ["priority/P0", "Priority/P1"],
+  ["priority/P0", " priority/P1"],
+  ["priority/P0", "priority /P1"],
+  ["status/待评审", "STATUS/待开发"],
+  ["status/待评审", " status/待开发"],
+  ["status/待评审", "status :待开发"],
+]) {
+  test(`near-managed label is unresolved, not silently unmanaged: ${JSON.stringify(suspect)}`, async () => {
+    const { catalog, inspect } = await fixture();
+    const dimension = known.split("/")[0];
+    const labels = [known, suspect, "team:qa"];
+    const input = { labels, complete: true };
+    const before = structuredClone(input);
+    const report = inspect(catalog, freeze(input));
+    assertNotAuthority(report);
+    assert.equal(report.coverage, "caller-declared-complete");
+    assert.equal(report.status, "indeterminate");
+    assert.deepEqual(observed(report, suspect), { label: suspect, classification: "unknown", dimension, canonical: null });
+    assert.deepEqual(exclusive(report, dimension), { dimension, canonicalValues: [known], unresolvedLabels: [suspect], status: "indeterminate" });
+    assert.deepEqual(report.observations.map((row) => row.label), labels);
+    assert.deepEqual(input, before);
+  });
+}
+
+test("ordinary unmanaged names remain untouched and known conflicts still take precedence", async () => {
+  const { catalog, inspect } = await fixture();
+  const labels = ["priority/P0", " Team:qa", "team /qa", "custom label"];
+  const normal = inspect(catalog, { labels, complete: true });
+  assertNotAuthority(normal);
+  assert.equal(normal.status, "no-conflict-observed");
+  for (const label of labels.slice(1)) assert.deepEqual(observed(normal, label), { label, classification: "unmanaged", dimension: null, canonical: null });
+  const conflictLabels = [...labels, "priority/P1", "Priority/P1"];
+  const conflict = inspect(catalog, { labels: conflictLabels, complete: true });
+  assertNotAuthority(conflict);
+  assert.equal(conflict.status, "conflict");
+  assert.deepEqual(conflict.observations.map((row) => row.label), conflictLabels);
+  assert.deepEqual(exclusive(conflict, "priority").canonicalValues, ["priority/P0", "priority/P1"]);
+});
+
+test("offline CLI returns RC1 for complete input containing a near-managed unknown label", async (t) => {
+  const { catalog, inspect } = await fixture();
+  const dir = await mkdtemp(join(tmpdir(), "hub-label-prefix-qa-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "labels.json");
+  const input = { labels: ["priority/P0", " Priority /P1"], complete: true };
+  const bytes = JSON.stringify(input);
+  await writeFile(file, bytes);
+  const result = spawnSync(process.execPath, [cli, "--input", file], { cwd: dir, encoding: "utf8", env: { HOME: dir, LANG: "C", CI: "true" } });
+  assert.equal(result.status, 1, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report, inspect(catalog, input));
+  assertNotAuthority(report);
+  assert.equal(report.status, "indeterminate");
+  assert.deepEqual(observed(report, input.labels[1]), { label: input.labels[1], classification: "unknown", dimension: "priority", canonical: null });
+  assert.equal(await readFile(file, "utf8"), bytes);
+  assert.deepEqual(await readdir(dir), ["labels.json"]);
+});
