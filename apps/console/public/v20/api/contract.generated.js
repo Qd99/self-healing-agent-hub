@@ -224,6 +224,29 @@ function task(item) {
   }
 }
 
+function reportObservation(view) {
+  const nullableDate = (v) => v === null || date(v);
+  const nullableText = (v) => v === null || text(v);
+  check(record(view) && typeof view.configured === "boolean" && record(view.health));
+  const h = view.health;
+  check(
+    one(h.status, ["unknown", "online", "stale", "unavailable"]) &&
+      nullableText(h.commit) && nullableDate(h.lastSuccessAt) &&
+      nullableDate(h.lastAttemptAt) && nullableDate(h.lastResultAt) && nullableText(h.reason),
+  );
+  check(Array.isArray(view.reports));
+  for (const row of view.reports) {
+    check(
+      record(row) && nonempty(row.taskId) &&
+        (row.sourceSeq === null || (integer(row.sourceSeq) && row.sourceSeq > 0)) &&
+        one(row.status, ["unbound", "not-observed", "observed", "unavailable", "unverified"]) &&
+        nullableDate(row.lastAttemptAt) && nullableDate(row.lastObservedAt) && nullableText(row.reason),
+    );
+    check(row.runs === null || (record(row.runs) &&
+      ["queued", "claimed", "unknown", "done", "nothing", "cancelled"].every((key) => integer(row.runs[key]))));
+  }
+}
+
 function snapshot(value) {
   check(
     record(value) &&
@@ -256,6 +279,7 @@ function snapshot(value) {
       Array.isArray(value.activity),
   );
   for (const item of value.tasks) task(item);
+  if (value.autoloopReportObservation !== undefined) reportObservation(value.autoloopReportObservation);
   if (value.protectedPathChange !== undefined) {
     const change = value.protectedPathChange;
     check(

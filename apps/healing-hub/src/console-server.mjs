@@ -392,6 +392,7 @@ export function createConsoleServer({
   server.headersTimeout = 15_000;
   let sampleTimer;
   if(service.advanced.enabled&&integrationsEnv.HUB_METRICS_SAMPLING==="1")server.on("listening",()=>{void advancedMetrics.sample();sampleTimer=setInterval(()=>void advancedMetrics.sample(),60000);sampleTimer.unref();});
+  server.on("listening", () => service.reportObservation.start());
   server.on("close", () => {
     clearInterval(sampleTimer);
     void Promise.all([closeService(), issueDrafts.close()]).catch(() => {});

@@ -59,6 +59,7 @@ import {
 } from "./protected-paths.mjs";
 import { createWorkerProtocol, retireWorkerLeases } from "./worker-protocol.mjs";
 import { autoloopOwns, createAutoloopDispatch, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
+import { createReportObservation } from "./autoloop-report-observation.mjs";
 import {
   createRepairPolicyService,
   validateRepairPolicies,
@@ -224,6 +225,7 @@ export function createHealingService({
       throw new TypeError("clock must provide a valid time.");
     return value;
   };
+  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now });
   function audit(
     state,
     action,
@@ -326,6 +328,7 @@ export function createHealingService({
   }
   function snapshotFor(config, state, time, stored) {
     const scope = projectOf(config.project);
+    const reportView = reportObservation.snapshot(state, scope, time);
     const storage = storageFor(state, stored);
     const paths = pathSnapshot(state, config);
     const writable = storage.status === "ready";
@@ -346,6 +349,7 @@ export function createHealingService({
       ...paths,
       triggers: copy(config.triggers),
       integrations: copy(config.integrations.snapshot),
+      ...(reportView ? { autoloopReportObservation: reportView } : {}),
       capabilities: {
         importCi: writable && config.integrations.snapshot.jenkins.configured,
         verifyResult:
@@ -714,6 +718,7 @@ export function createHealingService({
   return {
     advanced,
     testRetention,
+    reportObservation,
     traceQuality,
     repairPolicy: createRepairPolicyService({
       store,
@@ -853,7 +858,7 @@ export function createHealingService({
         }, reportDispatch.replayKey(state, config.project, body, identity)),
       );
       if (!ticket) return result;
-      const ack = await reportDispatch.send(ticket);
+      const ack = await reportDispatch.send(ticket, async () => projectOf((await loadConfig()).project));
       try {
         return await mutate(actor, (state, config, identity, time) => ({
           changed: reportDispatch.acknowledge(state, config.project, ticket, ack, identity, time.toISOString()),
@@ -1179,6 +1184,7 @@ export function createHealingService({
     },
     ...workerProtocol,
     close: async () => {
+      await reportObservation.close();
       await Promise.all([
         store.close(),
         advanced.close(),
