@@ -214,6 +214,7 @@ export function createHealingService({
     taskId,
     level = "info",
     ruleId,
+    contextBudget,
   ) {
     if (state.activity.length >= MAX_EVENTS)
       fail(503, "STORE_FULL", "操作记录已达到存储上限。");
@@ -226,6 +227,7 @@ export function createHealingService({
       level,
       ...(taskId ? { taskId } : {}),
       ...(ruleId ? { ruleId } : {}),
+      ...(contextBudget ? { contextBudget: copy(contextBudget) } : {}),
     });
   }
   function holdRetryDescendants(

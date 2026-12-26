@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
+import {
+  DEFAULT_CONTEXT_BUDGET,
+  validContextLimits,
+} from "../../../packages/framework/src/context-budget.mjs";
 function fail(field) {
   throw new Error(`Invalid worker configuration: ${field}`);
 }
@@ -68,9 +72,26 @@ export function resolveConfig(
   object(c.repository, ["fullName", "branch", "localPath"], "repository");
   object(
     c.model,
-    ["endpoint", "model", "tokenEnv", "contextPaths", "timeoutMs"],
+    [
+      "endpoint",
+      "model",
+      "tokenEnv",
+      "contextPaths",
+      "timeoutMs",
+      "contextBudget",
+    ],
     "model",
   );
+  const budget =
+    c.model.contextBudget === undefined
+      ? {}
+      : object(
+          c.model.contextBudget,
+          Object.keys(DEFAULT_CONTEXT_BUDGET),
+          "model.contextBudget",
+        );
+  c.model.contextBudget = { ...DEFAULT_CONTEXT_BUDGET, ...budget };
+  if (!validContextLimits(c.model.contextBudget)) fail("model.contextBudget");
   object(
     c.checks,
     ["image", "commands", "timeoutMs", "prepare", "memory"],

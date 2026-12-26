@@ -172,6 +172,17 @@ export interface ConsoleTask {
 }
 
 export interface ConsoleActivity {
+  contextBudget?: {
+    oversizedLog?: true;
+    phase: "started" | "compacted" | "blocked";
+    maxInputTokens: number;
+    maxMessages: number;
+    tokens: number;
+    messages: number;
+    bytes: number;
+    failedChecks: number;
+    files: number;
+  };
   id: string;
   at: string;
   action: string;

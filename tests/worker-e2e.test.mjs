@@ -31,7 +31,17 @@ async function listen(server) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${server.address().port}`;
 }
-async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
+const failureLog = "RAW_CHECK_LOG_测试|".repeat(400);
+async function fixture(
+  t,
+  {
+    loseAcks = false,
+    pauseModel = false,
+    longLog = false,
+    contextBudget,
+    model = "fixture-model",
+  } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "healing-e2e-")),
     repo = join(root, "source"),
     hubRoot = join(root, "hub");
@@ -64,7 +74,14 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
   await writeFile(join(repo, "value.mjs"), "export const value = 41;\n");
   await writeFile(
     join(repo, "check.mjs"),
-    'import assert from "node:assert/strict";\nimport { value } from "./value.mjs";\nassert.equal(process.env.HEALING_MODEL_TOKEN, undefined);\nassert.equal(process.env.HEALING_GITHUB_WRITE_TOKEN, undefined);\nassert.equal(value, 42);\nconsole.log("fixture check passed");\n',
+    `import assert from "node:assert/strict";
+import { value } from "./value.mjs";
+assert.equal(process.env.HEALING_MODEL_TOKEN, undefined);
+assert.equal(process.env.HEALING_GITHUB_WRITE_TOKEN, undefined);
+${longLog ? `if (value !== 42) console.log(${JSON.stringify(longLog)});` : ""}
+assert.equal(value, 42);
+console.log("fixture check passed");
+`,
   );
   git(["add", "."]);
   git(["commit", "-qm", "Reproduce a failing check"]);
@@ -104,14 +121,17 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
   const upstream = createServer(async (request, response) => {
     try {
       const url = new URL(request.url, "http://fixture");
-      let raw = "";
-      for await (const chunk of request) raw += chunk;
-      const body = raw ? JSON.parse(raw) : undefined,
+      if (url.pathname === "/v1/chat/completions") modelCalls++;
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const raw = Buffer.concat(chunks);
+      const body = raw.length ? JSON.parse(raw.toString("utf8")) : undefined,
         path = url.pathname;
       upstreamRequests.push({
         path,
         method: request.method,
         body,
+        bytes: raw.length,
         authorization: request.headers.authorization,
       });
       let value;
@@ -136,7 +156,6 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
           ],
         };
       } else if (path === "/v1/chat/completions") {
-        modelCalls++;
         assert.equal(
           request.headers.authorization,
           "Bearer fixture-model-secret",
@@ -368,6 +387,15 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
     integrationsEnv: { READ_TOKEN: "fixture-read-token" },
   });
   const hubUrl = await listen(hub);
+  let worker, journal;
+  t.after(async () => {
+    modelRelease.resolve();
+    await worker?.close();
+    await hub.shutdown();
+    upstream.closeAllConnections();
+    await new Promise((resolve) => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
   let cookie = "";
   const api = createApiClient({
     fetch: async (path, options) => {
@@ -395,7 +423,8 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
       repository: { fullName: "owner/repo", branch: "main", localPath: repo },
       model: {
         endpoint: upstreamUrl + "/v1/chat/completions",
-        model: "fixture-model",
+        model,
+        ...(contextBudget ? { contextBudget } : {}),
         contextPaths: ["value.mjs"],
         timeoutMs: 5000,
       },
@@ -417,9 +446,7 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
       },
     },
   );
-  let worker,
-    journal,
-    lostProposal = false,
+  let lostProposal = false,
     lostComplete = false,
     lostPr = false;
   const hubBodies = [];
@@ -429,8 +456,13 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
       const result = await fetch(url, init);
       hubBodies.push({
         path: new URL(url).pathname,
+        method: init.method,
         body: JSON.parse(init.body),
         status: result.status,
+        ...(url.endsWith("/context-budget") && {
+          modelCalls,
+          ack: await result.clone().json(),
+        }),
       });
       if (
         loseAcks &&
@@ -485,14 +517,6 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
     });
   }
   await startWorker();
-  t.after(async () => {
-    modelRelease.resolve();
-    await worker.close();
-    await hub.shutdown();
-    upstream.closeAllConnections();
-    await new Promise((resolve) => upstream.close(resolve));
-    await rm(root, { recursive: true, force: true });
-  });
   return {
     api,
     base,
@@ -558,6 +582,230 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
     },
   };
 }
+
+async function runBudgetCase(
+  t,
+  contextBudget,
+  model = "fixture-model-测试",
+  longLog = failureLog,
+) {
+  const f = await fixture(t, { contextBudget, model, longLog });
+  const { taskId } = await f.api.importCiBuild({
+    sourceId: "fixture-ci",
+    buildNumber: 27,
+  });
+  await f.worker.runOnce();
+  const snapshot = await f.api.getSnapshot();
+  const task = snapshot.tasks.find((entry) => entry.task.id === taskId);
+  const reports = f.hubBodies.filter((r) => r.path.endsWith("/context-budget"));
+  const submissions = f.hubBodies.filter((r) =>
+    /\/(proposal|complete)$/.test(r.path),
+  );
+  assert.equal(f.prCreates, 0);
+  assert.ok(
+    !/RAW_CHECK_LOG_|fixture-model-secret/.test(
+      JSON.stringify([snapshot, f.hubBodies, f.journal.get(taskId)]),
+    ),
+    "Raw check output and model credentials must stay out of Hub and journal",
+  );
+  // The failure receipt retains the verified check identifier, never its output.
+  const result = structuredClone(task.result);
+  if (result) {
+    assert.deepEqual(result.evidence.beforeState, {
+      commitSha: f.base,
+      summary: JSON.stringify([{ id: "node check.mjs", exitCode: 1 }]),
+    });
+    delete result.evidence.beforeState;
+  }
+  assert.doesNotMatch(
+    JSON.stringify([snapshot.activity, task.observation, reports, result]),
+    /export const value|value\.mjs|node check\.mjs|fixture-model/,
+  );
+  const activity = snapshot.activity
+    .filter((event) => event.action.startsWith("context-budget-"))
+    .reverse();
+  return { f, task, reports, submissions, contextBudget, activity };
+}
+
+function assertBudgetReports(
+  { f, task, reports, submissions, contextBudget, activity },
+  phase,
+) {
+  const taskId = task.task.id;
+  assert.deepEqual(
+    reports.map((r) => r.body.budget.phase),
+    ["started", phase],
+  );
+  assert.deepEqual(
+    activity.map((event) => event.action),
+    ["context-budget-started", `context-budget-${phase}`],
+  );
+  for (const [index, report] of reports.entries()) {
+    const { budget } = report.body;
+    assert.equal(
+      report.path,
+      `/api/healing/worker/tasks/${taskId}/context-budget`,
+    );
+    assert.equal(report.method, "POST");
+    assert.equal(report.status, 200);
+    assert.equal(report.modelCalls, 0);
+    assert.deepEqual(report.ack, { taskId, phase: budget.phase });
+    assert.deepEqual(report.body, {
+      leaseId: submissions[0].body.leaseId,
+      workerId: f.config.workerId,
+      budget,
+    });
+    assert.deepEqual(budget, {
+      phase: budget.phase,
+      ...(index === 0 ? { oversizedLog: true } : {}),
+      ...contextBudget,
+      tokens: budget.bytes,
+      messages: index === 0 ? 3 : 2,
+      bytes: budget.bytes,
+      failedChecks: 1,
+      files: 1,
+    });
+    assert.ok(Number.isSafeInteger(budget.bytes) && budget.bytes > 0);
+    assert.equal(activity[index].taskId, taskId);
+    assert.ok(activity[index].message.includes(`tokens=${budget.tokens}`));
+  }
+  const [started, final] = reports.map((r) => r.body.budget);
+  assert.ok(started.bytes >= Buffer.byteLength(failureLog));
+  assert.ok(started.tokens >= contextBudget.maxInputTokens);
+  assert.ok(final.bytes < started.bytes);
+  return final;
+}
+
+test("context budget blocks an oversized compacted request without model HTTP or retry", async (t) => {
+  // The model identifier alone exceeds the minimum budget, even with all logs removed.
+  const result = await runBudgetCase(
+    t,
+    { maxInputTokens: 1024, maxMessages: 64 },
+    "fixture-model-" + "x".repeat(1024),
+  );
+  const { f, task, submissions } = result;
+  assert.equal(f.modelCalls, 0);
+  assert.ok(
+    !f.hubBodies.some(
+      ({ body }) =>
+        body.event?.stage === "model" && body.event.state === "start",
+    ),
+  );
+  assert.deepEqual(f.checkResults, [1]);
+  assert.equal(task.status.status, "failed");
+  assert.equal(task.proposal, undefined);
+  assert.equal(submissions.length, 1);
+  const [completion] = submissions;
+  assert.equal(
+    completion.path,
+    `/api/healing/worker/tasks/${task.task.id}/complete`,
+  );
+  assert.equal(completion.status, 200);
+  assert.equal(task.resultReceipts.length, 1);
+  assert.equal(task.resultReceipts[0].kind, "complete");
+  for (const receipt of [
+    completion.body.result,
+    task.resultReceipts[0].result,
+    task.result,
+  ]) {
+    assert.equal(receipt.success, false);
+    assert.equal(receipt.error.code, "CONTEXT_BUDGET_EXCEEDED");
+    assert.equal(receipt.error.retriable, false);
+  }
+  const blocked = assertBudgetReports(result, "blocked");
+  assert.ok(blocked.tokens > blocked.maxInputTokens);
+  assert.equal((await f.worker.runOnce()).idle, true);
+  assert.equal(f.modelCalls, 0);
+});
+
+function assertCheckedCandidate({ f, task, submissions }) {
+  assert.equal(f.modelCalls, 1);
+  const request = f.upstreamRequests.find(
+    (r) => r.path === "/v1/chat/completions",
+  );
+  assert.equal(request.method, "POST");
+  assert.deepEqual(f.checkResults, [1, 0]);
+  assert.equal(submissions.length, 1);
+  const [proposal] = submissions;
+  assert.equal(
+    proposal.path,
+    `/api/healing/worker/tasks/${task.task.id}/proposal`,
+  );
+  assert.equal(proposal.status, 200);
+  assert.equal(task.execution.phase, "review");
+  assert.equal(task.proposal.version, 2);
+  assert.deepEqual(task.proposal.candidate, proposal.body.candidate);
+  assert.equal(task.proposal.candidate.baseCommitSha, f.base);
+  const env = { GIT_INDEX_FILE: join(f.root, "expected-index") };
+  f.git(["read-tree", f.base], undefined, env);
+  const blob = f.git(
+    ["hash-object", "-w", "--stdin"],
+    "export const value = 42;\n",
+  );
+  f.git(
+    ["update-index", "--cacheinfo", `100644,${blob},value.mjs`],
+    undefined,
+    env,
+  );
+  assert.equal(
+    task.proposal.candidate.treeSha,
+    f.git(["write-tree"], undefined, env),
+  );
+  return request;
+}
+
+test("context budget compacts a long failing check once and submits the checked Git candidate", async (t) => {
+  const result = await runBudgetCase(t, {
+    maxInputTokens: 8192,
+    maxMessages: 64,
+  });
+  const request = assertCheckedCandidate(result);
+  assert.ok(
+    result.f.hubBodies.some(
+      ({ body }) =>
+        body.event?.stage === "model" && body.event.state === "start",
+    ),
+  );
+  assert.deepEqual(
+    request.body.messages.map((m) => m.role),
+    ["system", "user"],
+  );
+  const input = JSON.parse(request.body.messages[1].content);
+  assert.equal(input.task.id, result.task.task.id);
+  assert.equal(input.task.commitSha, result.f.base);
+  assert.deepEqual(
+    input.failures.map(({ id, exitCode }) => ({ id, exitCode })),
+    [{ id: "node check.mjs", exitCode: 1 }],
+  );
+  assert.equal(input.context[0].path, "value.mjs");
+  const compacted = assertBudgetReports(result, "compacted");
+  assert.equal(compacted.bytes, request.bytes);
+  assert.ok(request.bytes <= compacted.maxInputTokens);
+});
+
+test("default budget audits an oversized multibyte stream before generating a candidate", async (t) => {
+  const result = await runBudgetCase(t);
+  const request = assertCheckedCandidate(result);
+  assert.ok(Buffer.byteLength(failureLog) > 8192 && failureLog.length < 8192);
+  assert.deepEqual(
+    result.reports.map((r) => r.body.budget.phase),
+    ["started", "compacted"],
+  );
+  assert.equal(result.reports[0].body.budget.oversizedLog, true);
+  assert.equal(result.reports[1].body.budget.bytes, request.bytes);
+  assert.ok(result.reports[0].body.budget.bytes > request.bytes);
+  assert.equal(result.activity.length, 2);
+});
+
+test("default context budget sends an in-bounds failure without budget reports", async (t) => {
+  const output = "RAW_CHECK_LOG_测试|".repeat(380);
+  const result = await runBudgetCase(t, undefined, undefined, output);
+  const request = assertCheckedCandidate(result);
+  assert.ok(request.bytes > 8192);
+  assert.ok(JSON.stringify(request.body.messages).includes(output));
+  assert.deepEqual(result.reports, []);
+  assert.deepEqual(result.activity, []);
+});
 
 test("full Jenkins/Git/HTTP/check flow survives lost ACK and restart with exactly one approved PR", async (t) => {
   const f = await fixture(t, { loseAcks: true });

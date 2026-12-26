@@ -36,6 +36,38 @@ test("strict config resolves private tokens, absolute paths and disabled publish
   assert.equal(c.publish.enabled, false);
   assert.equal(JSON.stringify(readiness(c)).includes("secret"), false);
 });
+test("model context budgets have bounded defaults and reject invalid overrides", () => {
+  const resolved = (contextBudget) => {
+    const c = input();
+    c.model.contextBudget = contextBudget;
+    return resolveConfig(c, { env }).model.contextBudget;
+  };
+  assert.deepEqual(resolveConfig(input(), { env }).model.contextBudget, {
+    maxInputTokens: 196608,
+    maxMessages: 64,
+  });
+  assert.deepEqual(resolved({ maxMessages: 2 }), {
+    maxMessages: 2,
+    maxInputTokens: 196608,
+  });
+  assert.deepEqual(resolved({ maxInputTokens: 1024 }), {
+    maxInputTokens: 1024,
+    maxMessages: 64,
+  });
+  for (const bad of [
+    null,
+    [],
+    { maxInputTokens: null },
+    { maxMessages: 1 },
+    { maxMessages: 1025 },
+    { maxInputTokens: 1023 },
+    { maxInputTokens: 196609 },
+    { maxMessages: 2.5 },
+    { unknown: true },
+  ])
+    assert.throws(() => resolved(bad), /contextBudget/);
+});
+
 test("invalid fields, endpoint origins, paths and unpinned checks fail without leaking secrets", () => {
   for (const mutate of [
     (c) => (c.extra = true),

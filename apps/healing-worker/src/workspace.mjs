@@ -7,6 +7,7 @@ import {
 } from "./process-runner.mjs";
 import { createModelClient, validateGeneration } from "./model-client.mjs";
 import { createCheckRunner } from "./check-runner.mjs";
+import { boundedCheckLog } from "./context-budget.mjs";
 import {
   GIT_OPTIONS,
   MAX_PATCH,
@@ -317,8 +318,12 @@ export function createWorkspaceEngine(
       records.push({
         id,
         exitCode: result.exitCode,
-        stdout: String(result.stdout ?? "").slice(0, 8192),
-        stderr: String(result.stderr ?? "").slice(0, 8192),
+        ...(phase === "baseline" && result.exitCode !== 0
+          ? {
+              stdout: String(result.stdout ?? ""),
+              stderr: String(result.stderr ?? ""),
+            }
+          : {}),
       });
     }
     return records;
@@ -364,8 +369,7 @@ export function createWorkspaceEngine(
           evidence: { checkId: id, exitCode },
         }));
         await active(options);
-        observe(options, "model", "start");
-        const modelStarted = Date.now();
+        let modelStarted;
         const generated = validateGeneration(
           await generate(
             {
@@ -382,7 +386,11 @@ export function createWorkspaceEngine(
               context: await collectContext(cwd, {
                 configPaths: config.model.contextPaths ?? [],
                 safety,
-                failures,
+                failures: failures.map(({ exitCode, stdout, stderr }) => ({
+                  exitCode,
+                  stdout: boundedCheckLog(stdout),
+                  stderr: boundedCheckLog(stderr),
+                })),
                 git,
                 signal: options.signal,
               }),
@@ -395,15 +403,25 @@ export function createWorkspaceEngine(
                   }
                 : {}),
             },
-            { signal: options.signal, onObserve: options.onObserve },
+            {
+              signal: options.signal,
+              onObserve: options.onObserve,
+              onRequestStart() {
+                modelStarted = Date.now();
+                observe(options, "model", "start");
+              },
+              onContextBudget: options.onContextBudget,
+              checkCount: before.length,
+            },
           ),
         );
-        observe(options, "model", "returned", {
-          durationMs: Math.min(
-            86400000,
-            Math.max(0, Date.now() - modelStarted),
-          ),
-        });
+        if (modelStarted !== undefined)
+          observe(options, "model", "returned", {
+            durationMs: Math.min(
+              86400000,
+              Math.max(0, Date.now() - modelStarted),
+            ),
+          });
         await active(options);
         observe(options, "apply", "start");
         await applyChanges(cwd, generated.changes, safety);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -935,7 +936,7 @@ test("incomplete nodes or slot coverage never produces an authoritative capacity
   });
 });
 
-test("at most three different reads run together while identical requests join", async (t) => {
+test("at most three different reads run together while identical requests join", { timeout: 10000 }, async (t) => {
   let release, admit;
   const held = new Promise((resolve) => {
     release = resolve;
@@ -963,7 +964,14 @@ test("at most three different reads run together while identical requests join",
         assert.fail(`Read returned ${(await read).status} before admission`),
       ),
     ]);
+    const events = channel("healing.jenkins.workspace.join");
+    const joinedRead = new Promise((resolve) => {
+      const onJoin = (operation) => resolve(operation);
+      events.subscribe(onJoin);
+      t.after(() => events.unsubscribe(onJoin));
+    });
     const joined = hub.get(buildsPath);
+    assert.equal(await Promise.race([joinedRead, joined]), "jenkinsBuildsRead");
     const limited = await hub.get(runtimePath + "?view=summary");
     assert.equal(limited.status, 429);
     assert.match(limited.headers.get("retry-after"), /^[1-9]\d*$/);

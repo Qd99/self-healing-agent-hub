@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createWorkerRuntime } from "../apps/healing-worker/src/runtime.mjs";
+import { createModelClient } from "../apps/healing-worker/src/model-client.mjs";
 import { claim, config, memory } from "./fixtures/worker/fixture.mjs";
 import { runCommand } from "../apps/healing-worker/src/process-runner.mjs";
 import { createDockerTransport } from "./fixtures/worker/docker-transport.mjs";
@@ -96,6 +97,44 @@ function moveBase(f) {
   f.claim.task.task.payload.context.source.commitSha =
     f.claim.task.task.payload.context.commitSha;
 }
+test("oversized check output is audited in full and keeps the failure marker and tail at the model", async (t) => {
+  let output;
+  const reports = [];
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    output = JSON.parse(JSON.parse(body).messages[1].content).failures[0]
+      .stderr;
+    const content = JSON.stringify({
+      summary: "Fix value",
+      changes: [{ path: "value.txt", content: "fixed\n" }],
+    });
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const f = await fixture(t, {
+    runCheck: async ({ cwd }) => ({
+      exitCode:
+        (await readFile(join(cwd, "value.txt"), "utf8")) === "fixed\n" ? 0 : 1,
+      stderr:
+        "HEAD" +
+        "中".repeat(20000) +
+        "\nERROR: missing value\n" +
+        "a".repeat(8000) +
+        "TAIL",
+    }),
+    generate: createModelClient({ model: "fixture" }),
+  });
+  await f.engine.diagnose(f.claim, {
+    onContextBudget: (report) => reports.push(report),
+  });
+  assert.deepEqual(
+    reports.map((r) => r.phase),
+    ["started", "compacted"],
+  );
+  assert.ok(reports[0].bytes > 68000);
+  assert.equal(reports[0].oversizedLog, true);
+  assert.ok(output.length <= 8192);
+  assert.match(output, /^HEAD.*ERROR: missing value.*TAIL$/s);
+});
+
 test("exact base, canonical patch and fresh replay produce same files without touching source", async (t) => {
   const f = await fixture(t);
   const d = await f.engine.diagnose(f.claim);
