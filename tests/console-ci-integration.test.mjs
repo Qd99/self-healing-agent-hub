@@ -1901,3 +1901,62 @@ test("management CI routes enforce authentication CSRF and worker separation", a
   assert.equal(response.status, 200);
   assert.equal((await response.json()).outcome, "created");
 });
+
+test("a migrated duplicate-context policy cannot verify an otherwise complete v2 receipt or silently adopt the current policy", async (t) => {
+  let transport = async () => Response.json(build), positiveReads = 0;
+  const localConfig = structuredClone(integrationsConfig);
+  const { service, taskId, rootDir } = await completedFixture(t, {
+    integrationsConfig: localConfig,
+    integrationsFetch: (...args) => transport(...args),
+  });
+  const filename = join(rootDir, ".healing", "console-state.json");
+  const saved = JSON.parse(await readFile(filename, "utf8"));
+  const original = saved.tasks.find((entry) => entry.task.id === taskId);
+  assert.ok(original.verificationPolicy);
+  const readVerified = githubFetch(taskId);
+  transport = async (url, init) => {
+    assert.equal(init?.method ?? "GET", "GET");
+    positiveReads++;
+    return readVerified(url, init);
+  };
+  const positive = await service.verifyResult(taskId, { expectedRevision: original.revision }, manager);
+  assert.equal(positive.verification.status, "passed");
+  assert.ok(positiveReads > 0, "the identical candidate can reach the real verification service with a valid policy");
+  await service.close();
+
+  const legacy = { requiredStatusContexts: ["TESTS", "tests"], trustedStatusCreators: ["ci[bot]"] };
+  const { createHash } = await import("node:crypto");
+  original.verificationPolicy = { ...legacy, policyHash: createHash("sha256").update(JSON.stringify(legacy)).digest("hex") };
+  await writeFile(filename, JSON.stringify(saved));
+  localConfig.githubVerification.requiredStatusContexts = ["replacement-context"];
+  let migrationReads = 0;
+  const open = () => createHealingService({
+    rootDir, integrationsConfig: localConfig, integrationsEnv: { TOKEN: "fixture-read-token" },
+    integrationsFetch: async () => { migrationReads++; throw Error("Unexpected fixture request after migration"); },
+  });
+  let reopened = open();
+  t.after(() => reopened.close());
+  const assertUnavailable = async () => {
+    const snap = await reopened.snapshot(), row = snap.tasks.find((entry) => entry.task.id === taskId);
+    assert.equal(snap.integrations.verification.configured, true, "current verifier is configured");
+    assert.equal(row.status.status, "completed");
+    assert.deepEqual(row.proposal.candidate, original.proposal.candidate);
+    assert.equal(row.proposal.contentHash, original.proposal.contentHash);
+    assert.deepEqual(row.approvalFlow, original.approvalFlow);
+    assert.deepEqual(row.result, original.result);
+    assert.equal(row.deliveryBinding.policyHash, null);
+    assert.equal(row.verification, undefined);
+    await assert.rejects(reopened.verifyResult(taskId, { expectedRevision: row.revision }, manager), { code: "VERIFICATION_UNAVAILABLE" });
+    assert.equal(migrationReads, 0, "an invalid historical policy must be rejected before any transport call");
+  };
+  await assertUnavailable();
+  const ordinary = await reopened.trigger({ type: "ci-failure", title: "Unrelated local fixture", priority: "low" }, manager);
+  assert.ok(ordinary.taskId, "ordinary local task creation still works");
+  const committed = JSON.parse(await readFile(filename, "utf8")).tasks.find((entry) => entry.task.id === taskId);
+  assert.equal(committed.verificationPolicy ?? undefined, undefined);
+  assert.equal(committed.verificationAttempt, undefined);
+  await reopened.close();
+  reopened = open();
+  await assertUnavailable();
+  t.diagnostic(JSON.stringify({ positiveReads, migrationReads }));
+});
