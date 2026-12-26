@@ -37,6 +37,13 @@ const FAILURE_REASONS = new Map([
     ],
   ],
   [
+    "Baseline execution requires manual triage",
+    [
+      "TRIAGE_MANUAL_REQUIRED",
+      "worker.baseline-execution-error.v1: Baseline check execution was abnormal. Manual triage is required. No model was called.",
+    ],
+  ],
+  [
     "Docker check could not start",
     [
       "CHECK_RUNNER_UNAVAILABLE",

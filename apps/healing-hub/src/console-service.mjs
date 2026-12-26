@@ -42,6 +42,7 @@ import {
   member,
   object,
   publicTask,
+  recordRepairTriage,
   requireReconciliation,
   retryAncestors,
   taskFor,
@@ -604,6 +605,7 @@ export function createHealingService({
       at,
       id,
     );
+    recordRepairTriage(state, entry, actor, at, audit);
     return entry;
   }
   function actionOn(state, config, id, action, body, actor, time) {

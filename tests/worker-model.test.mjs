@@ -13,11 +13,13 @@ async function server(t, handler) {
 test("bounded HTTP model request sends selected context and parses strict changes", async (t) => {
   const { createModelClient } =
     await import("../apps/healing-worker/src/model-client.mjs");
+  let messages;
   const endpoint = await server(t, async (req, res) => {
     let data = "";
     for await (const chunk of req) data += chunk;
     assert.equal(req.headers.authorization, "Bearer model-only");
     assert.match(data, /broken/);
+    messages = JSON.parse(data).messages;
     res.end(
       JSON.stringify({
         choices: [
@@ -38,14 +40,26 @@ test("bounded HTTP model request sends selected context and parses strict change
     model: "fixture",
     token: "model-only",
   });
-  assert.deepEqual(
-    await generate({
-      task: { id: "task" },
-      failures: [],
-      context: [{ path: "a", content: "broken" }],
-    }),
-    { summary: "Fix", changes: [{ path: "a", content: "good" }] },
-  );
+  const input = {
+    task: { id: "task" },
+    hubFindings: [{ ruleId: "jenkins.verified-failure.v1" }],
+    findings: [
+      {
+        ruleId: "worker.baseline-reproduced.v1",
+        evidence: { checkId: "test", exitCode: 1 },
+      },
+    ],
+    failures: [{ id: "test", exitCode: 1 }],
+    context: [{ path: "a", content: "broken" }],
+  };
+  assert.deepEqual(await generate(input), {
+    summary: "Fix",
+    changes: [{ path: "a", content: "good" }],
+  });
+  assert.equal(messages[0].role, "system");
+  assert.match(messages[0].content, /do not change.*classification/i);
+  assert.match(messages[0].content, /hubFindings.*findings/);
+  assert.deepEqual(JSON.parse(messages[1].content), input);
 });
 test("reports gateway usage even when the model returns no candidate", async (t) => {
   const { createModelClient } =

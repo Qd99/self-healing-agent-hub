@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { runCommand } from "../apps/healing-worker/src/process-runner.mjs";
+import { createDockerTransport } from "./fixtures/worker/docker-transport.mjs";
 const modulePath = "../apps/healing-worker/src/workspace.mjs";
 async function fixture(t, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), "worker-engine-"));
@@ -178,6 +180,224 @@ test("rejects non-reproducing baseline without asking model", async (t) => {
   await assert.rejects(f.engine.diagnose(f.claim), /reproduce/i);
   assert.equal(called, false);
 });
+test("an admissible long baseline keeps the trace inside the Hub limit", async (t) => {
+  const f = await fixture(t);
+  const ids = Array.from(
+    { length: 16 },
+    (_, i) => "x".repeat(222) + String(i).padStart(2, "0"),
+  );
+  f.claim.context.safety.requiredChecks = ids;
+  f.config.checks.commands = Object.fromEntries(
+    ids.map((id) => [id, ["test"]]),
+  );
+  const result = await f.engine.diagnose(f.claim);
+  assert.ok(result.evidence.beforeState.summary.length <= 4000);
+  assert.deepEqual(
+    JSON.parse(result.evidence.beforeState.summary).map((x) => x.id),
+    ids,
+  );
+  const { readTrace } =
+    await import("../apps/healing-hub/src/console-domain.mjs");
+  assert.equal(readTrace(result.trace)[0].id, "worker.baseline-reproduced.v1");
+});
+
+test("explicit manual, empty or mismatched Hub findings stop before model use", async (t) => {
+  let calls = 0;
+  const f = await fixture(t, {
+    generate: async () => {
+      calls++;
+      throw Error("unexpected model");
+    },
+  });
+  const source = f.claim.task.task.payload.context.source;
+  Object.assign(source, {
+    eventId: "a".repeat(64),
+    buildNumber: 8,
+    result: "FAILURE",
+  });
+  const finding = {
+    ruleId: "jenkins.verified-failure.v1",
+    type: "ci-failure",
+    confidence: "high",
+    repairability: "requires-reproduction",
+    evidence: source,
+  };
+  for (const value of [
+    [],
+    [{ ...finding, confidence: "low", repairability: "manual" }],
+    [{ ...finding, evidence: { ...source, commitSha: "b".repeat(40) } }],
+    [{ ...finding, evidence: { ...source, eventId: "b".repeat(64) } }],
+  ]) {
+    f.claim.task.findings = value;
+    await assert.rejects(f.engine.diagnose(f.claim), /manual triage/);
+  }
+  assert.equal(calls, 0);
+});
+
+test("only failed baseline checks produce findings, with or without Hub triage", async (t) => {
+  const requests = [];
+  const f = await fixture(t, {
+    runCheck: async ({ id, cwd }) => {
+      const baseline =
+        (await readFile(join(cwd, "value.txt"), "utf8")) === "broken\n";
+      const exitCode = baseline ? { lint: 0, test: 1, build: 124 }[id] : 0;
+      return { exitCode, stdout: exitCode ? "failed" : "passing output" };
+    },
+    generate: async (request) => {
+      requests.push(request);
+      return {
+        summary: "Repair value",
+        changes: [{ path: "value.txt", content: "fixed\n" }],
+      };
+    },
+  });
+  f.config.checks.commands = {
+    lint: ["lint"],
+    test: ["test"],
+    build: ["build"],
+  };
+  f.claim.context.safety.requiredChecks = ["lint", "test", "build"];
+  const hub = {
+    ruleId: "jenkins.verified-failure.v1",
+    type: "ci-failure",
+    confidence: "high",
+    repairability: "requires-reproduction",
+    evidence: {
+      eventId: "a".repeat(64),
+      commitSha: f.claim.task.task.payload.context.commitSha,
+      buildNumber: 27,
+      result: "FAILURE",
+    },
+  };
+  Object.assign(f.claim.task.task.payload.context.source, hub.evidence);
+  for (const hubFindings of [[], [hub]]) {
+    if (hubFindings.length)
+      f.claim.task.findings = [
+        {
+          ...hub,
+          internal: "private",
+          evidence: { ...hub.evidence, raw: "private" },
+        },
+      ];
+    const d = await f.engine.diagnose(f.claim);
+    assert.deepEqual(d.evidence.checksPass, ["lint", "test", "build"]);
+    const baseline = [
+      { id: "lint", exitCode: 0 },
+      { id: "test", exitCode: 1 },
+      { id: "build", exitCode: 124 },
+    ];
+    assert.deepEqual(JSON.parse(d.evidence.beforeState.summary), baseline);
+    const request = requests.at(-1);
+    assert.deepEqual(request.hubFindings, hubFindings);
+    assert.deepEqual(
+      request.findings,
+      baseline.slice(1).map(({ id, exitCode }) => ({
+        ruleId: "worker.baseline-reproduced.v1",
+        type: "check-failure",
+        confidence: "high",
+        repairability: "candidate",
+        evidence: { checkId: id, exitCode },
+      })),
+    );
+    assert.deepEqual(
+      request.failures.map((r) => r.id),
+      ["test", "build"],
+    );
+    assert.doesNotMatch(JSON.stringify(request), /passing output|private/);
+  }
+  assert.equal(requests.length, 2);
+});
+
+for (const exitCode of [125, 126, 127, 128, 137, 255]) {
+  test(`baseline exit ${exitCode} overrides a previous failure and stops before generation`, async (t) => {
+    const checked = [];
+    const generate = t.mock.fn();
+    const f = await fixture(t, {
+      generate,
+      runCheck: async ({ id }) => {
+        checked.push(id);
+        return { exitCode: id === "broken" ? 1 : exitCode };
+      },
+    });
+    f.config.checks.commands = { broken: ["a"], abnormal: ["b"], later: ["c"] };
+    f.claim.context.safety.requiredChecks = ["broken", "abnormal", "later"];
+    await assert.rejects(
+      f.engine.diagnose(f.claim),
+      /Baseline execution requires manual triage/,
+    );
+    assert.equal(generate.mock.callCount(), 0);
+    assert.deepEqual(checked, ["broken", "abnormal"]);
+  });
+}
+
+function dockerFixture(t, docker, generate) {
+  return fixture(t, {
+    generate,
+    runCheck: undefined,
+    runCommand: (command, ...args) =>
+      command === "docker"
+        ? docker.runCommand(command, ...args)
+        : runCommand(command, ...args),
+  });
+}
+
+test("Docker baseline reserved exits require manual triage, but launch failures stay distinct", async (t) => {
+  const docker = createDockerTransport();
+  const generate = t.mock.fn();
+  const f = await dockerFixture(t, docker, generate);
+  for (const workloadExitCode of [125, 126, 127, 137]) {
+    docker.control.workloadExitCode = workloadExitCode;
+    await assert.rejects(
+      f.engine.diagnose(f.claim),
+      /Baseline execution requires manual triage/,
+    );
+    assert.equal(docker.containers.size, 0);
+  }
+  for (const control of [
+    { workloadExitCode: 1, startExitCode: 127 },
+    { skipExecution: true, startExitCode: 125 },
+    { createExitCode: 125 },
+  ]) {
+    Object.assign(docker.control, control);
+    await assert.rejects(
+      f.engine.diagnose(f.claim),
+      /Docker check could not start/,
+    );
+    assert.equal(docker.containers.size, 0);
+  }
+  assert.equal(generate.mock.callCount(), 0);
+});
+
+test("a verified reserved Docker candidate exit keeps its original error", async (t) => {
+  const docker = createDockerTransport();
+  docker.control.workloadExitCode = 1;
+  const f = await dockerFixture(t, docker, async () => {
+    docker.control.workloadExitCode = 127;
+    return {
+      summary: "Repair value",
+      changes: [{ path: "value.txt", content: "fixed\n" }],
+    };
+  });
+  await assert.rejects(f.engine.diagnose(f.claim), {
+    message: "Docker check could not start",
+    code: "CHECK_RESERVED_EXIT",
+    exitCode: 127,
+  });
+  assert.equal(docker.containers.size, 0);
+});
+
+test("an abnormal candidate exit still fails candidate verification", async (t) => {
+  let calls = 0;
+  const f = await fixture(t, {
+    runCheck: async () => ({ exitCode: calls++ === 0 ? 1 : 137 }),
+  });
+  await assert.rejects(
+    f.engine.diagnose(f.claim),
+    /Candidate required checks failed/,
+  );
+  assert.equal(calls, 2);
+});
+
 test("checks may not change source files or implant executable Git configuration", async (t) => {
   for (const metadata of [false, true]) {
     const f = await fixture(t, {

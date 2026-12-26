@@ -292,10 +292,14 @@ export function createCheckRunner({ runCommand = defaultRunCommand } = {}) {
         state.ExitCode < 0 ||
         state.ExitCode > 255 ||
         result?.exitCode !== state.ExitCode ||
-        [125, 126, 127].includes(result.exitCode) ||
         container.HostConfig?.RestartPolicy?.Name !== "no"
       )
         throw unavailable();
+      if ([125, 126, 127].includes(state.ExitCode))
+        throw Object.assign(unavailable(), {
+          code: "CHECK_RESERVED_EXIT",
+          exitCode: state.ExitCode,
+        });
       return result;
     } finally {
       // Neither cleanup nor proof queries inherit the cancelled lease signal.

@@ -144,6 +144,17 @@ async function fixture(t, { loseAcks = false, pauseModel = false } = {}) {
         assert.equal(body.response_format.type, "json_object");
         const input = JSON.parse(body.messages[1].content);
         assert.equal(input.task.commitSha, base);
+        assert.equal(
+          input.hubFindings[0].ruleId,
+          "jenkins.verified-failure.v1",
+        );
+        assert.equal(input.hubFindings[0].evidence.commitSha, base);
+        assert.equal(input.hubFindings[0].evidence.buildNumber, 27);
+        assert.equal(input.findings[0].ruleId, "worker.baseline-reproduced.v1");
+        assert.deepEqual(input.findings[0].evidence, {
+          checkId: "node check.mjs",
+          exitCode: 1,
+        });
         assert.equal(input.context[0].content, "export const value = 41;\n");
         modelStarted.resolve();
         if (pauseModel) await modelRelease.promise;
@@ -569,6 +580,9 @@ test("full Jenkins/Git/HTTP/check flow survives lost ACK and restart with exactl
     JSON.stringify({ task, journal: f.journal.get(id) }),
   );
   assert.equal(task.proposal.candidate.baseCommitSha, f.base);
+  assert.ok(
+    task.trace.some((step) => step.id === "worker.baseline-reproduced.v1"),
+  );
   assert.equal(f.journal.get(id).state, "proposal-pending");
   assert.deepEqual(f.checkResults, [1, 0]);
   assert.equal(f.prCreates, 0);

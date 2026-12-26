@@ -86,6 +86,27 @@ test("a model response without changes reports a distinct failure and submits no
   );
   assert.equal(s.sent.at(-1)[1].result.error.code, "MODEL_NO_CANDIDATE");
 });
+test("manual baseline triage completes with a non-retriable failure and no proposal", async () => {
+  const s = setup();
+  s.engine.diagnose = async () => {
+    throw Error("Baseline execution requires manual triage");
+  };
+  assert.deepEqual(await createWorkerRuntime(s.cfg, s).runOnce(), {
+    stopped: true,
+  });
+  assert.deepEqual(
+    s.sent.map(([action]) => action),
+    ["claim", "complete"],
+  );
+  const { result } = s.sent.at(-1)[1];
+  assert.equal(result.success, false);
+  assert.equal(result.action, "failed");
+  assert.equal(result.error.code, "TRIAGE_MANUAL_REQUIRED");
+  assert.equal(result.error.retriable, false);
+  assert.match(result.error.message, /manual/i);
+  assert.match(result.error.message, /worker\.baseline-execution-error\.v1/);
+  assert.deepEqual(result.logs, []);
+});
 test("lost proposal ACK replays the exact saved submission without generation", async () => {
   const s = setup();
   const bodies = [],

@@ -32,6 +32,7 @@ import {
   readEvidence,
   readResult,
   readTrace,
+  recordRepairTriage,
   requiredEvidence,
   retryAncestors,
   taskFor,
@@ -235,6 +236,21 @@ export function createWorkerProtocol({
           let entry;
           for (const candidate of candidates) {
             if (candidate.task.payload.repo !== config.project.repo) continue;
+            if (
+              candidate.task.payload.context.source &&
+              candidate.executionPhase === "diagnose"
+            ) {
+              // Older queued builds have verified provenance but no triage record.
+              if (!candidate.findings)
+                recordRepairTriage(state, candidate, identity, at, audit);
+              if (
+                candidate.findings?.[0]?.repairability !==
+                "requires-reproduction"
+              ) {
+                candidate.revision += 1;
+                continue;
+              }
+            }
             if (
               candidate.executionPhase === "execute" &&
               candidate.proposal?.version === 2 &&
@@ -535,6 +551,12 @@ export function createWorkerProtocol({
         const interrupted = late || entry.cancellationRequested;
         // Interrupted reports record facts only; they never authorize or resume an action.
         if (!interrupted) validateSuccessfulResult(result, entry, lease);
+        const manualTriage =
+          !interrupted &&
+          lease.phase === "diagnose" &&
+          entry.findings &&
+          !result.success &&
+          result.error.code === "TRIAGE_MANUAL_REQUIRED";
         refreshWorker(state, entry, identity, at);
         entry.result = result;
         if (!late) {
@@ -560,6 +582,9 @@ export function createWorkerProtocol({
           entry.status.message =
             "已补录迟到回执，任务终态保持不变，请核对外部操作。";
         }
+        if (manualTriage)
+          entry.status.message =
+            "执行器报告基线检查异常，未生成候选，请人工核对运行环境。";
         if (
           (interrupted && lease.phase === "execute") ||
           (!result.success && lease.phase === "execute") ||
@@ -601,6 +626,7 @@ export function createWorkerProtocol({
             : result.success
               ? "success"
               : "error",
+          manualTriage ? "worker.baseline-execution-error.v1" : undefined,
         );
         return { changed: true, value: response };
       });

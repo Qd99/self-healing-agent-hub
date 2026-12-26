@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHealingService } from "../apps/healing-hub/src/console-service.mjs";
@@ -211,6 +211,190 @@ function githubFetch(id, { failure = false } = {}) {
             : pr,
     );
 }
+const importRequest = { sourceId: "ci", buildNumber: 7 };
+
+test("a verified Jenkins failure is triaged once, retained across restart and attached to retries", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  const created = await service.importJenkinsBuild(importRequest, manager);
+  const { taskId } = created;
+  const expected = [
+    {
+      ruleId: "jenkins.verified-failure.v1",
+      type: "ci-failure",
+      confidence: "high",
+      repairability: "requires-reproduction",
+      evidence: {
+        eventId: created.snapshot.tasks[0].task.payload.context.source.eventId,
+        commitSha: base,
+        buildNumber: 7,
+        result: "FAILURE",
+      },
+    },
+  ];
+  assert.deepEqual(created.snapshot.tasks[0].findings, expected);
+  const duplicate = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(duplicate.taskId, taskId);
+  const decisions = duplicate.snapshot.activity.filter(
+    (e) => e.action === "repair-triage",
+  );
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].ruleId, expected[0].ruleId);
+  assert.equal(decisions[0].taskId, taskId);
+  await service.close();
+  const reopened = createHealingService({ rootDir });
+  t.after(() => reopened.close());
+  const before = (await reopened.snapshot()).tasks[0];
+  assert.deepEqual(before.findings, expected);
+  await reopened.taskAction(
+    taskId,
+    "cancel",
+    { expectedRevision: before.revision },
+    manager,
+  );
+  const original = (await reopened.snapshot()).tasks[0];
+  const retry = await reopened.taskAction(
+    taskId,
+    "retry",
+    { expectedRevision: original.revision },
+    manager,
+  );
+  const leased = await reopened.claim(claim, worker);
+  assert.equal(leased.task.task.id, retry.taskId);
+  assert.deepEqual(leased.task.findings, expected);
+  assert.equal(
+    retry.snapshot.activity.filter((e) => e.action === "repair-triage").length,
+    2,
+  );
+});
+
+test("an ambiguous SCM result gets a manual audit without a repair lease", async (t) => {
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => Response.json({ ...build, actions: [] }),
+  });
+  await assert.rejects(service.importJenkinsBuild(importRequest, manager), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  const snapshot = await service.snapshot();
+  assert.deepEqual(snapshot.tasks, []);
+  assert.equal((await service.claim(claim, worker)).task, null);
+  assert.equal(snapshot.activity[0]?.ruleId, "jenkins.unverified-source.v1");
+  assert.match(snapshot.activity[0].message, /人工/);
+});
+
+test("without reproducible checks, a verified build waits for manual review without model work", async (t) => {
+  const { service, rootDir, config } = await fixture(t);
+  const path = join(rootDir, "configs/healing-config.json");
+  await writeFile(
+    path,
+    JSON.stringify({ ...config, safety: { requiredChecks: [] } }),
+  );
+  const { taskId, snapshot } = await service.importJenkinsBuild(
+    importRequest,
+    manager,
+  );
+  assert.equal((await service.claim(claim, worker)).task, null);
+  const task = snapshot.tasks[0];
+  assert.equal(task.findings[0].confidence, "low");
+  assert.equal(task.findings[0].repairability, "manual");
+  assert.equal(task.result.error.code, "TRIAGE_MANUAL_REQUIRED");
+  assert.match(task.status.message, /人工/);
+  assert.ok(
+    snapshot.activity.some(
+      (e) => e.taskId === taskId && e.ruleId === "jenkins.no-checks.v1",
+    ),
+  );
+  await writeFile(path, JSON.stringify(config));
+  const retry = await service.taskAction(
+    taskId,
+    "retry",
+    { expectedRevision: task.revision },
+    manager,
+  );
+  assert.equal((await service.claim(claim, worker)).task.task.id, retry.taskId);
+});
+
+test("unrelated manual input cannot inject a repair decision or receive the Jenkins lease", async (t) => {
+  const { service } = await fixture(t);
+  const made = await service.trigger(
+    {
+      title: "manual",
+      type: "ci-failure",
+      priority: "high",
+      findings: [{ ruleId: "forged" }],
+      trustedSource: build,
+    },
+    manager,
+  );
+  assert.equal(made.snapshot.tasks[0].findings, undefined);
+  assert.equal((await service.claim(claim, worker)).task, null);
+});
+
+test("a stored decision inconsistent with its verified source cannot authorize a claim", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  await service.importJenkinsBuild(importRequest, manager);
+  await service.close();
+  const path = join(rootDir, ".healing/console-state.json");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  saved.tasks[0].findings = [{ ruleId: "unrelated" }];
+  await writeFile(path, JSON.stringify(saved));
+  const reopened = createHealingService({ rootDir });
+  t.after(() => reopened.close());
+  await assert.rejects(reopened.claim(claim, worker), {
+    code: "STORE_INVALID",
+  });
+});
+
+test("a malformed build action list is audited as missing provenance", async (t) => {
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => Response.json({ ...build, actions: {} }),
+  });
+  await assert.rejects(service.importJenkinsBuild(importRequest, manager), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  assert.equal(
+    (await service.snapshot()).activity[0].ruleId,
+    "jenkins.unverified-source.v1",
+  );
+});
+
+test("a legacy pending build is triaged at claim and abnormal execution keeps its manual reason", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  await service.close();
+  const file = join(rootDir, ".healing/console-state.json");
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  delete saved.tasks[0].findings;
+  saved.activity = saved.activity.filter((e) => e.action !== "repair-triage");
+  await writeFile(file, JSON.stringify(saved));
+  const restored = createHealingService({ rootDir });
+  t.after(() => restored.close());
+  const leased = await restored.claim(claim, worker);
+  assert.equal(leased.task.findings[0].ruleId, "jenkins.verified-failure.v1");
+  const body = {
+    leaseId: leased.lease.id,
+    result: {
+      action: "failed",
+      success: false,
+      error: { code: "TRIAGE_MANUAL_REQUIRED", message: "private output" },
+    },
+  };
+  await restored.complete(taskId, body, worker);
+  await restored.complete(taskId, body, worker);
+  const snapshot = await restored.snapshot();
+  assert.equal(snapshot.tasks[0].status.status, "failed");
+  assert.match(snapshot.tasks[0].status.message, /人工/);
+  assert.equal(
+    snapshot.activity.filter(
+      (e) => e.ruleId === "worker.baseline-execution-error.v1",
+    ).length,
+    1,
+  );
+  assert.equal(
+    JSON.stringify(snapshot.activity).includes("private output"),
+    false,
+  );
+});
+
 test("atomic import, trusted source retention and retry despite changed project", async (t) => {
   const { service, rootDir, config } = await fixture(t);
   const results = await Promise.all([
