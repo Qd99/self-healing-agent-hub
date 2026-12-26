@@ -151,7 +151,14 @@ test("one deterministic pass keeps diagnostics, log edges, sources and all other
   const raw = Buffer.byteLength(originalBody(input));
   const stats = { ...limits, files: 1, failedChecks: 1 };
   const pair = [
-    { ...stats, phase: "started", bytes: raw, tokens: raw, messages: 4 },
+    {
+      ...stats,
+      phase: "started",
+      oversizedLog: true,
+      bytes: raw,
+      tokens: raw,
+      messages: 4,
+    },
     { ...stats, phase: "compacted", bytes, tokens: bytes, messages: 2 },
   ];
   assert.deepEqual(f.reports, [...pair, ...pair]);
@@ -260,6 +267,84 @@ for (const noise of [
   });
 }
 
+for (const [label, lines, cause] of [
+  [
+    "warning prose",
+    [
+      "a.ts:1:1 warning Unexpected console statement",
+      "b.ts:1:1 warning Unexpected console statement",
+      "c.ts:1:1 warning Unexpected console statement",
+      "src/cart.ts(7,2): error TS2322",
+    ],
+    "TS2322",
+  ],
+  [
+    "assertion with a zero expectation",
+    ["AssertionError: expected 0 errors, got 1", " at src/cart.ts:1:1"],
+    "AssertionError",
+  ],
+  [
+    "assertion frames",
+    [
+      "TypeError: null",
+      " at assertValid (src/cart.ts:2:1)",
+      " at assertValid (b.ts:2:1)",
+      " at assertValid (c.ts:2:1)",
+    ],
+    "TypeError: null",
+  ],
+  [
+    "a long reason before the path",
+    ["error TS2322: " + "x".repeat(1000) + " at src/cart.ts:1:1"],
+    "TS2322",
+  ],
+  [
+    "located statistics",
+    [
+      "a.ts:1:1 0 errors",
+      "b.ts:1:1 0 failures",
+      "c.ts:1:1 0 errors",
+      "src/cart.ts(7,2): error TS2322",
+    ],
+    "TS2322",
+  ],
+  [
+    "warnings",
+    [
+      "a.ts:1:1 warning",
+      "b.ts:1:1 warning",
+      "c.ts:1:1 warning",
+      "src/cart.ts(7,2): error TS2322",
+    ],
+    "TS2322",
+  ],
+  [
+    "reason before location",
+    ["error TS2322: wrong type at src/cart.ts(7,2)"],
+    "TS2322",
+  ],
+  [
+    "stack frames",
+    ["TypeError: null", " at src/cart.ts:2:1", " at b.ts:2:1", " at c.ts:2:1"],
+    "TypeError: null",
+  ],
+]) {
+  test(`summary keeps cause and location despite ${label}`, async (t) => {
+    const noise = "中".repeat(4500);
+    const stdout = [noise, ...lines, noise].join("\n");
+    const f = capture(t, { maxInputTokens: 2048, maxMessages: 64 });
+    await f.generate({ failures: [{ ...check, stdout }] }, f);
+    for (const log of [
+      boundedCheckLog(stdout),
+      JSON.parse(JSON.parse(f.bodies[0]).messages[1].content).failures[0]
+        .stdout,
+    ]) {
+      assert.ok(log.includes(cause));
+      assert.ok(log.includes("src/cart.ts"));
+    }
+  });
+}
+
 test("path inference excerpts bound multibyte output and preserve diagnostic context", () => {
   assert.ok(Buffer.byteLength(boundedCheckLog("中".repeat(8000))) <= 8192);
   const detail =
@@ -281,6 +366,18 @@ test("a blocked summary cannot rewrite the original request", async () => {
     /budget exceeded/,
   );
   assert.equal(JSON.stringify(request), body);
+});
+
+test("the single stream trigger is measured in UTF-8 bytes", async (t) => {
+  const f = capture(t);
+  const send = (stdout) => f.generate({ failures: [{ ...check, stdout }] }, f);
+  const exact = "中".repeat(2730) + "ab";
+  assert.equal(Buffer.byteLength(exact), 8192);
+  await send(exact);
+  assert.deepEqual(f.reports, []);
+  await send(exact + "x");
+  assert.equal(f.reports[0]?.oversizedLog, true);
+  assert.equal(f.reports[1]?.phase, "compacted");
 });
 
 test("a single oversized stream below the global threshold is measured before clipping", async (t) => {

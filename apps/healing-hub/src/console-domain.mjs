@@ -284,7 +284,7 @@ export function budgetMessage(started, budget) {
   const reasons = [];
   if (limits.length) reasons.push(`${limits.join("、")} 达到或超过 90%`);
   if (triggers.includes("log"))
-    reasons.push("单个失败日志流超过 8192 个 UTF-16 码元");
+    reasons.push("单个失败日志流超过 8192 个 UTF-8 字节");
   const label = {
     started: "开始压缩",
     compacted: "压缩完成",
@@ -774,7 +774,7 @@ function repairFindings(entry) {
   ];
 }
 
-export function hasRepairBaseline(entry, evidence, expectedFailures) {
+export function hasRepairBaseline(entry, evidence) {
   const source = entry.task.payload.context.source;
   if (!source) return true;
   if (evidence?.beforeState?.commitSha !== source.commitSha) return false;
@@ -800,6 +800,7 @@ export function hasRepairBaseline(entry, evidence, expectedFailures) {
   )
     return false;
   const failures = checks.filter((check) => check.exitCode !== 0).length;
+  const expectedFailures = entry.lease?.contextBudget?.[0].failedChecks;
   return (
     failures > 0 &&
     (expectedFailures === undefined || failures === expectedFailures)
@@ -1008,37 +1009,25 @@ export function validateStoredState(state) {
   });
   const tasksById = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
   if (tasksById.size !== state.tasks.length) invalid();
-  const budgetsByEventId = new Map();
-  const legacyByTaskId = new Map();
+  const pendingBudgets = new Map();
   for (const [id, { lease }] of tasksById) {
-    if (lease?.phase !== "diagnose") continue;
-    const ids = lease.budgetAuditIds;
-    if (ids === undefined) {
-      legacyByTaskId.set(id, lease.contextBudget ?? []);
-      continue;
-    }
-    if (ids.length !== lease.contextBudget?.length) invalid();
-    list(ids, 2, (eventId, index) => {
-      if (!UUID.test(eventId) || budgetsByEventId.has(eventId)) invalid();
-      budgetsByEventId.set(eventId, {
-        taskId: id,
-        budget: lease.contextBudget[index],
-      });
-    });
+    if (lease?.phase === "diagnose")
+      pendingBudgets.set(id, lease.contextBudget?.slice() ?? []);
   }
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
-    // Activity is newest first and older records can be pruned. For leases
-    // predating event IDs, the latest claim bounds the current diagnosis.
-    if (item.action === "running") legacyByTaskId.delete(item.taskId);
-    const match = budgetsByEventId.get(item.id);
+    text(item.action, 120);
+    // Activity is newest first. Only a retained claim proves the entire
+    // diagnosis is still in history; otherwise compare the retained suffix.
+    const reports = pendingBudgets.get(item.taskId);
+    if (reports && item.action === "running") {
+      if (reports.length) invalid();
+      pendingBudgets.delete(item.taskId);
+    }
     if (
-      match &&
-      (match.taskId !== item.taskId ||
-        !isDeepStrictEqual(match.budget, item.contextBudget))
-    )
-      invalid();
-    if (item.contextBudget !== undefined) {
+      item.contextBudget !== undefined ||
+      (reports && item.action.startsWith("context-budget-"))
+    ) {
       const entry = tasksById.get(item.taskId);
       if (
         !entry ||
@@ -1046,15 +1035,10 @@ export function validateStoredState(state) {
       )
         invalid();
       validateBudget(item.contextBudget, entry);
-      const reports = legacyByTaskId.get(item.taskId);
-      if (
-        reports &&
-        !reports.some((report) => isDeepStrictEqual(report, item.contextBudget))
-      )
+      if (reports && !isDeepStrictEqual(reports.pop(), item.contextBudget))
         invalid();
     }
     if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
-    text(item.action, 120);
     text(item.message, 500);
     text(item.actor, 160);
   });

@@ -22,32 +22,37 @@ function summarize(text, limit) {
   const edge = Math.floor(limit / 4);
   const head = excerpt(text, edge);
   const tail = excerpt(text, edge, true);
-  const locations = new Set();
-  const other = new Set();
+  const diagnostics = new Set();
+  const causes = new Set();
+  const frames = new Set();
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*PASS\b/i.test(line)) continue;
     const location = line.match(
-      /(?:^|\s)\S{1,500}\.\w{1,16}(?:\(\d+,\d+\)|:\d+(?::\d+)?)/,
+      /(?:^|[\s(])[^\s()]{1,500}\.\w{1,16}(?:\(\d+,\d+\)|:\d+(?::\d+)?)/,
     );
-    if (location) {
-      locations.add(line.slice(location.index));
-      if (locations.size === 3) break;
-      continue;
-    }
-    if (other.size === 3 || /\b0\s+(?:errors?|failures?)\b/i.test(line))
-      continue;
-    const index = line.search(
-      /error|fail|fatal|exception|assert|expected|panic|错误|失败/i,
-    );
-    if (index < 0) continue;
-    const prefix = excerpt(
-      line.slice(0, index),
-      Math.min(540, limit / 20),
-      true,
-    );
-    other.add(prefix + line.slice(index));
+    // Ignore status counts, not assertions such as "expected 0 errors, got 1".
+    const cause = /^\s*at\s/.test(line)
+      ? -1
+      : line
+          .replace(/\b0\s+(?:errors?|failures?)\b/gi, (value) =>
+            " ".repeat(value.length),
+          )
+          .search(
+            /\b(?:\w*Error|\w*Exception|fail(?:ed|ure)?|fatal|assert|expected|panic)\b|错误|失败/i,
+          );
+    if (cause < 0 && !location) continue;
+    const group = cause < 0 ? frames : location ? diagnostics : causes;
+    if (group.size === 3) continue;
+    const index = location?.index ?? cause;
+    const prefixRoom = Math.min(540, limit / 20);
+    const prefix =
+      cause >= 0 && cause < index
+        ? excerpt(line.slice(cause, index), prefixRoom)
+        : excerpt(line.slice(0, index), prefixRoom, true);
+    group.add(prefix + line.slice(index));
+    if (diagnostics.size === 3) break;
   }
-  const details = [...locations, ...other].slice(0, 3);
+  const details = [...diagnostics, ...causes, ...frames].slice(0, 3);
   if (!details.length) return head + "[truncated]" + tail;
   const room =
     limit -
@@ -103,7 +108,9 @@ export async function prepareModelBody(
   const input = JSON.parse(snapshot.messages[1].content);
   const failures = input.failures ?? [];
   const oversizedLog = failures.some(
-    ({ stdout, stderr }) => stdout?.length > 8192 || stderr?.length > 8192,
+    ({ stdout, stderr }) =>
+      Buffer.byteLength(stdout ?? "") > 8192 ||
+      Buffer.byteLength(stderr ?? "") > 8192,
   );
   if (
     !budgetTriggers({

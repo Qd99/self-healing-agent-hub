@@ -318,8 +318,12 @@ export function createWorkspaceEngine(
       records.push({
         id,
         exitCode: result.exitCode,
-        stdout: String(result.stdout ?? ""),
-        stderr: String(result.stderr ?? ""),
+        ...(phase === "baseline" && result.exitCode !== 0
+          ? {
+              stdout: String(result.stdout ?? ""),
+              stderr: String(result.stderr ?? ""),
+            }
+          : {}),
       });
     }
     return records;

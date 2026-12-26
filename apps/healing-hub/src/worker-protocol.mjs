@@ -446,9 +446,6 @@ export function createWorkerProtocol({
           undefined,
           budget,
         );
-        // Keep the public event IDs on the private lease, never the reverse.
-        if (budget.phase === "started") entry.lease.budgetAuditIds = [];
-        entry.lease.budgetAuditIds?.push(state.activity[0].id);
         return { changed, value };
       });
     },
@@ -522,7 +519,7 @@ export function createWorkerProtocol({
         }
         if (kind === "code-change") requiredEvidence(evidence, entry.safety);
         else diagnosticEvidence(evidence);
-        if (!hasRepairBaseline(entry, evidence, reports?.[0].failedChecks))
+        if (!hasRepairBaseline(entry, evidence))
           fail(
             422,
             "EVIDENCE_REQUIRED",
@@ -655,6 +652,8 @@ export function createWorkerProtocol({
           diagnosticFailure && result.error.code === "TRIAGE_MANUAL_REQUIRED";
         const invalidTriage =
           diagnosticFailure && result.error.code === "TRIAGE_INPUT_INVALID";
+        const reproduced =
+          diagnosticFailure && hasRepairBaseline(entry, result.evidence);
         refreshWorker(state, entry, identity, at);
         entry.result = result;
         if (!late) {
@@ -730,7 +729,7 @@ export function createWorkerProtocol({
             ? "worker.baseline-execution-error.v1"
             : invalidTriage
               ? "worker.invalid-triage-input.v1"
-              : diagnosticFailure && hasRepairBaseline(entry, result.evidence)
+              : reproduced
                 ? "worker.baseline-reproduced.v1"
                 : undefined,
         );

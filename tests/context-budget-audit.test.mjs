@@ -276,6 +276,16 @@ test("manual tasks cannot borrow a Jenkins lease or log their own budget", async
   assert.deepEqual(events(await f.snapshot()), []);
 });
 
+function beforeState(lintExitCode) {
+  return {
+    commitSha: SHA1,
+    summary: JSON.stringify([
+      { id: "lint", exitCode: lintExitCode },
+      { id: "tests", exitCode: 1 },
+    ]),
+  };
+}
+
 function submit(f, lintExitCode = 0) {
   return f.service.proposal(
     f.taskId,
@@ -299,13 +309,7 @@ function submit(f, lintExitCode = 0) {
         },
       ],
       evidence: {
-        beforeState: {
-          commitSha: SHA1,
-          summary: JSON.stringify([
-            { id: "lint", exitCode: lintExitCode },
-            { id: "tests", exitCode: 1 },
-          ]),
-        },
+        beforeState: beforeState(lintExitCode),
         testsRun: ["lint", "tests"],
         checksPass: ["lint", "tests"],
         checksFail: [],
@@ -388,6 +392,29 @@ for (const [name, edit] of [
   ],
   ["lost terminal", (_, lease) => lease.contextBudget.pop()],
   [
+    "lost blocked report and its audit ID together",
+    (state, lease) => {
+      lease.budgetAuditIds ??= events(state).map((event) => event.id);
+      lease.contextBudget.pop();
+      lease.budgetAuditIds.pop();
+    },
+  ],
+  [
+    "lost blocked audit while the claim is still retained",
+    (state) => {
+      state.activity = state.activity.filter(
+        (event) => event.action !== "context-budget-blocked",
+      );
+    },
+  ],
+  [
+    "lost blocked measurements after history trimming",
+    (state) => {
+      state.activity = state.activity.slice(0, 1);
+      delete state.activity[0].contextBudget;
+    },
+  ],
+  [
     "changed terminal after the start was pruned",
     (state, lease) => {
       state.activity = state.activity.slice(0, 1);
@@ -407,6 +434,22 @@ for (const [name, edit] of [
     await assert.rejects(f.snapshot(), { code: "STORE_INVALID" });
   });
 }
+
+test("a legacy lease with audit IDs can finish after the start was pruned", async (t) => {
+  const f = await fixture(t);
+  await f.report(started);
+  await f.restart((state, lease) => {
+    lease.budgetAuditIds = events(state).map((event) => event.id);
+    state.activity = [];
+  });
+  await f.report(blocked);
+  await f.restart();
+  await f.report(blocked);
+  assert.deepEqual(
+    events(await f.snapshot()).map((event) => event.contextBudget),
+    [blocked],
+  );
+});
 
 test("an old lease without audit IDs can finish but cannot lose its budget", async (t) => {
   const f = await fixture(t);
@@ -477,6 +520,43 @@ const failure = (code, retriable = false) => ({
   action: "failed",
   error: { code, retriable },
 });
+
+for (const [budgeted, actual] of [
+  [1, 2],
+  [2, 1],
+  [1, 1],
+  [2, 2],
+]) {
+  test(`failure receipt with ${actual} failed checks and a budget of ${budgeted} preserves the failure and verifies reproduction`, async (t) => {
+    const f = await fixture(t);
+    await f.report({ ...started, failedChecks: budgeted });
+    await f.report({ ...compacted, failedChecks: budgeted });
+    const result = {
+      ...failure("MODEL_NO_CANDIDATE"),
+      evidence: { beforeState: beforeState(actual - 1) },
+    };
+    const send = () =>
+      f.service.complete(f.taskId, { ...f.body, result }, actor);
+    const receipt = await send();
+    await f.restart();
+    assert.deepEqual(await send(), receipt);
+    const {
+      tasks: [task],
+      activity,
+    } = await f.snapshot();
+    assert.equal(task.status.status, "failed");
+    assert.equal(task.result.error.code, result.error.code);
+    assert.deepEqual(
+      task.result.evidence.beforeState,
+      result.evidence.beforeState,
+    );
+    assert.equal(activity[0].action, "failed");
+    assert.equal(
+      activity[0].ruleId === "worker.baseline-reproduced.v1",
+      actual === budgeted,
+    );
+  });
+}
 
 async function cancel(f) {
   const [task] = (await f.snapshot()).tasks;

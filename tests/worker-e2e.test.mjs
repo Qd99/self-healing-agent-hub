@@ -78,7 +78,7 @@ async function fixture(
 import { value } from "./value.mjs";
 assert.equal(process.env.HEALING_MODEL_TOKEN, undefined);
 assert.equal(process.env.HEALING_GITHUB_WRITE_TOKEN, undefined);
-${longLog ? `if (value !== 42) console.log(${JSON.stringify(failureLog)});` : ""}
+${longLog ? `if (value !== 42) console.log(${JSON.stringify(longLog)});` : ""}
 assert.equal(value, 42);
 console.log("fixture check passed");
 `,
@@ -583,8 +583,13 @@ console.log("fixture check passed");
   };
 }
 
-async function runBudgetCase(t, contextBudget, model = "fixture-model-测试") {
-  const f = await fixture(t, { contextBudget, model, longLog: true });
+async function runBudgetCase(
+  t,
+  contextBudget,
+  model = "fixture-model-测试",
+  longLog = failureLog,
+) {
+  const f = await fixture(t, { contextBudget, model, longLog });
   const { taskId } = await f.api.importCiBuild({
     sourceId: "fixture-ci",
     buildNumber: 27,
@@ -652,6 +657,7 @@ function assertBudgetReports(
     });
     assert.deepEqual(budget, {
       phase: budget.phase,
+      ...(index === 0 ? { oversizedLog: true } : {}),
       ...contextBudget,
       tokens: budget.bytes,
       messages: index === 0 ? 3 : 2,
@@ -777,11 +783,26 @@ test("context budget compacts a long failing check once and submits the checked 
   assert.ok(request.bytes <= compacted.maxInputTokens);
 });
 
-test("default context budget sends the same long failure without budget reports", async (t) => {
+test("default budget audits an oversized multibyte stream before generating a candidate", async (t) => {
   const result = await runBudgetCase(t);
   const request = assertCheckedCandidate(result);
+  assert.ok(Buffer.byteLength(failureLog) > 8192 && failureLog.length < 8192);
+  assert.deepEqual(
+    result.reports.map((r) => r.body.budget.phase),
+    ["started", "compacted"],
+  );
+  assert.equal(result.reports[0].body.budget.oversizedLog, true);
+  assert.equal(result.reports[1].body.budget.bytes, request.bytes);
+  assert.ok(result.reports[0].body.budget.bytes > request.bytes);
+  assert.equal(result.activity.length, 2);
+});
+
+test("default context budget sends an in-bounds failure without budget reports", async (t) => {
+  const output = "RAW_CHECK_LOG_测试|".repeat(380);
+  const result = await runBudgetCase(t, undefined, undefined, output);
+  const request = assertCheckedCandidate(result);
   assert.ok(request.bytes > 8192);
-  assert.ok(JSON.stringify(request.body.messages).includes(failureLog));
+  assert.ok(JSON.stringify(request.body.messages).includes(output));
   assert.deepEqual(result.reports, []);
   assert.deepEqual(result.activity, []);
 });

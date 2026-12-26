@@ -42,7 +42,7 @@ Jenkins 诊断领取响应的 `task.findings` 来自服务端校验。Worker 对
 
 触发压缩的 Worker 使用 `POST /api/healing/worker/tasks/:id/context-budget`，携带当前 `leaseId`、`workerId` 和 `budget`。只接受当前 Jenkins 修复任务的有效诊断租约。预算字段包括 `phase`、`maxInputTokens`、`maxMessages`、`tokens`、`messages`、`bytes`、`failedChecks`、`files`。计量与限制见[模型输入预算](healing-worker-guide.md#模型输入预算)。
 
-先提交 `started`，再提交一次 `compacted` 或 `blocked`。单个失败输出流超过 8192 个 UTF-16 码元时，在 `started` 中附加 `oversizedLog: true`，以裁剪前的完整请求计量。响应只含 `taskId` 和 `phase`。同一阶段相同内容重放不会增加操作记录。收到确认后才可请求模型，缺少结束记录或已被阻止的租约无法提交候选。操作记录的 `contextBudget` 保留相应阶段的统计值，禁止传入源码、提示词或日志正文。
+先提交 `started`，再提交一次 `compacted` 或 `blocked`。单个失败输出流超过 8192 个 UTF-8 字节时，在 `started` 中附加 `oversizedLog: true`，以裁剪前的完整请求计量。响应只含 `taskId` 和 `phase`。同一阶段相同内容重放不会增加操作记录。收到确认后才可请求模型，缺少结束记录或已被阻止的租约无法提交候选。操作记录的 `contextBudget` 保留相应阶段的统计值，禁止传入源码、提示词或日志正文。
 
 ## 2. 维持续租与取消
 
