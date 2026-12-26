@@ -3,6 +3,7 @@
  * cancellation-acknowledgment protocol for the Healing Hub control plane.
  */
 import { randomUUID } from "node:crypto";
+import { autoloopOwns } from "./autoloop-dispatch.mjs";
 import {
   MAX_WORKER_RESPONSE_BYTES,
   normalizeCandidateV2,
@@ -139,6 +140,59 @@ function traceOutcome(entry) {
     return "cancelled";
   if (entry.status.status === "failed") return "failed";
   return entry.result.action === "skipped" ? "skipped" : "succeeded";
+}
+
+export function retireWorkerLeases(state, time, { audit, markReconciliation }) {
+  let changed = false;
+  const at = time.toISOString();
+  for (const entry of state.tasks) {
+    const handoff = autoloopOwns(entry.task.type);
+    if (!entry.lease) {
+      const message = "旧文档任务未派发，Worker 路由已停用，需人工处理。";
+      if (handoff && !entry.engineDispatch && entry.status.status === "pending" &&
+          entry.status.message !== message) {
+        entry.status.message = message;
+        entry.revision += 1;
+        changed = true;
+      }
+      continue;
+    }
+    if (!handoff && Date.parse(entry.lease.expiresAt) > time.getTime()) continue;
+    const message = handoff
+      ? "旧 Worker 租约已停止授予新操作，外部执行是否结束未知，请人工核对。"
+      : "执行器租约已过期，执行结果未知；请确认外部变更后再重试。";
+    entry.result = failureResult(entry, handoff ? "OWNER_HANDOFF" : "LEASE_EXPIRED", message, at);
+    entry.status = {
+      ...entry.status,
+      status: "failed",
+      completedAt: at,
+      message,
+    };
+    entry.executionPhase = "done";
+    entry.revision += 1;
+    entry.terminalLease = copy(entry.lease);
+    entry.interruption = handoff ? "owner-handoff" : "lease-expired";
+    if (handoff || entry.lease.phase === "execute")
+      markReconciliation(
+        state,
+        entry,
+        handoff ? message : "执行租约已过期，外部操作结果需要核对。",
+        at,
+        { name: "管理服务" },
+      );
+    delete entry.lease;
+    audit(
+      state,
+      "failed",
+      message,
+      { name: "管理服务" },
+      at,
+      entry.task.id,
+      "error",
+    );
+    changed = true;
+  }
+  return changed;
 }
 
 export function createWorkerProtocol({
@@ -278,6 +332,7 @@ export function createWorkerProtocol({
             .reverse()
             .filter(
               (task) =>
+                !autoloopOwns(task.task.type) &&
                 task.engineId === engineId &&
                 (!task.projectScope || task.projectScope === owner) &&
                 (repo === undefined || task.task.payload.repo === repo) &&

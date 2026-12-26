@@ -974,7 +974,7 @@ export function validateStoredState(state) {
       validateStoredBudget(entry.lease, entry);
     } else if (entry.status.status === "running") invalid();
     if (entry.interruption !== undefined)
-      member(entry.interruption, new Set(["cancelled", "lease-expired"]));
+      member(entry.interruption, new Set(["cancelled", "lease-expired", "owner-handoff"]));
     if (entry.blockedByReconciliation) {
       const blocked = object(entry.blockedByReconciliation);
       if (

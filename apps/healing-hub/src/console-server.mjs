@@ -47,6 +47,7 @@ export function createConsoleServer({
   integrationsConfig,
   integrationsFetch = globalThis.fetch,
   integrationsEnv = process.env,
+  autoloopReport,
 } = {}) {
   const assetRoot = resolve(publicDir);
   const storageRoot = resolve(dataDir);
@@ -59,6 +60,7 @@ export function createConsoleServer({
     integrationsConfig,
     integrationsFetch,
     integrationsEnv,
+    autoloopReport,
     ...(leaseMs === undefined ? {} : { leaseMs }),
   });
   const auth = createConsoleAuth({
