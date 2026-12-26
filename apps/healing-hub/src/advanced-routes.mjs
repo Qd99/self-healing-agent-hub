@@ -37,6 +37,20 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
       json(res,200,value);return true;
     },
     async manager(route,req,res,identity){
+      if(route==="/advanced/trace-quality"){
+        requireMethod(req,"GET");
+        req.resume();
+        const id=new URL(req.url,"http://localhost").searchParams.get("runId");
+        json(res,200,await service.traceQuality.read(await service.advancedProject(),id??undefined));
+        return true;
+      }
+      if(route==="/advanced/trace-quality/merged"){
+        requireMethod(req,"POST");
+        auth.assertWrite(req,identity);
+        const body=await readBody(req);
+        json(res,200,await service.traceQuality.merged(await service.advancedProject(),body,identity.actor));
+        return true;
+      }
       if(route==="/advanced/test-retention"){
         requireMethod(req,"GET");
         req.resume();

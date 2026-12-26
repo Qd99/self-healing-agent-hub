@@ -1,5 +1,6 @@
 import { idempotent, previousRequest } from "./console-requests.mjs";
 import { createAdvancedStore } from "./advanced-store.mjs";
+import { createTraceQuality } from "./trace-quality.mjs";
 import { createWorkbenchService } from "./workbench-service.mjs";
 import { createTestRetention } from "./test-retention-service.mjs";
 import {
@@ -704,7 +705,15 @@ export function createHealingService({
     audit,
     mutate,
   });
+  const traceQuality = createTraceQuality({
+    primary: store,
+    dataDir: dataDir ?? join(root, ".healing"),
+    env: integrationsEnv,
+    clock: now,
+    enabled: advanced.enabled,
+  });
   const workerProtocol = createWorkerProtocol({
+    traceQuality,
     leaseMs,
     integrationsEnv,
     advanced,
@@ -728,6 +737,7 @@ export function createHealingService({
   return {
     advanced,
     testRetention,
+    traceQuality,
     repairPolicy: createRepairPolicyService({
       store,
       loadConfig,
@@ -1176,6 +1186,7 @@ export function createHealingService({
         store.close(),
         advanced.close(),
         testRetention.close(),
+        traceQuality.close(),
       ]);
     },
   };
