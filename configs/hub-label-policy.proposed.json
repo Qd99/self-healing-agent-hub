@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "status": "proposed",
+  "separator": "/",
+  "dimensions": {
+    "type": { "values": ["requirement"], "exclusive": false },
+    "category": { "values": ["feature"], "exclusive": false },
+    "priority": { "values": ["P0", "P1"], "exclusive": true },
+    "status": { "values": ["待评审", "待开发"], "exclusive": true },
+    "review": { "values": ["未评审", "待补充", "已通过"], "exclusive": false },
+    "source": { "values": ["user", "research"], "exclusive": false },
+    "risk": { "values": ["high"], "exclusive": false },
+    "module": { "values": ["jenkins", "review", "github"], "exclusive": false },
+    "agent": { "values": ["auto-dev"], "exclusive": false }
+  },
+  "aliases": {
+    "module:jenkins": "module/jenkins",
+    "priority:P0": "priority/P0",
+    "risk:high": "risk/high",
+    "source:research": "source/research"
+  },
+  "ambiguous": [
+    "type:architecture",
+    "status:proposed",
+    "review:passed",
+    "agent:auto-dev"
+  ],
+  "evidence": [
+    {
+      "source": "https://github.com/Qd99/self-healing-agent-hub/issues/44",
+      "basis": "正文记录2026-12-14的四组同值分隔符差异；type:architecture和status:proposed未建立等价。P1来自2026-12-19优先级文字。历史报告不是当前仓库清单。"
+    },
+    {
+      "source": "https://github.com/Qd99/self-healing-agent-hub/issues/5",
+      "basis": "2026-11-24需求及历史评审文字列举其余slash名称并区分生命周期、需求评审与授权；不能据此批准迁移或独立授权。"
+    }
+  ]
+}
