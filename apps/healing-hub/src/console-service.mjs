@@ -874,12 +874,14 @@ export function createHealingService({
     },
     reconcile(id, body, actor) {
       return mutate(actor, (state, config, identity, time) => {
-        const reportScope = state.tasks.find((entry) => entry.task.id === id)?.engineDispatch?.projectScope;
-        if (reportScope !== undefined && reportScope !== projectOf(config.project))
-          conflict("报告核对不属于当前项目。");
-        const message = reportScope === undefined
-          ? "核对结论已保存，可按实际情况重新尝试。"
-          : "核对结论已保存；只读报告仍不可重派，待后续核验。";
+        const target = state.tasks.find((entry) => entry.task.id === id);
+        const docTask = autoloopOwns(target?.task.type);
+        const docScope = docTask ? target.projectScope : undefined;
+        if (docTask && docScope !== projectOf(config.project))
+          conflict("文档任务核对不属于当前项目。");
+        const message = docTask
+          ? `核对结论已保存；${target.engineDispatch ? "只读报告" : "旧文档任务"}仍不可重派，待后续核验。`
+          : "核对结论已保存，可按实际情况重新尝试。";
         const response = idempotent(state, `reconcile:${id}`, body, identity, () => {
           const entry = taskFor(state, id);
           checkRevision(body.expectedRevision, entry.revision);
@@ -931,8 +933,8 @@ export function createHealingService({
               message,
             },
           };
-        }, reportScope);
-        if (reportScope !== undefined) response.value.message = message;
+        }, docScope);
+        if (docTask) response.value.message = message;
         return response;
       });
     },

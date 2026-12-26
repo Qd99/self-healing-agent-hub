@@ -675,3 +675,148 @@ test("an ACK write failure recovers only the abandoned intent in a healthy live 
   assert.equal((await h.call("/tasks/" + a.task.id + "/retry", { expectedRevision: row.revision, requestId: randomUUID() })).status, 409);
   assert.equal(h.posted.length, 3);
 });
+
+async function retiredLegacyDocs(h) {
+  const ids = [], leases = [];
+  for (let n = 0; n < 2; n++) {
+    const id = requireCreated(await h.trigger(request({ type: "lint-error", title: "旧 Worker 文档 " + n })));
+    const claim = await h.claim("fast", "prior-doc-worker-" + n);
+    assert.equal(claim.body.task.task.id, id);
+    ids.push(id); leases.push(claim.body.lease.id);
+  }
+  await h.close();
+  const old = await h.state();
+  for (const id of ids) {
+    const row = find(old, id);
+    row.task.type = "doc-outdated";
+    row.routingRule = rule("doc-outdated", legacy);
+  }
+  await writeFile(h.statePath, JSON.stringify(old));
+  await h.open();
+  const retired = await h.state();
+  for (let n = 0; n < ids.length; n++) {
+    const row = find(retired, ids[n]);
+    assert.equal(row.reconciliation.status, "required");
+    assert.equal(row.status.status, "failed");
+    assert.equal(row.terminalLease.id, leases[n]);
+    assert.equal(row.interruption, "owner-handoff");
+    assert.equal(row.lease, undefined);
+    assert.equal(row.engineDispatch, undefined);
+    assert.equal(row.projectScope, JSON.stringify([project.id, project.repo]));
+  }
+  return ids;
+}
+
+test("legacy retired doc reconciliation binds project before a new request or an old successful replay", async (t) => {
+  const h = await fixture(t);
+  const [first, pending] = await retiredLegacyDocs(h);
+  const body = reconcileBody(find(await h.snapshot(), first));
+  const same = await h.call("/tasks/" + first + "/reconcile", body);
+  assert.equal(same.status, 200);
+  const recorded = find(await h.state(), first);
+  assert.equal(recorded.reconciliation.status, "resolved");
+  assert.equal(recorded.engineDispatch, undefined);
+  assert.equal((await h.call("/tasks/" + first + "/retry", { expectedRevision: recorded.revision, requestId: randomUUID() })).status, 409);
+  await h.close();
+  const old = await h.state();
+  const cached = old.requests.find((item) => item.id === body.requestId && item.command === "reconcile:" + first);
+  assert.ok(cached);
+  delete cached.replayKey;
+  cached.result.message = "核对结论已保存，可按实际情况重新尝试。";
+  await writeFile(h.statePath, JSON.stringify(old));
+  await h.open();
+  const beforeSameReplay = await h.state();
+  const sameReplay = await h.call("/tasks/" + first + "/reconcile", body);
+  assert.equal(sameReplay.status, 200);
+  assert.equal(sameReplay.body.taskId, first);
+  assert.deepEqual(await h.state(), beforeSameReplay);
+  await h.close(); await h.switchProject("project-b"); await h.open();
+  const current = await h.snapshot();
+  assert.equal(current.project.id, "project-b");
+  assert.equal(current.project.repo, project.repo);
+  const before = await h.state();
+  const replay = await h.call("/tasks/" + first + "/reconcile", body);
+  const mutation = await h.call("/tasks/" + pending + "/reconcile", reconcileBody(find(before, pending)));
+  const after = await h.state();
+  assert.equal(h.posted.length, 0);
+
+  assert.deepEqual([replay.status, mutation.status], [409, 409]);
+  for (const denied of [replay, mutation])
+    assert.ok(!JSON.stringify(denied.body).includes(first) && !JSON.stringify(denied.body).includes(pending));
+  assert.deepEqual(after, before, "foreign reconciliation cannot change legacy state");
+  for (const allowed of [same, sameReplay]) {
+    assert.doesNotMatch(allowed.body.message, /可按实际情况重新尝试|可以重新(?:派发|尝试|重试)/);
+    assert.match(allowed.body.message, /(?:不(?:可|能|会|得|允许)|不得|禁止|不能|仍无|尚无).*(?:重派|重试|重新派发|重新尝试)/);
+  }
+});
+
+test("legacy doc reconciliation without a trusted project scope cannot use the current repository or old replay as authorization", async (t) => {
+  const h = await fixture(t);
+  const [first, pending] = await retiredLegacyDocs(h);
+  const oldRequest = reconcileBody(find(await h.snapshot(), first));
+  assert.equal((await h.call("/tasks/" + first + "/reconcile", oldRequest)).status, 200);
+  await h.close();
+  const old = await h.state();
+  for (const id of [first, pending]) delete find(old, id).projectScope;
+  const cached = old.requests.find((item) => item.id === oldRequest.requestId && item.command === "reconcile:" + first);
+  assert.ok(cached);
+  delete cached.replayKey;
+  await writeFile(h.statePath, JSON.stringify(old));
+  await h.open();
+  const initial = await h.state();
+  const results = [];
+  for (const projectId of [project.id, "project-b"]) {
+    if (projectId !== project.id) {
+      await h.close(); await h.switchProject(projectId); await h.open();
+    }
+    assert.equal((await h.snapshot()).project.repo, project.repo);
+    const before = await h.state();
+    const replay = await h.call("/tasks/" + first + "/reconcile", oldRequest);
+    const mutation = await h.call("/tasks/" + pending + "/reconcile", reconcileBody(find(initial, pending)));
+    const after = await h.state();
+    results.push({ replay, mutation, before, after });
+  }
+  assert.equal(h.posted.length, 0);
+  for (const { replay, mutation, before, after } of results) {
+    assert.deepEqual([replay.status, mutation.status], [409, 409]);
+    assert.ok(!JSON.stringify(replay.body).includes(first) && !JSON.stringify(mutation.body).includes(pending));
+    assert.deepEqual(after, before);
+  }
+});
+
+test("unknown ACK boundary records one previously missing sequence but ignores later identical or conflicting ACKs", async (t) => {
+  const { createAutoloopDispatch, validateAutoloopDispatches } = await import("../apps/healing-hub/src/autoloop-dispatch.mjs");
+  const h = await fixture(t, { postEvent: (_obs, n) => n === 1 ? ack(240, { routed: ["other-rule"] }) : null });
+  const known = requireCreated(await h.trigger(request({ title: "未知但已有序号" })));
+  const missing = requireCreated(await h.trigger(request({ title: "未知尚无序号" })));
+  const state = await h.state();
+  const service = createAutoloopDispatch(undefined, {
+    audit: () => assert.fail("late ACK must not append a new audit"),
+    markReconciliation: () => assert.fail("late ACK must not rewrite reconciliation"),
+  });
+  const deliver = (row, event, duplicate = false) => service.acknowledge(
+    state, project, service.ticket(row), { event, duplicate, routing: "received" },
+    { name: "fixture" }, "2026-12-27T00:00:00.000Z",
+  );
+  const noSeq = find(state, missing);
+  assert.equal(noSeq.engineDispatch.mappingStatus, "unknown");
+  assert.equal(noSeq.engineDispatch.sourceSeq, null);
+  const oldRevision = noSeq.revision;
+  const oldReconciliation = structuredClone(noSeq.reconciliation);
+  assert.equal(deliver(noSeq, 241), true, "retain the first valid late source fact");
+  assert.equal(noSeq.engineDispatch.sourceSeq, 241);
+  assert.equal(noSeq.engineDispatch.mappingStatus, "unknown");
+  assert.equal(noSeq.status.status, "failed");
+  assert.deepEqual(noSeq.reconciliation, oldReconciliation);
+  assert.equal(noSeq.revision, oldRevision + 1);
+  validateAutoloopDispatches(state);
+  const before = structuredClone(state);
+  for (const id of [known, missing]) {
+    const row = find(state, id), seq = row.engineDispatch.sourceSeq;
+    assert.equal(deliver(row, seq, true), false);
+    assert.equal(deliver(row, 999), false);
+  }
+  assert.deepEqual(state, before, "no new revision, receipt, or state once source sequence is known");
+  validateAutoloopDispatches(state);
+  assert.equal(h.posted.length, 2);
+});

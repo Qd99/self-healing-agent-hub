@@ -245,12 +245,12 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
       const expected = ticket.mapping;
       const entry = state.tasks.find((item) => item.task.id === expected.taskId);
       const m = entry?.engineDispatch;
-      if (!sameDispatch(m, expected) || !["intent", "unknown"].includes(m.mappingStatus))
-        return false;
+      if (!sameDispatch(m, expected) || !["intent", "unknown"].includes(m.mappingStatus) ||
+          m.sourceSeq !== null) return false;
       const collision = ack && mappings(state).some((item) => item !== entry &&
         item.engineDispatch.sourceId === m.sourceId && item.engineDispatch.sourceSeq === ack.event);
       if (projectOf(project) !== m.projectScope || collision) ack = null;
-      if (ack && m.sourceSeq === null) {
+      if (ack) {
         m.sourceSeq = ack.event;
         m.lastAck = { ...ack, receivedAt: at };
       }
