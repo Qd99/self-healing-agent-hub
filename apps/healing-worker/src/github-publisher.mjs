@@ -1,5 +1,10 @@
 import { isDeepStrictEqual as same } from "node:util";
 import { repairBranchFor } from "../../../packages/framework/src/candidate.mjs";
+import {
+  assertFiles,
+  assertRepairScope,
+  assertSamePolicy,
+} from "./repair-scope.mjs";
 import { boundedJson } from "./hub-client.mjs";
 const validSha = (value) => {
   if (!/^[a-f0-9]{40}$/.test(value ?? ""))
@@ -159,6 +164,8 @@ export function createGitHubPublisher(config, { fetchImpl = fetch } = {}) {
     assertActive,
     signal,
   }) {
+    const policy = structuredClone(claim.context?.safety?.repairPolicy);
+    assertRepairScope(config, claim, { publish: true, prepared });
     if (!config.publish.enabled) throw Error("GitHub publication disabled");
     const d = details(claim);
     if (!same(prepared.candidate, claim.task.proposal.candidate))
@@ -213,6 +220,9 @@ export function createGitHubPublisher(config, { fetchImpl = fetch } = {}) {
     };
     const write = async (path, body, confirm, checkBase = false) => {
       if (firstWrite || checkBase) await assertBase();
+      assertSamePolicy(policy, claim.context?.safety?.repairPolicy);
+      assertRepairScope(config, claim, { publish: true, prepared });
+      if (Array.isArray(body.tree)) assertFiles(policy, body.tree);
       await onProgress({
         intent: {
           method: "POST",

@@ -168,6 +168,19 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      if (route === "/repair-policy") {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await service.repairPolicy.read());
+        return;
+      }
+      if (route === "/repair-policy/propose" || route === "/repair-policy/decision") {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        const operation = route.endsWith("/propose") ? "propose" : "decide";
+        json(response, 200, await service.repairPolicy[operation](await readBody(request), identity.actor));
+        return;
+      }
       if(await advancedRoutes.manager(route,request,response,identity))return;
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);

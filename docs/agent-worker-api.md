@@ -40,6 +40,10 @@ engineId 必须是服务端已配置引擎，目前配置投影支持 `fast` 和
 
 Jenkins 诊断领取响应的 `task.findings` 来自服务端校验。Worker 对照来源事件、构建号与提交校验该结论，明确为空、低置信度或不匹配时停止。旧 Hub 省略字段时仍需本机复现，基线全绿不会请求模型。具体分诊规则见[运行指南](healing-worker-guide.md#自动修复前的故障分诊)。
 
+### 受管项目修复范围
+
+接入[修复策略审批](healing-worker-guide.md#审批-jenkins-修复范围)后，Jenkins 领取请求还须提供 `sourceKinds: ["jenkins"]`、`repairPolicyVersion: 1` 及明确的 `repo` 和 `branch`。未获批或目标不符时返回 `task: null` 和 `reason: "REPAIR_SCOPE_DENIED"`。成功领取后，执行器须在操作前校验 `context.safety.repairPolicy` 中的版本、目标、检查和准备步骤摘要、文件范围与发布授权。不得忽略格式错误的策略。执行器越界时发送不可重试的失败回执，使用 `REPAIR_SCOPE_DENIED`，不得回传原始参数。Hub 对不符合修复范围的候选返回 HTTP 422 并记录审计。
+
 ### 诊断阶段的上下文预算
 
 触发压缩的 Worker 使用 `POST /api/healing/worker/tasks/:id/context-budget`，携带当前 `leaseId`、`workerId` 和 `budget`。只接受当前 Jenkins 修复任务的有效诊断租约。预算字段包括 `phase`、`maxInputTokens`、`maxMessages`、`tokens`、`messages`、`bytes`、`failedChecks`、`files`。计量与限制见[模型输入预算](healing-worker-guide.md#模型输入预算)。

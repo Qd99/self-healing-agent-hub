@@ -3,9 +3,10 @@ import {
   normalizeCandidateSummaryV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
+import { assertEdit } from "./repair-scope.mjs";
 import { prepareModelBody } from "./context-budget.mjs";
 export const MAX_MODEL_BYTES = 256 * 1024;
-export function validateGeneration(value) {
+export function validateGeneration(value, repairPolicy) {
   if (
     !value ||
     typeof value !== "object" ||
@@ -27,7 +28,9 @@ export function validateGeneration(value) {
       (change.content !== null && typeof change.content !== "string")
     )
       throw new Error("Invalid structured model change");
-    if (isProtectedEditPath(change.path)) throw new Error("Protected file path");
+    assertEdit(repairPolicy, change.path);
+    if (isProtectedEditPath(change.path))
+      throw new Error("Protected file path");
     validateCandidatePathV2(change.path);
   }
   if (Buffer.byteLength(JSON.stringify(value)) > MAX_MODEL_BYTES)
@@ -35,9 +38,22 @@ export function validateGeneration(value) {
   return { ...value, summary: normalizeCandidateSummaryV2(value.summary) };
 }
 export function createModelClient(config) {
-  return async (input, { signal, onObserve, onContextBudget, checkCount, onRequestStart } = {}) => {
+  return async (
+    input,
+    {
+      signal,
+      onObserve,
+      onContextBudget,
+      checkCount,
+      onRequestStart,
+      repairPolicy,
+    } = {},
+  ) => {
     signal?.throwIfAborted();
-    if (input.findings !== undefined && (!Array.isArray(input.findings) || !input.findings.length))
+    if (
+      input.findings !== undefined &&
+      (!Array.isArray(input.findings) || !input.findings.length)
+    )
       throw new Error("Missing reproduction findings");
     const request = {
       model: config.model,
@@ -89,14 +105,26 @@ export function createModelClient(config) {
       }
       const envelope = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const content = JSON.parse(envelope.choices?.[0]?.message?.content);
-      const usage={};
-      for(const [key,value] of Object.entries({input:envelope.usage?.prompt_tokens,output:envelope.usage?.completion_tokens,cached:envelope.usage?.prompt_tokens_details?.cached_tokens,total:envelope.usage?.total_tokens})){
-        if(Number.isSafeInteger(value)&&value>=0&&value<=1e9)usage[key]=value;
+      const usage = {};
+      for (const [key, value] of Object.entries({
+        input: envelope.usage?.prompt_tokens,
+        output: envelope.usage?.completion_tokens,
+        cached: envelope.usage?.prompt_tokens_details?.cached_tokens,
+        total: envelope.usage?.total_tokens,
+      })) {
+        if (Number.isSafeInteger(value) && value >= 0 && value <= 1e9)
+          usage[key] = value;
       }
       // Report gateway usage before candidate validation so a refused response
       // still records what the call cost.
-      if(Object.keys(usage).length){try{onObserve?.("model-usage","observed",{usage});}catch{/* best effort */}}
-      return validateGeneration(content);
+      if (Object.keys(usage).length) {
+        try {
+          onObserve?.("model-usage", "observed", { usage });
+        } catch {
+          /* best effort */
+        }
+      }
+      return validateGeneration(content, repairPolicy);
     } catch (error) {
       if (controller.signal.aborted)
         throw new Error("Model request aborted or timed out");

@@ -1,3 +1,4 @@
+import { workerCommands } from "../../../packages/framework/src/repair-policy.mjs";
 import { readFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
@@ -21,6 +22,7 @@ function object(value, keys, name) {
 function text(v, n) {
   if (
     typeof v !== "string" ||
+    !v.isWellFormed() ||
     !v.trim() ||
     v.length > 4096 ||
     [...v].some((c) => c.charCodeAt(0) < 32)
@@ -141,7 +143,8 @@ export function resolveConfig(
     )
   )
     fail("model.contextPaths");
-  if (!/^\S+@sha256:[a-f0-9]{64}$/.test(c.checks.image)) fail("checks.image");
+  if (!/^\S+@sha256:[a-f0-9]{64}$/.test(text(c.checks.image, "checks.image")))
+    fail("checks.image");
   if (
     !c.checks.commands ||
     typeof c.checks.commands !== "object" ||
@@ -170,7 +173,9 @@ export function resolveConfig(
     argv.forEach((x) => text(x, "checks.prepare.argv"));
     if (
       c.checks.prepare.image !== undefined &&
-      !/^\S+@sha256:[a-f0-9]{64}$/.test(c.checks.prepare.image)
+      !/^\S+@sha256:[a-f0-9]{64}$/.test(
+        text(c.checks.prepare.image, "checks.prepare.image"),
+      )
     )
       fail("checks.prepare.image");
     c.checks.prepare.timeoutMs = number(
@@ -256,6 +261,7 @@ export function parseArgs(args) {
 export function readiness(config) {
   return {
     valid: true,
+    repairCommands: workerCommands(config),
     workerId: config.workerId,
     engineId: config.engineId,
     repository: config.repository.fullName,
