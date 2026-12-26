@@ -713,6 +713,36 @@ export function recordRepairTriage(state, entry, actor, at, audit) {
   );
 }
 
+export function triggerFingerprint({ sourceId, eventId, commitSha, result }) {
+  return commandFingerprint("jenkins.failure.v1", {
+    sourceId,
+    eventId,
+    commitSha,
+    result,
+  });
+}
+
+function validateTrigger(entry, originalEvents) {
+  const { source, retryOf } = entry.task.payload.context;
+  if (!source || retryOf) {
+    if (entry.triggerEvent !== undefined) invalid();
+    return;
+  }
+  if (originalEvents.has(source.eventId)) invalid();
+  originalEvents.add(source.eventId);
+  if (entry.triggerEvent === undefined) return;
+  const event = object(entry.triggerEvent);
+  if (
+    Object.keys(event).length !== 4 ||
+    event.fingerprint !== triggerFingerprint(source) ||
+    integer(event.count) < 1 ||
+    event.firstSeenAt !== source.observedAt ||
+    typeof event.lastSeenAt !== "string" ||
+    !(Date.parse(event.lastSeenAt) >= Date.parse(event.firstSeenAt))
+  )
+    invalid();
+}
+
 export function validateStoredState(state) {
   object(state);
   validateWorkbenchRecords(state.workbenchRecords);
@@ -721,6 +751,14 @@ export function validateStoredState(state) {
   object(state.configRevisions);
   integer(state.configRevisions.rules);
   integer(state.configRevisions.monitoring);
+  const originalEvents = new Set();
+  if (state.jenkinsRecoveries !== undefined) {
+    for (const [scope, build] of Object.entries(
+      object(state.jenkinsRecoveries),
+    )) {
+      if (!/^[a-f0-9]{64}$/.test(scope) || integer(build) < 1) invalid();
+    }
+  }
   list(state.tasks, MAX_TASKS, (entry) => {
     object(entry);
     if (!UUID.test(entry.task?.id)) invalid();
@@ -755,6 +793,7 @@ export function validateStoredState(state) {
       integer(source.buildNumber);
       if (source.buildNumber < 1) invalid();
     }
+    validateTrigger(entry, originalEvents);
     if (
       entry.verificationPolicy &&
       normalizeVerificationPolicy(entry.verificationPolicy)?.policyHash !==
@@ -942,6 +981,7 @@ export function publicTask(entry) {
     title: entry.title,
     engineId: entry.engineId,
     ...(entry.findings ? { findings: copy(entry.findings) } : {}),
+    ...(entry.triggerEvent ? { triggerEvent: copy(entry.triggerEvent) } : {}),
     status: copy(entry.status),
     trace: copy(entry.trace),
     diff: copy(entry.diff),

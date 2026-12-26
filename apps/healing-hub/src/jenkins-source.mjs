@@ -14,6 +14,10 @@ const bad = () => {
 const sha = (value) =>
   typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
 
+export function expiredBuild(completedAtMs, now) {
+  return completedAtMs !== undefined && now - completedAtMs > 24 * 60 * 60 * 1000;
+}
+
 function verifiedGitCommit(build, config, buildNumber) {
   if (!Array.isArray(build.actions)) bad();
   const actions = build.actions.filter(
@@ -126,6 +130,16 @@ export function createJenkinsSource(
   const readerFor = (headers, budget = timeoutMs, classifyHttpStatus = false) => createJsonReader({
     fetchImpl, origin: new URL(jobUrl).origin, headers, timeoutMs: budget, classifyHttpStatus,
   });
+  async function readJobBuild(reader, field) {
+    const tree = encodeURIComponent(`${field}[number,building,result]`);
+    const { data } = await reader.get(`${jobUrl}api/json?tree=${tree}`);
+    const build = data?.[field];
+    if (build === null) return null;
+    if (build?.building !== false || !Number.isSafeInteger(build.number) ||
+      build.number < 1 || !jenkinsBuildResults.includes(build.result))
+      throw upstreamError();
+    return build;
+  }
   return {
     sourceFingerprint,
     workspaceConnection(project) {
@@ -159,13 +173,8 @@ export function createJenkinsSource(
       return runRead(readScope(project, headers), async () => {
         const reader = readerFor(headers, timeoutMs ?? 5000);
         try {
-          const tree = encodeURIComponent("lastCompletedBuild[number,building,result]");
-          const { data: summary } = await reader.get(`${jobUrl}api/json?tree=${tree}`);
-          const build = summary?.lastCompletedBuild;
+          const build = await readJobBuild(reader, "lastCompletedBuild");
           if (build === null) return { ...binding, state: "no-build", jobName };
-          if (build?.building !== false || !Number.isSafeInteger(build.number) ||
-            build.number < 1 || !jenkinsBuildResults.includes(build.result))
-            throw upstreamError();
           const { data: run } = await reader.get(`${jobUrl}${build.number}/wfapi/describe`);
           if ((run?.id !== build.number && run?.id !== String(build.number)) ||
             !Array.isArray(run.stages) || run.stages.length > maxJenkinsStages)
@@ -212,13 +221,8 @@ export function createJenkinsSource(
             "BUILD_RUNNING",
             "构建仍在运行，请完成后再导入。",
           );
-        if (b.result !== "FAILURE") {
-          if (
-            !["SUCCESS", "UNSTABLE", "ABORTED", "NOT_BUILT"].includes(b.result)
-          )
-            bad();
-          return { outcome: "ignored" };
-        }
+        if (!jenkinsBuildResults.includes(b.result)) bad();
+        if (b.result !== "FAILURE") return { outcome: "ignored", result: b.result };
         const commitSha = verifiedGitCommit(b, config, buildNumber);
         const eventId = createHash("sha256")
           .update(
@@ -230,7 +234,8 @@ export function createJenkinsSource(
             }),
           )
           .digest("hex");
-        return {
+        const observedAt = new Date(clock());
+        const read = {
           outcome: "created",
           source: {
             kind: "jenkins",
@@ -244,8 +249,28 @@ export function createJenkinsSource(
             branch: config.branch,
             commitSha,
             result: "FAILURE",
-            observedAt: new Date(clock()).toISOString(),
+            observedAt: observedAt.toISOString(),
           },
+        };
+        const { timestamp, duration = 0 } = b;
+        if (timestamp === undefined) return read;
+        if (
+          !Number.isSafeInteger(timestamp) || timestamp < 0 ||
+          !Number.isSafeInteger(duration) || duration < 0
+        )
+          throw upstreamError();
+        const completedAtMs = timestamp + duration;
+        if (completedAtMs > observedAt.getTime()) throw upstreamError();
+        if (expiredBuild(completedAtMs, observedAt.getTime()))
+          return { ...read, completedAtMs, recoveredBy: null };
+        // Jenkins lastSuccessfulBuild also accepts UNSTABLE.
+        const last = await readJobBuild(reader, "lastStableBuild");
+        if (last && (last.result !== "SUCCESS" || last.number === buildNumber))
+          throw upstreamError();
+        return {
+          ...read,
+          completedAtMs,
+          recoveredBy: last && last.number > buildNumber ? last.number : null,
         };
       } finally {
         reader.close();

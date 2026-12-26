@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export class HealingError extends Error {
   constructor(status, code, message) {
@@ -12,9 +13,10 @@ export class HealingError extends Error {
 
 const failure = (code, message) => new HealingError(503, code, message);
 
-/** One process owns the file until close(); every mutation commits as one document. */
+/** By default the lock lasts until close(); shared stores lock each operation. */
 export function createConsoleStore({
   dataDir,
+  sharedState = false,
   initialState,
   validate,
   migrate = () => {},
@@ -24,7 +26,6 @@ export function createConsoleStore({
   const directory = resolve(dataDir);
   const filename = join(directory, "console-state.json");
   const lockPath = join(directory, "console-state.lock");
-  const owner = randomUUID();
   let lock;
   let state;
   let initialization;
@@ -41,52 +42,90 @@ export function createConsoleStore({
     };
   }
 
-  async function releaseLock() {
-    if (!lock) return;
-    const held = lock;
-    lock = undefined;
-    try {
-      const metadata = JSON.parse(await readFile(lockPath, "utf8"));
-      if (metadata.owner === owner) await unlink(lockPath);
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        await held.close();
-        throw failure("STORE_CLOSE_ERROR", "无法释放状态文件锁。");
+  async function acquireLock() {
+    const deadline = performance.now() + 2000;
+    for (;;) {
+      try {
+        lock = { handle: await open(lockPath, "wx", 0o600) };
+        break;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        if (!sharedState || performance.now() >= deadline)
+          throw failure(
+            "STORE_LOCKED",
+            "状态目录已被其他服务锁定。若上次进程异常退出，请确认其已停止后再移除锁文件。",
+          );
+        await delay(10);
       }
     }
-    await held.close();
+    const owner = randomUUID();
+    await lock.handle.writeFile(JSON.stringify({ owner, pid: process.pid }));
+    lock.owner = owner;
+    await lock.handle.sync();
+  }
+
+  async function assertLock() {
+    try {
+      const held = await lock.handle.stat({ bigint: true });
+      const current = await lstat(lockPath, { bigint: true });
+      if (held.dev === current.dev && held.ino === current.ino) {
+        // A failed metadata write can only be cleaned up by file identity.
+        if (lock.owner === undefined) return;
+        const metadata = JSON.parse(await readFile(lockPath, "utf8"));
+        if (metadata?.owner === lock.owner) return;
+      }
+    } catch (error) {
+      if (
+        error.code !== "ENOENT" &&
+        !(sharedState && error instanceof SyntaxError)
+      )
+        throw error;
+    }
+    throw failure("STORE_LOCK_LOST", "状态文件锁已丢失或被替换。");
+  }
+
+  async function releaseLock() {
+    if (!lock) return;
+    try {
+      try {
+        await assertLock();
+        await unlink(lockPath);
+      } finally {
+        const { handle } = lock;
+        lock = undefined;
+        await handle.close();
+      }
+    } catch (error) {
+      if (error.code === "STORE_LOCK_LOST") {
+        if (sharedState) throw error;
+        return;
+      }
+      throw failure("STORE_CLOSE_ERROR", "无法释放状态文件锁。");
+    }
   }
 
   async function initialize() {
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      await acquireLock();
+      let info;
       try {
-        lock = await open(lockPath, "wx", 0o600);
+        info = await lstat(filename);
       } catch (error) {
-        if (error.code === "EEXIST")
-          throw failure(
-            "STORE_LOCKED",
-            "状态目录已被其他服务锁定。若上次进程异常退出，请确认其已停止后再移除锁文件。",
-          );
-        throw error;
+        if (error.code !== "ENOENT" || bytes > 0) throw error;
       }
-      await lock.writeFile(JSON.stringify({ owner, pid: process.pid }));
-      await lock.sync();
-      let contents;
+      if (info && !info.isFile())
+        throw failure("STORE_INVALID", "持久状态无效。");
+      const contents = info ? await readFile(filename, "utf8") : undefined;
       try {
-        const info = await lstat(filename);
-        if (!info.isFile()) throw failure("STORE_INVALID", "持久状态无效。");
-        contents = await readFile(filename, "utf8");
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-      try {
-        state =
+        const loaded =
           contents === undefined
             ? structuredClone(initialState)
             : JSON.parse(contents);
-        migrate(state);
-        validate(state);
+        migrate(loaded);
+        validate(loaded);
+        if (state && loaded.revision > state.revision) writeFailure = null;
+        state = loaded;
         bytes = contents === undefined ? 0 : Buffer.byteLength(contents);
       } catch {
         throw failure(
@@ -95,15 +134,10 @@ export function createConsoleStore({
         );
       }
     } catch (error) {
-      await releaseLock().catch(() => {});
+      await releaseLock();
       if (error instanceof HealingError) throw error;
       throw failure("STORE_READ_ERROR", "无法打开持久状态文件。");
     }
-  }
-
-  function ready() {
-    initialization ||= initialize();
-    return initialization;
   }
 
   async function persist(next) {
@@ -120,6 +154,7 @@ export function createConsoleStore({
       await file.sync();
       await file.close();
       file = undefined;
+      if (sharedState) await assertLock();
       await rename(temporary, filename);
       temporary = undefined;
       // Rename is the commit point. A later directory-sync failure must never
@@ -148,8 +183,17 @@ export function createConsoleStore({
     if (closing)
       return Promise.reject(failure("STORE_CLOSED", "管理服务已关闭。"));
     const pending = queue.then(async () => {
-      await ready();
-      return operation();
+      if (!sharedState) {
+        initialization ||= initialize();
+        await initialization;
+        return operation();
+      }
+      await initialize();
+      try {
+        return await operation();
+      } finally {
+        await releaseLock();
+      }
     });
     queue = pending.catch(() => {});
     return pending;
@@ -188,10 +232,7 @@ export function createConsoleStore({
     close() {
       if (closePromise) return closePromise;
       closing = true;
-      closePromise = queue.then(async () => {
-        if (initialization) await initialization.catch(() => {});
-        await releaseLock();
-      });
+      closePromise = queue.then(releaseLock);
       return closePromise;
     },
   };

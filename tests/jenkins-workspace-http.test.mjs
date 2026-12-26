@@ -100,6 +100,8 @@ function buildData(number) {
 
 function upstream({ path, tree }) {
   if (path === jobPath + "api/json") {
+    if (tree === "lastStableBuild[number,building,result]")
+      return Response.json({ lastStableBuild: null });
     if (tree === buildsTree || tree === windowTree)
       return Response.json({ builds: visibleBuilds });
     if (tree === "lastCompletedBuild[number,building,result]")
@@ -1001,7 +1003,10 @@ test("Jenkins workspace reads leave an existing imported task and its ledger unt
     headers: { "X-Heal-Csrf": hub.csrf, Origin: hub.base },
   });
   assert.equal(imported.status, 200);
-  assert.equal((await imported.json()).outcome, "created");
+  const created = await imported.json();
+  assert.equal(created.outcome, "created");
+  assert.equal(created.triggerEvent.count, 1);
+  assert.equal(created.triggerEvent.fingerprint, created.snapshot.tasks[0].triggerEvent.fingerprint);
   const stateFile = join(hub.rootDir, "data", "console-state.json");
   const before = await readFile(stateFile, "utf8");
   await list(hub);

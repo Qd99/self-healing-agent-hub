@@ -3,6 +3,7 @@
  * independent GitHub PR verification workflows for the Healing Hub.
  */
 import { randomUUID } from "node:crypto";
+import { expiredBuild } from "./jenkins-source.mjs";
 import { createJenkinsWorkspaceRead } from "./jenkins-workspace-read.mjs";
 import { verificationTarget } from "./github-verification.mjs";
 import {
@@ -13,7 +14,27 @@ import {
   invalid,
   object,
   taskFor,
+  triggerFingerprint,
 } from "./console-domain.mjs";
+
+function registerDelivery(entry, time, duplicate) {
+  const source = entry.task.payload.context.source;
+  // Older tasks already account for the first delivery. Retries never own it.
+  const event = (entry.triggerEvent ??= {
+    fingerprint: triggerFingerprint(source),
+    count: 1,
+    firstSeenAt: source.observedAt,
+    lastSeenAt: source.observedAt,
+  });
+  if (duplicate) {
+    if (event.count === Number.MAX_SAFE_INTEGER)
+      fail(503, "STORE_FULL", "事件计数已达到上限。");
+    event.count++;
+  }
+  if (time.getTime() > Date.parse(event.lastSeenAt))
+    event.lastSeenAt = time.toISOString();
+  return copy(event);
+}
 
 export function createCiVerificationService({
   idempotent,
@@ -25,6 +46,112 @@ export function createCiVerificationService({
   audit,
 }) {
   const readJenkinsWorkspaceImpl = createJenkinsWorkspaceRead(clock);
+
+  function registerBuild(state, config, identity, time, buildNumber, read) {
+    const source = read.source;
+    const existing =
+      source &&
+      state.tasks.find(
+        (item) =>
+          !item.task.payload.context.retryOf &&
+          item.task.payload.context.source?.eventId === source.eventId,
+      );
+    if (existing) {
+      const original = existing.task.payload.context.source;
+      if (
+        ["repo", "branch", "commitSha", "sourceId"].some(
+          (k) => original[k] !== source[k],
+        )
+      )
+        fail(409, "SOURCE_CONFLICT", "同一构建事件的来源发生冲突。");
+    }
+    // A delayed Jenkins response must not undo recovery observed by another replica.
+    const scope = config.integrations.jenkins.sourceFingerprint;
+    const latest = state.jenkinsRecoveries?.[scope] ?? 0;
+    const confirmed =
+      read.result === "SUCCESS" ? buildNumber : read.recoveredBy;
+    if (confirmed > latest) (state.jenkinsRecoveries ??= {})[scope] = confirmed;
+    const recoveredBy = state.jenkinsRecoveries?.[scope];
+    const recovered =
+      read.result === "SUCCESS" || (source && recoveredBy >= buildNumber);
+    const expired = expiredBuild(read.completedAtMs, time.getTime());
+    let ignoredReason;
+    if (recovered || expired) {
+      const reason =
+        expired && !recovered
+          ? "已超过 24 小时导入窗口"
+          : recoveredBy > buildNumber
+            ? `已由构建 #${recoveredBy} 恢复`
+            : "已成功";
+      ignoredReason = `Jenkins 构建 #${buildNumber} ${reason}，未新建任务。`;
+      audit(
+        state,
+        "trigger-ignored",
+        ignoredReason,
+        identity,
+        time.toISOString(),
+        existing?.task.id,
+        "info",
+        recovered ? "jenkins.recovered.v1" : "jenkins.expired.v1",
+      );
+      if (!existing)
+        return {
+          changed: true,
+          value: { outcome: "ignored", message: ignoredReason },
+        };
+    }
+    if (read.outcome === "ignored")
+      return {
+        changed: false,
+        value: {
+          outcome: "ignored",
+          message: "构建已完成且不是失败，无需导入。",
+        },
+      };
+    if (existing) {
+      return {
+        changed: true,
+        value: {
+          taskId: existing.task.id,
+          triggerEvent: registerDelivery(existing, time, true),
+          outcome: "duplicate",
+          message: ignoredReason ?? "此失败构建已导入。",
+        },
+      };
+    }
+    if (
+      source.repo !== config.project.repo ||
+      source.branch !== config.project.defaultBranch
+    )
+      fail(422, "SOURCE_MISMATCH", "Jenkins 来源与项目仓库或分支不一致。");
+    const entry = newTask(
+      state,
+      config,
+      {
+        title: `Jenkins ${source.jobName} #${source.buildNumber} 失败`,
+        type: "ci-failure",
+        priority: "high",
+        branch: source.branch,
+      },
+      identity,
+      time.toISOString(),
+      undefined,
+      source,
+    );
+    if (entry.routingRule.processor.action !== "create-pr")
+      fail(422, "INVALID_ROUTE", "Jenkins 修复来源需要明确的 create-pr 路由。");
+    return {
+      changed: true,
+      value: {
+        taskId: entry.task.id,
+        triggerEvent: registerDelivery(entry, time, false),
+        outcome: "created",
+        message:
+          entry.result?.error?.message ??
+          "已导入固定失败提交，等待执行器诊断。",
+      },
+    };
+  }
 
   async function jenkinsWorkspaceConnection() {
     const { project } = await loadConfig();
@@ -126,72 +253,34 @@ export function createCiVerificationService({
         throw error;
       }
       return mutate(actor, (state, config, identity, time) => {
-        if (read.outcome === "ignored")
-          return {
-            changed: false,
-            value: {
-              outcome: "ignored",
-              message: "构建已完成且不是失败，无需导入。",
-            },
-          };
-        const source = read.source;
-        const existing = state.tasks.find(
-          (item) =>
-            !item.task.payload.context.retryOf &&
-            item.task.payload.context.source?.eventId === source.eventId,
-        );
-        if (existing) {
-          const original = existing.task.payload.context.source;
-          if (
-            ["repo", "branch", "commitSha", "sourceId"].some(
-              (k) => original[k] !== source[k],
-            )
-          )
-            fail(409, "SOURCE_CONFLICT", "同一构建事件的来源发生冲突。");
-          return {
-            changed: false,
-            value: {
-              taskId: existing.task.id,
-              outcome: "duplicate",
-              message: "此失败构建已导入。",
-            },
-          };
-        }
-        if (
-          source.repo !== config.project.repo ||
-          source.branch !== config.project.defaultBranch
-        )
-          fail(422, "SOURCE_MISMATCH", "Jenkins 来源与项目仓库或分支不一致。");
-        const entry = newTask(
+        const scope = integration.jenkins.sourceFingerprint;
+        if (scope !== config.integrations.jenkins.sourceFingerprint)
+          fail(
+            409,
+            "JENKINS_SOURCE_CHANGED",
+            "Jenkins 来源已变更，请重新导入。",
+          );
+        return idempotent(
           state,
-          config,
+          "jenkins.import.v1",
           {
-            title: `Jenkins ${source.jobName} #${source.buildNumber} 失败`,
-            type: "ci-failure",
-            priority: "high",
-            branch: source.branch,
+            ...body,
+            scope,
+            eventId: read.source?.eventId,
+            commitSha: read.source?.commitSha,
+            result: read.result,
           },
           identity,
-          time.toISOString(),
-          undefined,
-          source,
+          () =>
+            registerBuild(
+              state,
+              config,
+              identity,
+              time,
+              body.buildNumber,
+              read,
+            ),
         );
-        if (entry.routingRule.processor.action !== "create-pr")
-          fail(
-            422,
-            "INVALID_ROUTE",
-            "Jenkins 修复来源需要明确的 create-pr 路由。",
-          );
-        return {
-          changed: true,
-          value: {
-            taskId: entry.task.id,
-            outcome: "created",
-            message:
-              entry.result?.error?.message ??
-              "已导入固定失败提交，等待执行器诊断。",
-          },
-        };
       });
     },
 

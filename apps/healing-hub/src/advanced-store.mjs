@@ -12,6 +12,7 @@ export function createAdvancedStore({dataDir,env=process.env,clock=Date.now}){
   let profiles=[];
   if(enabled&&env.HUB_ADVANCED_PROFILES_JSON)profiles=normalizeProfiles(JSON.parse(env.HUB_ADVANCED_PROFILES_JSON));
   const store=createConsoleStore({dataDir:join(dataDir,"advanced"),maxBytes:32*1024*1024,
+    sharedState:env.HEALING_SHARED_STATE==="1",
     initialState:{schemaVersion:1,revision:0,sequence:0,events:[],jobs:[],evidence:[],effects:[],samples:[],alerts:[]},
     validate(s){if(s.schemaVersion!==1||!Number.isSafeInteger(s.revision)||!Number.isSafeInteger(s.sequence))bad();for(const [k,n] of Object.entries(LIMITS))if(!Array.isArray(s[k])||s[k].length>n)bad();},
   });

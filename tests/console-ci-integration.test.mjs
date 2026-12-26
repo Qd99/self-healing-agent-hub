@@ -222,6 +222,216 @@ function githubFetch(id, { failure = false } = {}) {
 }
 const importRequest = { sourceId: "ci", buildNumber: 7 };
 
+test("ten deliveries across two replicas and restart retain one task and one decision", async (t) => {
+  const options = {
+    integrationsEnv: { HEALING_SHARED_STATE: "1" },
+    integrationsConfig,
+    integrationsFetch: async () => Response.json(build),
+  };
+  const { service, rootDir } = await fixture(t, options);
+  const second = createHealingService({ ...options, rootDir });
+  const send = (replica) => replica.importJenkinsBuild(importRequest, manager);
+  try {
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => send(i % 2 ? second : service)),
+    );
+    assert.equal(results.filter((r) => r.outcome === "created").length, 1);
+    assert.equal(results.filter((r) => r.outcome === "duplicate").length, 9);
+    assert.equal(new Set(results.map((r) => r.taskId)).size, 1);
+    assert.deepEqual(
+      results.map((r) => r.triggerEvent.count).sort((a, b) => a - b),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    );
+    const { tasks, activity } = await second.snapshot();
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].revision, 1);
+    assert.equal(tasks[0].triggerEvent.count, 10);
+    assert.match(tasks[0].triggerEvent.fingerprint, /^[a-f0-9]{64}$/);
+    assert.equal(
+      activity.filter((e) => e.action === "repair-triage").length,
+      1,
+    );
+    assert.equal(tasks[0].task.id, results[0].taskId);
+    assert.equal(tasks[0].task.payload.context.source.triggerEvent, undefined);
+  } finally {
+    await second.close();
+    await service.close();
+  }
+  const reopened = createHealingService({ ...options, rootDir });
+  try {
+    const prior = (await reopened.snapshot()).tasks[0];
+    const hit = await send(reopened);
+    assert.equal(hit.taskId, prior.task.id);
+    assert.equal(hit.triggerEvent.count, 11);
+    assert.equal(hit.triggerEvent.firstSeenAt, prior.triggerEvent.firstSeenAt);
+    assert.ok(hit.triggerEvent.lastSeenAt >= prior.triggerEvent.lastSeenAt);
+  } finally {
+    await reopened.close();
+  }
+});
+
+const day = 86_400_000;
+const now = Date.UTC(2026, 11, 25);
+for (const [label, age, recoveredBy, result, reason] of [
+  ["expired", day + 1, null, "FAILURE", "jenkins.expired.v1"],
+  ["recovered", 100, 8, "FAILURE", "jenkins.recovered.v1"],
+  ["success", 100, null, "SUCCESS", "jenkins.recovered.v1"],
+  ["boundary", day, 6, "FAILURE", null],
+]) {
+  test(`Jenkins completion window: ${label}`, async (t) => {
+    const { service } = await fixture(t, {
+      clock: () => new Date(now),
+      integrationsFetch: async (url) =>
+        Response.json(
+          String(url).includes("?tree=")
+            ? {
+                lastStableBuild: recoveredBy && {
+                  number: recoveredBy,
+                  building: false,
+                  result: "SUCCESS",
+                },
+              }
+            : { ...build, result, timestamp: now - age - 300, duration: 300 },
+        ),
+    });
+    const read = await service.importJenkinsBuild(importRequest, manager);
+    assert.equal(read.outcome, reason ? "ignored" : "created");
+    assert.equal(read.snapshot.tasks.length, reason ? 0 : 1);
+    if (reason) {
+      assert.equal(read.taskId, undefined);
+      const records = read.snapshot.activity.filter((e) => e.ruleId === reason);
+      assert.equal(records.length, 1);
+      assert.match(records[0].message, /#7/);
+      assert.equal((await service.claim(claim, worker)).task, null);
+    }
+  });
+}
+
+test("late deliveries retain the original task link without reopening it or hiding source conflicts", async (t) => {
+  let time = now;
+  const data = { ...structuredClone(build), timestamp: now };
+  const { service } = await fixture(t, {
+    clock: () => new Date(time),
+    integrationsFetch: async (url) =>
+      Response.json(
+        String(url).includes("?tree=") ? { lastStableBuild: null } : data,
+      ),
+  });
+  const send = () => service.importJenkinsBuild(importRequest, manager);
+  const { taskId, snapshot } = await send();
+  await service.taskAction(
+    taskId,
+    "cancel",
+    { expectedRevision: snapshot.tasks[0].revision },
+    manager,
+  );
+  time += day + 1;
+  const late = await send();
+  assert.equal(late.taskId, taskId);
+  assert.equal(late.outcome, "duplicate");
+  assert.equal(late.triggerEvent.count, 2);
+  assert.equal(late.snapshot.tasks[0].status.status, "cancelled");
+  assert.ok(
+    late.snapshot.activity.some(
+      (e) => e.ruleId === "jenkins.expired.v1" && e.taskId === taskId,
+    ),
+  );
+  const action = data.actions[0];
+  const branch = action.buildsByBranchName["origin/main"];
+  for (const revision of [
+    action.lastBuiltRevision,
+    branch.revision,
+    branch.marked,
+  ]) {
+    revision.SHA1 = revision.branch[0].SHA1 = "b".repeat(40);
+  }
+  await assert.rejects(send(), { code: "SOURCE_CONFLICT" });
+  assert.equal((await service.snapshot()).tasks[0].triggerEvent.count, 2);
+});
+
+test("a lost import response does not double count the same delivery or stale warning", async (t) => {
+  let success = false;
+  const { service } = await fixture(t, {
+    integrationsFetch: async () =>
+      Response.json(success ? { ...build, result: "SUCCESS" } : build),
+  });
+  const send = (requestId) =>
+    service.importJenkinsBuild({ ...importRequest, requestId }, manager);
+  const first = await send("original");
+  assert.equal((await send("original")).triggerEvent.count, 1);
+  assert.equal((await send("new")).triggerEvent.count, 2);
+  assert.equal((await send("new")).taskId, first.taskId);
+  assert.equal((await service.snapshot()).tasks[0].triggerEvent.count, 2);
+  success = true;
+  await send("success");
+  const { snapshot } = await send("success");
+  assert.equal(
+    snapshot.activity.filter((e) => e.ruleId === "jenkins.recovered.v1").length,
+    1,
+  );
+});
+
+test("a late recovery read cannot reopen an event suppressed by a second replica", async (t) => {
+  const seen = Promise.withResolvers(),
+    old = Promise.withResolvers();
+  const options = {
+    integrationsConfig,
+    integrationsEnv: { HEALING_SHARED_STATE: "1" },
+    clock: () => new Date(now),
+    integrationsFetch: async (url) => {
+      if (!String(url).includes("?tree="))
+        return Response.json({ ...build, timestamp: now });
+      seen.resolve();
+      return old.promise;
+    },
+  };
+  const { service, rootDir } = await fixture(t, options);
+  const second = createHealingService({
+    ...options,
+    rootDir,
+    integrationsFetch: async (url) =>
+      Response.json(
+        String(url).includes("?tree=")
+          ? {
+              lastStableBuild: {
+                number: 8,
+                building: false,
+                result: "SUCCESS",
+              },
+            }
+          : { ...build, timestamp: now },
+      ),
+  });
+  t.after(() => second.close());
+  const pending = service.importJenkinsBuild(importRequest, manager);
+  await seen.promise;
+  try {
+    const fresh = await second.importJenkinsBuild(importRequest, manager);
+    assert.equal(fresh.outcome, "ignored");
+  } finally {
+    old.resolve(Response.json({ lastStableBuild: null }));
+  }
+  assert.equal((await pending).outcome, "ignored");
+  assert.equal((await second.claim(claim, worker)).task, null);
+  assert.equal((await service.snapshot()).tasks.length, 0);
+});
+
+test("a proven expired failure is audited without relying on recovery availability", async (t) => {
+  let calls = 0;
+  const { service } = await fixture(t, {
+    clock: () => new Date(now),
+    integrationsFetch: async () =>
+      ++calls === 1
+        ? Response.json({ ...build, timestamp: now - day - 1 })
+        : new Response(null, { status: 503 }),
+  });
+  const result = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(calls, 1);
+  assert.equal(result.outcome, "ignored");
+  assert.equal(result.snapshot.tasks.length, 0);
+  assert.equal(result.snapshot.activity[0].ruleId, "jenkins.expired.v1");
+});
+
 test("legacy workers cannot claim Jenkins work even with v2 candidates", async (t) => {
   const { service } = await fixture(t);
   await service.importJenkinsBuild(importRequest, manager);

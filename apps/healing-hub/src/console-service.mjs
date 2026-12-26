@@ -89,6 +89,7 @@ export function createHealingService({
       "leaseMs must be a positive duration of at most one hour.",
     );
   const store = createConsoleStore({
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
     dataDir: dataDir ?? join(root, ".healing"),
     maxBytes,
     initialState: {
