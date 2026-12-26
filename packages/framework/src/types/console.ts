@@ -104,6 +104,11 @@ export interface ConsoleReconciliation {
 
 /** Approval, trace and diff are UI metadata; they do not add values to TaskStatus. */
 export interface ConsoleTask {
+  /** Older snapshots omit the binding. Each unavailable fact is null in live projections. */
+  readonly deliveryBinding?: {
+    readonly projectScope: string | null;
+    readonly policyHash: string | null;
+  };
   triggerEvent?: {
     fingerprint: string;
     count: number;

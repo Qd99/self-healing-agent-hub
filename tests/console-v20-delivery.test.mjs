@@ -1,0 +1,352 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { routeHref } from "../apps/console/public/v20/app/routes.js";
+import { renderDelivery } from "../apps/console/public/v20/domains/operations/index.js";
+import {
+  entryCandidateHash,
+  publicTask,
+  readEvidence,
+  readResult,
+} from "../apps/healing-hub/src/console-domain.mjs";
+import {
+  normalizeVerificationPolicy,
+  verificationTarget,
+} from "../apps/healing-hub/src/github-verification.mjs";
+
+const at = "2026-12-26T08:00:00.000Z";
+const base = "aa".repeat(20);
+const head = "b1".repeat(20);
+const tree = "cc".repeat(20);
+const patch = "dd".repeat(32);
+const projectScope = JSON.stringify(["qa", "qa/console"]);
+const policy = normalizeVerificationPolicy({
+  requiredStatusContexts: ["jenkins/test"],
+  trustedStatusCreators: ["ci[bot]"],
+});
+const taskHref = (taskId) => routeHref({ page: "tasks", taskId });
+const uuid = (n) => `601dd74b-83da-4991-9ded-${String(n).padStart(12, "0")}`;
+
+function ordinary(n, title, repo = "qa/console") {
+  const id = uuid(n);
+  return {
+    projectScope,
+    task: {
+      id, type: "ci-failure", priority: "high",
+      payload: {
+        repo, branch: "main", files: [],
+        errorDetails: { message: title }, context: { retryCount: 0 },
+      },
+      metadata: { triggeredBy: "manual", triggeredAt: at, source: "operator", createdAt: at },
+    },
+    title, engineId: "repair", revision: 1, executionPhase: "diagnose",
+    cancellationRequested: false, diff: [], trace: [],
+    status: { taskId: id, status: "pending", progress: 0, message: "已加入队列" },
+  };
+}
+
+function candidate(n, title, repo) {
+  const entry = ordinary(n, title, repo);
+  const { payload } = entry.task;
+  const buildUrl = `https://ci.example/job/repair/${n}/`;
+  payload.context = {
+    retryCount: 0, commitSha: base, ciJobUrl: buildUrl,
+    source: {
+      kind: "jenkins", sourceId: "ci", generation: "1", jobName: "repair",
+      buildNumber: n, buildUrl, repo: payload.repo, branch: payload.branch,
+      eventId: n.toString(16).padStart(64, "0"), commitSha: base,
+      result: "FAILURE", observedAt: at,
+    },
+  };
+  payload.files = ["src/index.js"];
+  entry.diff = [{
+    path: payload.files[0], additions: 1, deletions: 0,
+    lines: [{ type: "add", content: "export const ready = true;" }],
+  }];
+  entry.routingRule = { processor: { action: "create-pr" } };
+  entry.executionPhase = "review";
+  entry.reviewState = "pending";
+  entry.status = { ...entry.status, status: "running", progress: 50, message: "等待审批" };
+  entry.evidence = readEvidence({
+    beforeState: { commitSha: base, summary: '[{"id":"tests","exitCode":1}]' },
+    afterState: "passed", testsRun: ["tests"], checksPass: ["tests"], checksFail: [],
+  });
+  entry.proposal = {
+    id: uuid(1000 + n), summary: "Repair the failing test", submittedAt: at, version: 2,
+    candidate: { version: 2, baseCommitSha: base, treeSha: tree, patchSha256: patch, artifactId: patch },
+  };
+  entry.proposal.contentHash = entryCandidateHash(entry);
+  return entry;
+}
+
+function deliveredEntry(n = 1, { title = "修复归档超时", repo, commit = head, pr = 732 } = {}) {
+  const entry = candidate(n, title, repo);
+  entry.verificationPolicy = policy;
+  entry.executionPhase = "done";
+  entry.reviewState = "approved";
+  entry.status = { ...entry.status, status: "completed", progress: 100, message: "执行完成" };
+  entry.result = readResult({
+    success: true, action: "pr-created", logs: ["passed"], evidence: entry.evidence,
+    changes: { files: entry.task.payload.files, pr, commit },
+  }, entry, { claimedAt: at }, at);
+  return entry;
+}
+
+function delivered(n, options) {
+  return publicTask(deliveredEntry(n, options));
+}
+
+// The Hub publishes "pass" in checks and "success" in provider status records.
+// Neither is the overall verification status, which is "passed".
+function verifiedEntry(n, options, outcome = "passed") {
+  const entry = deliveredEntry(n, options);
+  const checks = { pullRequest: "pass", commit: "pass", files: "pass", ci: "pass" };
+  let statuses = [{ context: "jenkins/test", state: "success", id: 73, updatedAt: at }];
+  if (outcome === "pending" || outcome === "failed") {
+    checks.ci = outcome === "pending" ? "pending" : "fail";
+    statuses[0].state = outcome === "pending" ? "pending" : "failure";
+  } else if (outcome === "error" || outcome === "mismatch") {
+    Object.assign(checks, {
+      pullRequest: outcome === "mismatch" ? "fail" : "unknown",
+      commit: "unknown", files: "unknown", ci: "unknown",
+    });
+    statuses = [];
+  }
+  entry.verification = {
+    schemaVersion: 1, provider: "github", status: outcome, checkedAt: at,
+    message: {
+      passed: "已独立核验 PR、提交、文件与可信 CI 状态。", failed: "必需 CI 状态失败。",
+      pending: "等待必需 CI 状态。", error: "GitHub 核验读取不可用、超时或响应不完整。",
+      mismatch: "远端事实与批准候选或可信 CI 策略不一致。",
+    }[outcome],
+    target: verificationTarget({ ...entry, policy: entry.verificationPolicy }), checks, statuses,
+  };
+  return entry;
+}
+
+function verified(n, options, outcome) {
+  return publicTask(verifiedEntry(n, options, outcome));
+}
+
+function render(tasks, options = {}) {
+  return renderDelivery({
+    apiVersion: 1, mode: "live", generatedAt: at, tasks,
+    project: { id: "qa", repo: "qa/console", defaultBranch: "main" },
+    integrations: { verification: { configured: true, requiredStatusContexts: policy.requiredStatusContexts } },
+  }, { taskHref, ...options });
+}
+
+function listed(html, item) {
+  return html.includes(`href="${taskHref(item.task.id)}"`);
+}
+
+// Exclude controls and page-level explanations from assertions about evidence.
+function recordText(html) {
+  return html.replace(/<(form|select|button|nav|thead)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<header\b[^>]*class="v-section-head"[^>]*>[\s\S]*?<\/header>/gi, " ")
+    .replace(/<p\b[^>]*class="[^"]*\bv-deferred\b[^"]*"[^>]*>[\s\S]*?<\/p>/gi, " ")
+    .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+const ciPass = /\bpassed\b|(?:CI|核验)\s*(?:检查|状态|核验|已|[:：·\s])*通过/i;
+const unresolved = /未核验|待核验|尚未核验|未确认|未验证|无法确认|缺少|缺失|不匹配|不一致|过期|重新核验|待核对|未绑定|未提供|stale|mismatch|unverified/i;
+
+test("publicTask projects the current scope and validated policy hash without publishing the policy", () => {
+  const entry = verifiedEntry(1);
+  const item = publicTask(entry);
+  assert.match(policy.policyHash, /^[a-f0-9]{64}$/);
+  assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: policy.policyHash });
+  assert.equal(item.verification.target.policyHash, item.deliveryBinding.policyHash);
+  assert.equal(item.verification.target.repo, entry.task.payload.repo);
+  assert.ok(!Object.hasOwn(item, "verificationPolicy"));
+});
+
+test("publicTask projects null bindings for a legacy entry without scope or policy", () => {
+  const entry = ordinary(1, "旧任务");
+  delete entry.projectScope;
+  assert.deepEqual(publicTask(entry).deliveryBinding, { projectScope: null, policyHash: null });
+});
+
+for (const policyState of ["missing", "inconsistent hash"]) {
+  test(`a matching receipt cannot pass when the current frozen policy has ${policyState} data`, () => {
+    const entry = verifiedEntry(1);
+    if (policyState === "missing") delete entry.verificationPolicy;
+    else entry.verificationPolicy = { ...policy, requiredStatusContexts: ["jenkins/other"] };
+    const item = publicTask(entry);
+    assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: null });
+    const html = render([item]);
+    assert.ok(listed(html, item));
+    assert.match(recordText(html), unresolved);
+    assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "unbound policy passed CI");
+  });
+}
+
+for (const scopeState of ["another project", "missing scope"]) {
+  test(`a delivery with ${scopeState} is excluded even for the same repository and PR`, () => {
+    const current = verified(1);
+    const entry = verifiedEntry(2);
+    if (scopeState === "missing scope") delete entry.projectScope;
+    else entry.projectScope = JSON.stringify(["other", "qa/console"]);
+    const outside = publicTask(entry);
+    for (const options of [{}, { deliveryStatus: "passed" }, { deliveryQuery: "732" }]) {
+      const html = render([current, outside], options);
+      assert.ok(listed(html, current), "keep the current project's matching delivery");
+      assert.ok(!listed(html, outside), `delivery leaked from ${scopeState}`);
+    }
+  });
+}
+
+test("the existing taskHref-only call escapes a remote title and links to the task", () => {
+  const item = delivered(1, { title: "<em>外部标题</em> & QA" });
+  const html = render([item]);
+  assert.ok(listed(html, item));
+  assert.ok(!html.includes("<em>外部标题</em>"));
+  assert.match(html, /&lt;em&gt;外部标题&lt;\/em&gt; &amp; QA/);
+});
+
+test("a current GitHub verification with all four checks passing is visible as CI passed", () => {
+  const item = verified(1);
+  const html = render([item], { deliveryStatus: "passed" });
+  assert.ok(listed(html, item), "current matching verification must survive the passed filter");
+  assert.match(recordText(html), ciPass);
+});
+
+for (const [key, replacement] of [
+  ["headCommitSha", "e1".repeat(20)], ["repo", "qa/other"], ["prNumber", 733],
+  ["baseCommitSha", "e2".repeat(20)], ["expectedTreeSha", "e3".repeat(20)],
+  ["proposalId", uuid(2000)], ["proposalHash", "e4".repeat(32)],
+  ["policyHash", "e5".repeat(32)],
+  ["missing target", null],
+]) {
+  test(`passed receipt with ${key} changed cannot establish current CI success`, () => {
+    const item = verified(1);
+    if (replacement === null) delete item.verification.target;
+    else item.verification.target[key] = replacement;
+    const html = render([item]);
+    assert.ok(listed(html, item), "retain the delivery record");
+    assert.match(recordText(html), unresolved, "show that current CI evidence is unconfirmed");
+    assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item),
+      "a historical pass must be excluded from current CI passes");
+  });
+}
+
+test("a receipt without a target policy hash cannot pass under the current policy", () => {
+  const item = verified(1);
+  delete item.verification.target.policyHash;
+  const html = render([item]);
+  assert.ok(listed(html, item));
+  assert.match(recordText(html), unresolved);
+  assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "missing policy hash passed CI");
+});
+
+test("a source-repository delivery requires a receipt for that task's own repository", () => {
+  const item = verified(41, { repo: "qa/atlas" });
+  const options = { deliveryStatus: "passed" };
+  assert.ok(listed(render([item], options), item), "matching source-repository receipt must pass");
+  item.verification.target.repo = "qa/console";
+  assert.ok(!listed(render([item], options), item), "project repository receipt passed for a source task");
+});
+
+for (const [outcome, label] of [
+  ["failed", /failed|失败/i], ["pending", /pending|等待|进行中|待核验/i],
+  ["error", /error|错误|异常|未完成|不可用/i], ["mismatch", /mismatch|不一致|不匹配/i],
+]) {
+  test(`a ${outcome} verification shows its outcome and is excluded from current passes`, () => {
+    const item = verified(1, undefined, outcome);
+    const html = render([item]);
+    assert.ok(listed(html, item));
+    assert.match(recordText(html), label);
+    assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item),
+      `${outcome} appeared in the passed filter`);
+  });
+}
+
+for (const check of ["pullRequest", "commit", "files", "ci"]) {
+  test(`a passed label with an unknown ${check} check is insufficient`, () => {
+    const item = verified(1);
+    item.verification.checks[check] = "unknown";
+    assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item),
+      `unconfirmed ${check} appeared in current CI passes`);
+  });
+}
+
+test("a PR receipt without GitHub verification labels the missing CI evidence", () => {
+  const item = delivered();
+  const html = render([item]);
+  assert.ok(listed(html, item));
+  assert.match(recordText(html), unresolved);
+  assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "PR alone passed CI");
+});
+
+test("PR, verification, code-change proposal and recorded commit each qualify for delivery", () => {
+  const prOnly = delivered(1);
+  delete prOnly.proposal;
+  delete prOnly.evidence;
+  const verificationEntry = ordinary(2, "已有核验记录");
+  verificationEntry.verificationPolicy = policy;
+  verificationEntry.verification = verifiedEntry(2).verification;
+  const verificationOnly = publicTask(verificationEntry);
+  const proposed = publicTask(candidate(3, "等待执行的交付候选"));
+  const committed = delivered(4, { title: "已记录交付提交" });
+  delete committed.proposal;
+  delete committed.evidence;
+  committed.result.action = "committed";
+  delete committed.result.changes.pr;
+  const tasks = [prOnly, verificationOnly, proposed, committed];
+  const html = render(tasks);
+  for (const item of tasks) assert.ok(listed(html, item), `missing delivery record: ${item.title}`);
+});
+
+test("ordinary tasks and free-text diagnostic evidence are outside the delivery list", () => {
+  const plain = publicTask(ordinary(5, "普通排队任务"));
+  const diagnostic = publicTask(ordinary(6, "诊断日志里提到了 PR 和 QA passed"));
+  diagnostic.evidence = readEvidence({
+    afterState: "passed", testsRun: ["diagnose"], checksPass: ["diagnose"], checksFail: [],
+  });
+  const anchor = delivered();
+  const html = render([plain, diagnostic, anchor]);
+  assert.ok(listed(html, anchor));
+  assert.ok(!listed(html, plain));
+  assert.ok(!listed(html, diagnostic));
+});
+
+function searchTasks() {
+  return [
+    verified(41, { title: "月末归档", repo: "qa/atlas", pr: 921, commit: head }),
+    verified(82, { title: "队列重试", repo: "qa/relay", pr: 408, commit: "f2".repeat(20) }, "failed"),
+  ];
+}
+
+for (const [field, query] of [
+  ["title", "月末归档"], ["task ID", uuid(41)], ["repository", "qa/atlas"],
+  ["PR", "921"], ["head SHA", head],
+]) {
+  test(`current snapshot search matches ${field} and excludes unrelated tasks`, () => {
+    const tasks = searchTasks();
+    const html = render(tasks, { deliveryQuery: query });
+    assert.ok(listed(html, tasks[0]), `missing ${field} hit`);
+    assert.ok(!listed(html, tasks[1]), `unrelated task survived ${field} search`);
+  });
+}
+
+test("status and query intersect on the current snapshot", () => {
+  const [passed, failed] = searchTasks();
+  const stale = structuredClone(passed);
+  stale.verification.target.headCommitSha = "03".repeat(20);
+  const options = { deliveryStatus: "passed", deliveryQuery: "qa/" };
+  const html = render([passed, failed], options);
+  assert.ok(listed(html, passed));
+  assert.ok(!listed(html, failed), "failed task survived the status filter");
+  assert.ok(!listed(render([passed, failed], { ...options, deliveryQuery: failed.title }), passed),
+    "passed task survived a nonmatching query");
+  assert.ok(!listed(render([stale, failed], options), stale), "refresh retained an obsolete pass");
+});
+
+test("zero matches explains the filtered result and offers to clear the filters", () => {
+  const tasks = searchTasks();
+  const html = render(tasks, { deliveryQuery: "missing-archive", deliveryStatus: "failed" });
+  for (const item of tasks) assert.ok(!listed(html, item), "nonmatching task link in empty result");
+  assert.match(recordText(html), /无.*(?:匹配|命中)|没有.*(?:匹配|符合)|未找到|0\s*(?:条|个).*结果/);
+  assert.match(html, /<(?:button|a)\b[^>]*>(?:(?!<\/(?:button|a)>)[\s\S])*?(?:清空|清除|重置)/);
+  const cleared = render(tasks, { deliveryQuery: "", deliveryStatus: "all" });
+  for (const item of tasks) assert.ok(listed(cleared, item), "clear must restore each eligible task");
+});

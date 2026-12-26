@@ -1123,7 +1123,15 @@ export function validateStoredState(state) {
 export function publicTask(entry) {
   // Nothing from the private lease or routing/safety control state is spread.
   const task = entry.task;
+  const policy = normalizeVerificationPolicy(entry.verificationPolicy);
   return {
+    deliveryBinding: {
+      projectScope: entry.projectScope ?? null,
+      policyHash:
+        policy && policy.policyHash === entry.verificationPolicy.policyHash
+          ? policy.policyHash
+          : null,
+    },
     task: {
       id: task.id,
       type: task.type,
