@@ -489,3 +489,108 @@ test("closing observation aborts an in-flight read without resending or waiting 
   assert.equal(signal.aborted, true);
   assert.equal(f.posted.length, 1);
 });
+
+function observationReplica(f, binding, attest, read, postEvent = () => ack(101)) {
+  return createHealingService({
+    rootDir: join(f.statePath, "../.."), dataDir: join(f.statePath, ".."),
+    clock: () => new Date(f.at()), integrationsEnv: { HEALING_SHARED_STATE: "1" },
+    integrationsFetch: async () => assert.fail("non-fixture integration"),
+    autoloopReport: { sourceId, expectedRule, postEvent, observe: { binding, attest, read } },
+  });
+}
+
+test("a current successful scheduler generation is not replaced by a stale or differently configured replica", async (t) => {
+  const old = await fixture(t, { shared: true });
+  await old.tick();
+  assert.equal(view(await old.snapshot()).health.status, "online");
+  const nextBinding = { ...old.binding, engineInstanceId: randomUUID(), generation: 2, ruleDigest: "c".repeat(64) };
+  old.control.identity = { ...nextBinding };
+  const currentReads = [], otherReads = [];
+  const current = observationReplica(old, nextBinding, async () => structuredClone(nextBinding), async (path) => {
+    currentReads.push(path); return { ok: true, commit };
+  });
+  const different = observationReplica(old, { ...nextBinding, ruleDigest: "d".repeat(64) },
+    async () => structuredClone(nextBinding), async (path) => {
+      otherReads.push(path); return { ok: true, commit };
+    });
+  try {
+    old.set(30000); await current.reportObservation.tick();
+    const beforeOld = (await old.state()).autoloopReportHealth;
+    assert.equal(beforeOld.binding.generation, 2);
+    assert.equal(view(await current.snapshot()).health.status, "online");
+    const oldReads = old.reads.length;
+    old.set(31000); await old.tick();
+    const afterOld = (await old.state()).autoloopReportHealth;
+    const visibleAfterOld = view(await current.snapshot()).health;
+
+    old.set(60000); await current.reportObservation.tick();
+    const beforeDifferent = (await old.state()).autoloopReportHealth;
+    assert.equal(beforeDifferent.binding.generation, 2);
+    assert.equal(view(await current.snapshot()).health.status, "online");
+    old.set(61000); await different.reportObservation.tick();
+    const afterDifferent = (await old.state()).autoloopReportHealth;
+    const visibleAfterDifferent = view(await current.snapshot()).health;
+
+    assert.deepEqual(currentReads, ["/healthz", "/healthz"]);
+    assert.equal(old.reads.length, oldReads);
+    assert.deepEqual(otherReads, []);
+    assert.equal(old.posted.length, 0);
+    assert.deepEqual(afterOld, beforeOld, "lower generation cannot replace current health");
+    assert.equal(visibleAfterOld.status, "online");
+    assert.deepEqual(afterDifferent, beforeDifferent, "a differing binding at the same generation cannot replace current health");
+    assert.equal(visibleAfterDifferent.status, "online");
+  } finally {
+    await Promise.all([current.close(), different.close()]);
+  }
+});
+
+test("switching selection while waiting for a scheduler callback skips later reads; returning allows normal refresh", async (t) => {
+  const f = await fixture(t, { observer: false, shared: true });
+  await f.close();
+  const entered = deferred(), release = deferred();
+  let waiting = false, hold = false, selected = project.id, posted = 0;
+  const reads = [];
+  const service = observationReplica(f, f.binding, async () => {
+    if (hold) {
+      waiting = true; entered.resolve();
+      await release.promise;
+    }
+    return structuredClone(f.binding);
+  }, async (path) => {
+    reads.push({ path, selected });
+    return path === "/healthz" ? { ok: true, commit } : outcome(101);
+  }, () => { posted++; return ack(101); });
+  try {
+    const { taskId } = await service.trigger(request(), actor);
+    hold = true;
+    const pending = service.reportObservation.tick();
+    await waitFor(() => waiting);
+    await entered.promise;
+    const reserved = await f.state();
+    await f.switchProject("project-b"); selected = "project-b";
+    hold = false; release.resolve();
+    await pending;
+    const after = await f.state(), other = await service.snapshot();
+    const duringSwitch = structuredClone(reads);
+    assert.equal(other.project.id, "project-b");
+    assert.equal(reportFor(other, taskId), undefined);
+    assert.equal(find(after, taskId).engineDispatch.observation?.lastSuccess ?? null, null);
+    assert.equal(after.autoloopReportHealth?.observation.lastSuccess ?? null, null);
+    assert.deepEqual(find(after, taskId).engineDispatch.observation,
+      find(reserved, taskId).engineDispatch.observation);
+    assert.deepEqual(after.autoloopReportHealth, reserved.autoloopReportHealth);
+
+    await f.switchProject(project.id); selected = project.id;
+    f.set(30000); await service.reportObservation.tick();
+    const snapshot = await service.snapshot();
+    assert.equal(view(snapshot).health.status, "online");
+    assert.equal(reportFor(snapshot, taskId).status, "observed");
+    assert.deepEqual(reads.slice(duringSwitch.length).map((r) => r.path).sort(), ["/healthz", "/v1/events/101"]);
+    assert.ok(reads.slice(duringSwitch.length).every((r) => r.selected === project.id));
+    assert.equal(posted, 1);
+    assert.deepEqual(duringSwitch, [], "a completed callback must not trigger reads for a project no longer selected");
+  } finally {
+    release.resolve();
+    await service.close();
+  }
+});

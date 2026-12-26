@@ -51,6 +51,12 @@ function boundMapping(mapping, binding) {
   return mapping?.schemaVersion === 2 && sameReportBinding(mapping, binding);
 }
 
+function conflictsWithGeneration(state, binding) {
+  const current = state.autoloopReportHealth?.binding;
+  return current?.projectScope === binding.projectScope &&
+    current.generation >= binding.generation && !sameReportBinding(current, binding);
+}
+
 // The adapter supplies independent current identity; a health commit, rule name,
 // or outcome from the vendor API is not sufficient to attest the ledger.
 export function normalizeReportObserver(report) {
@@ -156,23 +162,14 @@ async function readOne(observer, item, signal) {
   }
 }
 
-async function readBatch(observer, items, controller) {
-  const { signal } = controller;
+async function readBatch(observer, items, signal, aborted, currentProject) {
   const failed = (reason) => items.map(() => ({ reason }));
-  let timer;
-  const aborted = new Promise((resolve) => {
-    signal.addEventListener("abort", () => resolve(failed("connection")), { once: true });
-    timer = setTimeout(() => controller.abort(), eventPeriod);
-  });
-  try {
-    return await Promise.race([aborted, (async () => {
-      if (!await confirmsReportBinding(observer, signal)) return failed("binding");
-      const results = await Promise.all(items.map((item) => readOne(observer, item, signal)));
-      return await confirmsReportBinding(observer, signal) ? results : failed("binding");
-    })()]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return Promise.race([aborted.then(() => failed("connection")), (async () => {
+    if (!await confirmsReportBinding(observer, signal)) return failed("binding");
+    if (await currentProject() !== observer.binding.projectScope || signal.aborted) return null;
+    const results = await Promise.all(items.map((item) => readOne(observer, item, signal)));
+    return await confirmsReportBinding(observer, signal) ? results : failed("binding");
+  })()]);
 }
 
 function rolledBack(record, time) {
@@ -222,16 +219,20 @@ export function createReportObservation(observer, { store, loadConfig, now }) {
   async function currentProject() {
     return projectOf((await loadConfig()).project);
   }
-  async function observe(signalController) {
-    if (await currentProject() !== binding.projectScope || signalController.signal.aborted) return;
+  async function observe(signal, aborted) {
+    if (await currentProject() !== binding.projectScope || signal.aborted) return;
+    // An unverified declaration may not acquire a different health binding.
+    const trusted = await Promise.race([aborted.then(() => false), confirmsReportBinding(observer, signal)]);
+    if (closed) return;
     const { value: items } = await store.transact(async (state) => {
       const items = [];
-      if (signalController.signal.aborted || await currentProject() !== binding.projectScope)
+      if (await currentProject() !== binding.projectScope || closed || conflictsWithGeneration(state, binding))
         return { changed: false, value: items };
       const time = now();
       const previous = state.autoloopReportHealth;
-      const health = reserve(sameReportBinding(previous?.binding, binding) ? previous.observation : null,
-        time, healthPeriod);
+      const same = sameReportBinding(previous?.binding, binding);
+      const health = same || (trusted && !signal.aborted)
+        ? reserve(same ? previous.observation : null, time, healthPeriod) : null;
       if (health) {
         state.autoloopReportHealth = { binding, observation: health };
         items.push({ seq: null, attempt: health.attempt });
@@ -247,11 +248,14 @@ export function createReportObservation(observer, { store, loadConfig, now }) {
       }
       return { changed: items.length > 0, value: items };
     });
-    if (!items.length || signalController.signal.aborted || await currentProject() !== binding.projectScope) return;
-    const results = await readBatch(observer, items, signalController);
-    if (closed) return;
+    if (!items.length || closed || await currentProject() !== binding.projectScope) return;
+    const results = !trusted || signal.aborted
+      ? items.map(() => ({ reason: signal.aborted ? "connection" : "binding" }))
+      : await readBatch(observer, items, signal, aborted, currentProject);
+    if (!results || closed) return;
     await store.transact(async (state) => {
-      if (closed || await currentProject() !== binding.projectScope) return { changed: false };
+      if (await currentProject() !== binding.projectScope || closed || conflictsWithGeneration(state, binding))
+        return { changed: false };
       const time = now();
       let changed = false;
       for (const [index, item] of items.entries()) {
@@ -274,9 +278,13 @@ export function createReportObservation(observer, { store, loadConfig, now }) {
   function tick() {
     if (closed || !observer) return Promise.resolve();
     if (running) return running;
-    controller = new AbortController();
-    running = observe(controller).finally(() => {
-      controller.abort();
+    const active = controller = new AbortController();
+    const { signal } = active;
+    const aborted = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    const deadline = setTimeout(() => active.abort(), eventPeriod);
+    running = observe(signal, aborted).finally(() => {
+      clearTimeout(deadline);
+      active.abort();
       controller = running = undefined;
     });
     return running;
