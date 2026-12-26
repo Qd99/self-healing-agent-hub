@@ -217,10 +217,16 @@ export function createConsoleStore({
     }
   }
 
-  function serialize(kind, operation) {
+  function enqueue(operation) {
     if (closing)
       return Promise.reject(failure("STORE_CLOSED", "管理服务已关闭。"));
-    const pending = queue.then(async () => {
+    const pending = queue.then(operation);
+    queue = pending.catch(() => {});
+    return pending;
+  }
+
+  function serialize(kind, operation) {
+    return enqueue(async () => {
       if (!sharedState) {
         initialization ||= initialize();
         await initialization;
@@ -248,17 +254,35 @@ export function createConsoleStore({
       }
       return result;
     });
-    queue = pending.catch(() => {});
-    return pending;
+  }
+
+  async function persistedPresence() {
+    if (await statIfPresent(filename)) return true;
+    return bytes > 0 || await statIfPresent(markerPath) ? null : false;
+  }
+
+  async function hasPersistedState() {
+    let present = await persistedPresence();
+    if (sharedState && present === null && await statIfPresent(directory)) {
+      // A shared first save marks initialization before renaming the state.
+      // Resolve that ambiguous window under the writer's existing lock.
+      try {
+        await acquireLock();
+        present = await persistedPresence();
+      } catch (error) {
+        await finishOperation();
+        throw error;
+      }
+      const releaseError = await finishOperation();
+      if (releaseError) throw releaseError;
+    }
+    if (present === null)
+      throw failure("STORE_READ_ERROR", "持久状态文件丢失，请恢复后再试。");
+    return present;
   }
 
   return {
-    async hasPersistedState() {
-      if (await statIfPresent(filename)) return true;
-      if (bytes > 0 || await statIfPresent(markerPath))
-        throw failure("STORE_READ_ERROR", "持久状态文件丢失，请恢复后再试。");
-      return false;
-    },
+    hasPersistedState: () => enqueue(hasPersistedState),
     read: () => serialize("read", () => structuredClone(state)),
     inspect: () =>
       serialize("inspect", () => ({

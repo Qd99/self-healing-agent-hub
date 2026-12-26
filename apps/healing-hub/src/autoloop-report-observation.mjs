@@ -295,7 +295,8 @@ function completeReport(state, entry, receipt, time, audit) {
 export function createReportObservation(observer, { store, loadConfig, now, audit, scanDocumentReviewReminders }) {
   const binding = observer?.binding;
   const interval = observer ? eventPeriod : reminderPeriod;
-  let running, controller, timer, closed = false, maintenanceWait = 0, lastMaintenanceAt, pendingMaintenance;
+  let running, runningMaintenance, controller, timer, storageCheck, closed = false;
+  let maintenanceWait = 0, lastMaintenanceAt, pendingMaintenance;
   async function currentProject() {
     return projectOf((await loadConfig()).project);
   }
@@ -397,14 +398,24 @@ export function createReportObservation(observer, { store, loadConfig, now, audi
     }
   }
 
-  function beginTick(maintenance, checkStorage, observeReports = true) {
+  function queueMaintenance() {
+    if (!pendingMaintenance) {
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      pendingMaintenance = { promise, resolve };
+    }
+    return pendingMaintenance.promise;
+  }
+  function beginTick(maintenance, observeReports = true) {
     if (closed) return Promise.resolve();
-    if (running) return running;
-    running = runTick(maintenance, checkStorage, observeReports).finally(() => {
+    if (running)
+      return maintenance && (pendingMaintenance || !runningMaintenance) ? queueMaintenance() : running;
+    runningMaintenance = maintenance;
+    running = runTick(maintenance, storageCheck, observeReports).finally(() => {
       running = undefined;
       const pending = pendingMaintenance;
       pendingMaintenance = undefined;
-      if (!closed && pending) void beginTick(true, pending.checkStorage, false).catch(() => {});
+      if (pending) pending.resolve(closed ? undefined : beginTick(true, false));
     });
     return running;
   }
@@ -412,13 +423,14 @@ export function createReportObservation(observer, { store, loadConfig, now, audi
     tick: () => beginTick(true),
     start(checkStorage) {
       if (closed || timer) return;
+      storageCheck = checkStorage;
       const scheduledTick = () => {
         maintenanceWait = Math.max(0, maintenanceWait - interval);
         if (running) {
-          if (maintenanceWait === 0) pendingMaintenance = { checkStorage };
+          if (maintenanceWait === 0) void queueMaintenance().catch(() => {});
           return;
         }
-        void beginTick(maintenanceWait === 0, checkStorage).catch(() => {});
+        void beginTick(maintenanceWait === 0).catch(() => {});
       };
       scheduledTick();
       timer = setInterval(scheduledTick, interval);
@@ -427,7 +439,6 @@ export function createReportObservation(observer, { store, loadConfig, now, audi
     async close() {
       closed = true;
       clearInterval(timer);
-      pendingMaintenance = undefined;
       controller?.abort();
       await running?.catch(() => {});
     },

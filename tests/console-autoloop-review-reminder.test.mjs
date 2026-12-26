@@ -455,3 +455,166 @@ test("old unresolved history without a credible completion date uses first local
   assert.deepEqual(withoutReminder(find(final, id)), withoutReminder(saved));
   assert.equal(f.posted.length, 0);
 });
+
+const gate = () => {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+};
+
+test("an awaited manual maintenance tick cannot skip a due reminder while scheduled observation is in progress", async (t) => {
+  const f = await fixture(t), id = await f.trigger();
+  await f.close(); f.set(due - 30000);
+  const binding = { projectScope: scope(), sourceId, expectedRule, engineInstanceId: randomUUID(),
+    generation: 1, ruleDigest: "c".repeat(64) };
+  const entered = gate(), release = gate();
+  let healthReads = 0, hold = false;
+  const service = createHealingService({
+    rootDir: f.rootDir, dataDir: f.dataDir, clock: () => new Date(f.at()), integrationsEnv: {},
+    integrationsFetch: async () => assert.fail("no real integration"),
+    autoloopReport: { sourceId, expectedRule, postEvent: async () => assert.fail("no POST"), observe: {
+      binding, attest: async () => ({ ...binding }),
+      read: async (path) => {
+        assert.equal(path, "/healthz"); healthReads++;
+        if (hold) { entered.resolve(); await release.promise; }
+        return { ok: true, commit: "a".repeat(40) };
+      },
+    } },
+  });
+  t.after(async () => { release.resolve(); await service.close(); });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  service.reportObservation.start();
+  await service.reportObservation.tick();
+  assert.equal(healthReads, 1);
+  assert.deepEqual(warnings(await f.state()), []);
+  hold = true; f.set(due); t.mock.timers.tick(30000);
+  await entered.promise;
+  let manualSettled = false;
+  const manual = service.reportObservation.tick().then(() => { manualSettled = true; });
+  await delay(10);
+  assert.equal(manualSettled, false);
+  hold = false; release.resolve(); await manual;
+  const afterManual = warnings(await f.state()).length, readsAfterManual = healthReads;
+  f.set(due + 30000); t.mock.timers.tick(30000);
+  await waitFor(async () => warnings(await f.state()).length === 1, "scheduled maintenance still completes normally");
+  assert.equal(warnings(await f.state())[0].taskId, id);
+  assert.equal(f.posted.length, 1);
+  assert.equal(readsAfterManual, 2, "manual maintenance joins observation without repeating its reads");
+  assert.equal(afterManual, 1, "awaited explicit tick must not skip its requested maintenance scan");
+});
+
+test("clock rollback pauses new warnings until the prior maintenance time is reached, then warns exactly once", async (t) => {
+  const f = await fixture(t), id = await f.trigger();
+  await f.switchProject("review-b");
+  const last = due + hour; f.set(last); await f.tick();
+  assert.deepEqual(warnings(await f.state()), []);
+  await f.switchProject(project.id);
+  f.set(due); await f.tick(); assert.deepEqual(warnings(await f.state()), []);
+  f.set(last - 1); await f.tick(); assert.deepEqual(warnings(await f.state()), []);
+  f.set(last); await f.tick();
+  const after = await f.state();
+  assert.equal(warnings(after).length, 1);
+  checkWarning(warnings(after)[0], id, last);
+  f.set(last + 1); await f.tick();
+  assert.deepEqual(warnings(await f.state()), warnings(after));
+});
+
+for (const sharedState of [false, true]) {
+  test("persisted-state check respects first-write queue and close guard, shared=" + sharedState, async (t) => {
+    const { createConsoleStore } = await import("../apps/healing-hub/src/console-store.mjs");
+    const root = await mkdtemp(join(tmpdir(), "review-store-queue-qa-")), dataDir = join(root, "new");
+    const path = join(dataDir, "console-state.json"), backup = path + ".backup";
+    const store = createConsoleStore({ dataDir, sharedState, initialState: { revision: 0, rows: [] },
+      validate(v) { assert.ok(Array.isArray(v.rows)); } });
+    const entered = gate(), release = gate();
+    t.after(async () => {
+      release.resolve();
+      try { await store.close(); } finally { await rm(root, { recursive: true, force: true }); }
+    });
+    assert.equal(await store.hasPersistedState(), false);
+    await assert.rejects(() => stat(dataDir), { code: "ENOENT" });
+    const writing = store.transact(async (next) => {
+      entered.resolve(); await release.promise;
+      next.rows.push("local synthetic row"); return { changed: true };
+    });
+    await entered.promise;
+    let settled = false;
+    const query = store.hasPersistedState().then((value) => { settled = true; return { value }; },
+      (error) => { settled = true; return { error: error.code }; });
+    await delay(100);
+    const settledEarly = settled;
+    release.resolve(); await writing;
+    const queuedResult = await query;
+    assert.equal(await store.hasPersistedState(), true);
+    await rename(path, backup);
+    let missing;
+    try { missing = await store.hasPersistedState().then((value) => ({ value }), (error) => ({ error: error.code })); }
+    finally { await rename(backup, path); }
+    assert.deepEqual(missing, { error: "STORE_READ_ERROR" }, "real initialized file loss remains an error");
+    await store.close();
+    const closed = await store.hasPersistedState().then((value) => ({ value }), (error) => ({ error: error.code }));
+    assert.deepEqual({ settledEarly, queuedResult, closed },
+      { settledEarly: false, queuedResult: { value: true }, closed: { error: "STORE_CLOSED" } });
+  });
+}
+
+for (const failFirstWrite of [false, true]) {
+  test("separate shared peer waits out the first initialization marker/rename window, fail=" + failFirstWrite, async () => {
+    const { createConsoleStore } = await import("../apps/healing-hub/src/console-store.mjs");
+    const { default: fs } = await import("node:fs/promises");
+    const { syncBuiltinESMExports } = await import("node:module");
+    const root = await mkdtemp(join(tmpdir(), "review-shared-marker-qa-")), dataDir = join(root, "state");
+    const filename = join(dataDir, "console-state.json"), markerPath = join(dataDir, "console-state.initialized");
+    const settings = { dataDir, sharedState: true, initialState: { revision: 0, rows: [] },
+      validate(v) { assert.ok(Array.isArray(v.rows)); } };
+    const writer = createConsoleStore(settings), peer = createConsoleStore(settings);
+    const release = gate(), originalRename = fs.rename;
+    let inRename = false, writing, checking;
+    // Pause only this fixture's real final state-file rename, after the real marker and lock have been written.
+    fs.rename = async (from, to) => {
+      if (to === filename) {
+        inRename = true;
+        await release.promise;
+        if (failFirstWrite) throw Object.assign(new Error("合成首次保存失败"), { code: "EIO" });
+      }
+      return originalRename(from, to);
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.equal(await peer.hasPersistedState(), false);
+      await assert.rejects(() => stat(dataDir), { code: "ENOENT" });
+      writing = writer.transact((next) => {
+        next.rows.push("local synthetic row"); return { changed: true };
+      }).then(() => ({ committed: true }), (error) => ({ error: error.code }));
+      await waitFor(() => inRename, "actual state writer must reach its first rename");
+      assert.ok((await stat(markerPath)).isFile(), "actual initialization marker exists during the write");
+      await assert.rejects(() => stat(filename), { code: "ENOENT" });
+      let settled = false;
+      checking = peer.hasPersistedState().then((value) => { settled = true; return { value }; },
+        (error) => { settled = true; return { error: error.code }; });
+      await delay(100);
+      const settledEarly = settled;
+      release.resolve();
+      assert.deepEqual(await writing, failFirstWrite ? { error: "STORE_WRITE_ERROR" } : { committed: true });
+      const result = await checking;
+      if (failFirstWrite) {
+        await assert.rejects(() => stat(markerPath), { code: "ENOENT" });
+        assert.equal(await peer.hasPersistedState(), false);
+      } else {
+        assert.deepEqual(JSON.parse(await readFile(filename, "utf8")).rows, ["local synthetic row"]);
+        assert.ok((await stat(markerPath)).isFile());
+        assert.equal(await peer.hasPersistedState(), true);
+      }
+      assert.deepEqual({ settledEarly, result },
+        { settledEarly: false, result: { value: !failFirstWrite } },
+        "a separate store must resolve the actual first-save window rather than misreport data loss");
+    } finally {
+      release.resolve();
+      await Promise.allSettled([writing, checking]);
+      fs.rename = originalRename;
+      syncBuiltinESMExports();
+      try { await Promise.all([writer.close(), peer.close()]); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+}
