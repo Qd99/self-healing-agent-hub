@@ -151,3 +151,37 @@ test("offline CLI: exact structured presence report and return codes, no caller-
     assert.equal(await readFile(file, "utf8"), bytes);
   }
 });
+
+
+for (const [name, contents, rc, bom] of [
+  ["valid Chinese text", Buffer.from("中文需求目标"), 0, false],
+  ["valid encoded replacement character", Buffer.from("\uFFFD"), 0, false],
+  ["invalid single UTF-8 byte", Buffer.from([0xff]), 2, false],
+  ["truncated multibyte UTF-8 character", Buffer.from([0xe4, 0xb8]), 2, false],
+  ["existing leading BOM rejection", Buffer.from("ordinary goal"), 2, true],
+]) {
+  test(`offline requirement CLI encoding: ${name}`, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "hub-req-encoding-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, "requirement.json");
+    const marker = Buffer.from("FIXTURE_ENCODING_MARKER");
+    const original = Buffer.from(JSON.stringify({ ...complete(), goal: marker.toString("utf8") }));
+    const offset = original.indexOf(marker);
+    assert.ok(offset >= 0);
+    const jsonBytes = Buffer.concat([original.subarray(0, offset), contents, original.subarray(offset + marker.length)]);
+    const bytes = bom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), jsonBytes]) : jsonBytes;
+    await writeFile(file, bytes);
+    const result = spawnSync(process.execPath, [cli, "--input", file], { cwd: dir, encoding: "utf8", env: { HOME: dir, LANG: "C", CI: "true" } });
+    assert.deepEqual(await readFile(file), bytes);
+    assert.deepEqual(await readdir(dir), ["requirement.json"]);
+    assert.equal(result.status, rc, result.stderr);
+    if (rc === 0) {
+      assert.equal(result.stderr, "");
+      assert.deepEqual(JSON.parse(result.stdout), report("fields-present"));
+    } else {
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /输入无效或无法读取/);
+      assert.doesNotMatch(result.stderr, /FIXTURE_ENCODING_MARKER|ordinary goal|Local documentation|Human-described uncertainty|\uFFFD/);
+    }
+  });
+}

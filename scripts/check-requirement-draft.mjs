@@ -5,7 +5,7 @@ try {
   const [flag, file, ...rest] = process.argv.slice(2);
   if (flag !== "--input" || !file || file.startsWith("--") || rest.length)
     throw new TypeError("Invalid arguments");
-  const report = inspectRequirementDraft(JSON.parse(await readFile(file, "utf8")));
+  const report = inspectRequirementDraft(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(file))));
   console.log(JSON.stringify(report, null, 2));
   process.exitCode = report.status === "fields-present" ? 0 : 1;
 } catch {
