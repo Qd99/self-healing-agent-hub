@@ -24,12 +24,15 @@ import {
 
 const manualTriage = () =>
   new Error("Baseline execution requires manual triage");
+const invalidTriageInput = () =>
+  new Error("Invalid Hub findings require manual triage");
 
 function projectHubFindings(findings, task) {
   // Older Hubs provide only the verified source. Baseline reproduction is
   // required in both protocols, even when the Hub has classified the event.
   if (findings === undefined) return [];
-  if (!Array.isArray(findings) || findings.length !== 1) throw manualTriage();
+  if (!Array.isArray(findings) || findings.length !== 1)
+    throw invalidTriageInput();
   const { ruleId, type, confidence, repairability, evidence } =
     findings[0] ?? {};
   if (
@@ -46,7 +49,7 @@ function projectHubFindings(findings, task) {
     !/^[a-f0-9]{64}$/.test(evidence.eventId) ||
     evidence.eventId !== task.source.eventId
   )
-    throw manualTriage();
+    throw invalidTriageInput();
   const { eventId, commitSha, buildNumber, result } = evidence;
   return [
     {
@@ -345,6 +348,12 @@ export function createWorkspaceEngine(
         const before = await checks(cwd, ids, options, "baseline");
         observe(options, "baseline-checks", "returned");
         const failures = before.filter((r) => r.exitCode !== 0);
+        const { beforeState } = buildEvidence(before, []);
+        // A partial list cannot prove reproduction of the required checks.
+        if (beforeState.summary.length <= 4000)
+          await options.onBaseline?.(beforeState);
+        else if (failures.length)
+          throw new Error("Baseline evidence exceeds Hub limit");
         if (!failures.length)
           throw new Error("Could not reproduce baseline failure");
         const findings = failures.map(({ id, exitCode }) => ({

@@ -501,6 +501,7 @@ export interface WorkerClaimRequest {
   actions?: ("auto-commit" | "create-pr" | "create-issue" | "retry")[];
   sourceKinds?: "jenkins"[];
   candidateVersions?: (1 | 2)[];
+  triageVersion?: 1;
   phases?: ("diagnose" | "execute")[];
 }
 export interface CandidateAcknowledgement {

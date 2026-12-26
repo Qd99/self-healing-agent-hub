@@ -38,7 +38,7 @@ function verifiedGitCommit(build, config, buildNumber) {
       candidate.SHA1 !== commit ||
       !Array.isArray(candidate.branch) ||
       candidate.branch.length !== 1 ||
-      candidate.branch[0].name !== config.scmBranch ||
+      candidate.branch[0]?.name !== config.scmBranch ||
       candidate.branch[0].SHA1 !== commit
     )
       bad();

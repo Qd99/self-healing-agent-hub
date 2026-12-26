@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createWorkerRuntime } from "../apps/healing-worker/src/runtime.mjs";
+import { createWorkspaceEngine } from "../apps/healing-worker/src/workspace.mjs";
 import { hashCandidateV2 } from "../packages/framework/src/candidate.mjs";
 import {
   claim,
@@ -86,6 +87,55 @@ test("a model response without changes reports a distinct failure and submits no
   );
   assert.equal(s.sent.at(-1)[1].result.error.code, "MODEL_NO_CANDIDATE");
 });
+test("invalid Hub findings never report a baseline execution error or reuse an old candidate", async () => {
+  const s = setup();
+  await s.journal.put(s.c.task.task.id, {
+    state: "done",
+    artifact: result().artifact,
+  });
+  s.cfg.checks = { commands: { test: ["test"] } };
+  s.c.context.safety.requiredChecks = ["test"];
+  s.engine = createWorkspaceEngine(s.cfg);
+  for (const findings of [[], [{ ruleId: "private" }]]) {
+    s.c.task.findings = findings;
+    await createWorkerRuntime(s.cfg, s).runOnce();
+    const [method, { result: receipt }] = s.sent.at(-1);
+    assert.equal(method, "complete");
+    assert.equal(receipt.error.code, "TRIAGE_INPUT_INVALID");
+    assert.equal(receipt.error.retriable, false);
+    assert.doesNotMatch(
+      receipt.error.message,
+      /baseline-execution-error|private/,
+    );
+    assert.deepEqual(receipt.evidence, {});
+  }
+});
+
+test("cleanup recovery retains this diagnosis's baseline and a fresh lease cannot inherit it", async () => {
+  const s = setup();
+  const beforeState = {
+    summary: JSON.stringify([{ id: "test", exitCode: 1 }]),
+  };
+  s.engine.diagnose = async (_, { onResources, onBaseline }) => {
+    await onResources({ version: 1 });
+    await onBaseline(beforeState);
+    throw Error("Model supplied no changes");
+  };
+  s.engine.recoverResources = async (_, { onResources }) => onResources(null);
+  assert.deepEqual(await createWorkerRuntime(s.cfg, s).runOnce(), {
+    cleanupPending: true,
+  });
+  const worker = createWorkerRuntime(s.cfg, s);
+  assert.deepEqual(await worker.runOnce(), { replayed: true });
+  assert.equal(s.sent.at(-1)[1].result.error.code, "MODEL_NO_CANDIDATE");
+  assert.deepEqual(s.sent.at(-1)[1].result.evidence, { beforeState });
+  s.c.lease.id = "fresh-lease";
+  s.publisher.readBase = async () => "b".repeat(40);
+  await worker.runOnce();
+  assert.equal(s.sent.at(-1)[1].result.error.code, "BASE_MOVED");
+  assert.deepEqual(s.sent.at(-1)[1].result.evidence, {});
+});
+
 test("manual baseline triage completes with a non-retriable failure and no proposal", async () => {
   const s = setup();
   s.engine.diagnose = async () => {

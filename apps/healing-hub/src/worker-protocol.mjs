@@ -22,6 +22,7 @@ import {
   entryCandidateHash,
   fail,
   failureResult,
+  hasRepairBaseline,
   hasSideEffects,
   invalid,
   object,
@@ -215,7 +216,8 @@ export function createWorkerProtocol({
                 (!filters.phases ||
                   filters.phases.includes(task.executionPhase)) &&
                 (task.task.payload.context.source?.kind !== "jenkins" ||
-                  filters.candidateVersions?.includes(2)) &&
+                  (body.triageVersion === 1 &&
+                    filters.candidateVersions?.includes(2))) &&
                 (task.proposal?.version !== 2 ||
                   task.executionPhase !== "execute" ||
                   (task.proposalSubmission?.workerId === workerId &&
@@ -237,17 +239,51 @@ export function createWorkerProtocol({
           for (const candidate of candidates) {
             if (candidate.task.payload.repo !== config.project.repo) continue;
             if (
+              candidate.executionPhase === "execute" &&
+              !hasRepairBaseline(candidate, candidate.evidence)
+            ) {
+              const message =
+                "旧候选缺少有效分诊或基线复现证据，未发放执行租约，请人工核对后重试。";
+              candidate.result = failureResult(
+                candidate,
+                "TRIAGE_MANUAL_REQUIRED",
+                message,
+                at,
+              );
+              candidate.status = {
+                ...candidate.status,
+                status: "failed",
+                completedAt: at,
+                message,
+              };
+              candidate.executionPhase = "done";
+              candidate.revision += 1;
+              audit(
+                state,
+                "repair-triage",
+                message,
+                identity,
+                at,
+                candidate.task.id,
+                "warning",
+                "jenkins.unverified-baseline.v1",
+              );
+              continue;
+            }
+            if (
               candidate.task.payload.context.source &&
               candidate.executionPhase === "diagnose"
             ) {
               // Older queued builds have verified provenance but no triage record.
-              if (!candidate.findings)
+              if (!candidate.findings) {
                 recordRepairTriage(state, candidate, identity, at, audit);
+                if (candidate.status.status === "failed")
+                  candidate.revision += 1;
+              }
               if (
                 candidate.findings?.[0]?.repairability !==
                 "requires-reproduction"
               ) {
-                candidate.revision += 1;
                 continue;
               }
             }
@@ -433,6 +469,12 @@ export function createWorkerProtocol({
         }
         if (kind === "code-change") requiredEvidence(evidence, entry.safety);
         else diagnosticEvidence(evidence);
+        if (!hasRepairBaseline(entry, evidence))
+          fail(
+            422,
+            "EVIDENCE_REQUIRED",
+            "候选缺少分诊或可复现的基线检查结果。",
+          );
         const trace = readTrace(body.trace);
         const at = time.toISOString();
         refreshWorker(state, entry, identity, at);
@@ -551,12 +593,15 @@ export function createWorkerProtocol({
         const interrupted = late || entry.cancellationRequested;
         // Interrupted reports record facts only; they never authorize or resume an action.
         if (!interrupted) validateSuccessfulResult(result, entry, lease);
-        const manualTriage =
+        const diagnosticFailure =
           !interrupted &&
           lease.phase === "diagnose" &&
           entry.findings &&
-          !result.success &&
-          result.error.code === "TRIAGE_MANUAL_REQUIRED";
+          !result.success;
+        const manualTriage =
+          diagnosticFailure && result.error.code === "TRIAGE_MANUAL_REQUIRED";
+        const invalidTriage =
+          diagnosticFailure && result.error.code === "TRIAGE_INPUT_INVALID";
         refreshWorker(state, entry, identity, at);
         entry.result = result;
         if (!late) {
@@ -582,6 +627,8 @@ export function createWorkerProtocol({
           entry.status.message =
             "已补录迟到回执，任务终态保持不变，请核对外部操作。";
         }
+        if (invalidTriage)
+          entry.status.message = "执行器报告分诊输入与任务不符，请人工核对。";
         if (manualTriage)
           entry.status.message =
             "执行器报告基线检查异常，未生成候选，请人工核对运行环境。";
@@ -626,7 +673,13 @@ export function createWorkerProtocol({
             : result.success
               ? "success"
               : "error",
-          manualTriage ? "worker.baseline-execution-error.v1" : undefined,
+          manualTriage
+            ? "worker.baseline-execution-error.v1"
+            : invalidTriage
+              ? "worker.invalid-triage-input.v1"
+              : diagnosticFailure && hasRepairBaseline(entry, result.evidence)
+                ? "worker.baseline-reproduced.v1"
+                : undefined,
         );
         return { changed: true, value: response };
       });

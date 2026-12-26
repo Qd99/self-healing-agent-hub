@@ -3,6 +3,27 @@ import {
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
 export const MAX_MODEL_BYTES = 256 * 1024;
+const MAX_REQUEST_BYTES = 192 * 1024;
+
+function compactFailureLogs(failures, excess) {
+  const marker = "[truncated]";
+  function shorten(log) {
+    if (excess <= 0 || typeof log !== "string") return log;
+    // Each removed code point saves at least one wire byte. Keep 512 at each end.
+    const chars = Array.from(log);
+    const remove = Math.min(excess + marker.length, chars.length - 2 * 512);
+    if (remove <= marker.length) return log;
+    chars.splice(Math.floor((chars.length - remove) / 2), remove, marker);
+    excess -= remove - marker.length;
+    return chars.join("");
+  }
+  return failures.map((failure) => ({
+    ...failure,
+    stdout: shorten(failure.stdout),
+    stderr: shorten(failure.stderr),
+  }));
+}
+
 export function validateGeneration(value) {
   if (
     !value ||
@@ -39,7 +60,7 @@ export function createModelClient(config) {
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(abort, config.timeoutMs ?? 120000);
     try {
-      const body = JSON.stringify({
+      const request = {
         model: config.model,
         temperature: 0,
         response_format: { type: "json_object" },
@@ -51,9 +72,20 @@ export function createModelClient(config) {
           },
           { role: "user", content: JSON.stringify(input) },
         ],
-      });
-      if (Buffer.byteLength(body) > 192 * 1024)
-        throw new Error("Model request exceeded context limit");
+      };
+      let body = JSON.stringify(request);
+      const excess = Buffer.byteLength(body) - MAX_REQUEST_BYTES;
+      if (excess > 0) {
+        if (input?.findings?.length && Array.isArray(input.failures)) {
+          request.messages[1].content = JSON.stringify({
+            ...input,
+            failures: compactFailureLogs(input.failures, excess),
+          });
+          body = JSON.stringify(request);
+        }
+        if (Buffer.byteLength(body) > MAX_REQUEST_BYTES)
+          throw new Error("Model request exceeded context limit");
+      }
       const response = await fetch(config.endpoint, {
         method: "POST",
         redirect: "error",

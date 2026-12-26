@@ -295,7 +295,7 @@ export function createCheckRunner({ runCommand = defaultRunCommand } = {}) {
         container.HostConfig?.RestartPolicy?.Name !== "no"
       )
         throw unavailable();
-      if ([125, 126, 127].includes(state.ExitCode))
+      if (state.OOMKilled === true || [125, 126, 127].includes(state.ExitCode))
         throw Object.assign(unavailable(), {
           code: "CHECK_RESERVED_EXIT",
           exitCode: state.ExitCode,

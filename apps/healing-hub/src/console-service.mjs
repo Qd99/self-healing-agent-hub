@@ -35,6 +35,7 @@ import {
   createApprovalGates,
   fail,
   failureResult,
+  hasRepairBaseline,
   hasSideEffects,
   integer,
   invalid,
@@ -528,6 +529,11 @@ export function createHealingService({
       : 0;
     integer(retryCount, 10000);
     const rule = route(config, state, type, retryCount);
+    if (
+      retryOf?.task.payload.context.source &&
+      rule.processor.action !== "create-pr"
+    )
+      fail(422, "INVALID_ROUTE", "Jenkins 修复重试需要 create-pr 路由。");
     const id = randomUUID();
     const entry = {
       task: {
@@ -668,6 +674,7 @@ export function createHealingService({
     return { message: entry.status.message, taskId: id };
   }
   const ciVerification = createCiVerificationService({
+    idempotent,
     clock,
     loadConfig,
     integrations,
@@ -1013,6 +1020,12 @@ export function createHealingService({
           conflict("审批轮次已变化，或当前没有可处理的审批。");
         const comment = text(body.comment ?? "", 500, decision === "approve");
         const at = time.toISOString();
+        if (decision !== "reject" && !hasRepairBaseline(entry, entry.evidence))
+          fail(
+            422,
+            "EVIDENCE_REQUIRED",
+            "候选缺少有效分诊或基线复现证据，请拒绝后重新诊断。",
+          );
         validateProposal(entry);
         if (decision === "resubmit") {
           if (flow.status !== "rejected" || entry.status.status !== "cancelled")

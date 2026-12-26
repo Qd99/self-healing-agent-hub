@@ -19,7 +19,7 @@ Authorization: Bearer <Worker 令牌>
 ```
 
 ```json
-{ "engineId": "fast", "workerId": "agent-host-01" }
+{ "engineId": "fast", "workerId": "agent-host-01", "candidateVersions": [2], "triageVersion": 1 }
 ```
 
 engineId 必须是服务端已配置引擎，目前配置投影支持 `fast` 和 `complex`。无可执行任务返回 `{ "task": null }`，Worker 可稍后再领。成功领取返回：
@@ -39,6 +39,8 @@ engineId 必须是服务端已配置引擎，目前配置投影支持 `fast` 和
 Jenkins 诊断领取响应的 `task.findings` 来自服务端校验。Worker 对照来源事件、构建号与提交校验该结论，明确为空、低置信度或不匹配时停止。旧 Hub 省略字段时仍需本机复现，基线全绿不会请求模型。具体分诊规则见[运行指南](healing-worker-guide.md#自动修复前的故障分诊)。
 
 ## 2. 维持续租与取消
+
+Jenkins Worker 必须声明 `triageVersion: 1`。候选的 `evidence.beforeState.summary` 为 JSON 数组，按冻结检查顺序包含每项检查的 `id`、`exitCode`。至少一项退出码为 1–124，其他必须为 0–124。Hub 在接收、审批和签发执行租约前复核该证据。
 
 默认租约 60 秒；建议每 15–20 秒发送：
 

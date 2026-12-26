@@ -16,6 +16,7 @@ import {
 } from "./console-domain.mjs";
 
 export function createCiVerificationService({
+  idempotent,
   clock,
   loadConfig,
   integrations,
@@ -100,19 +101,26 @@ export function createCiVerificationService({
         if (error.code !== "SCM_PROVENANCE_UNSUPPORTED") throw error;
         await mutate(
           actor,
-          (state, config, identity, time) => {
-            audit(
+          (state, config, identity, time) =>
+            idempotent(
               state,
-              "repair-triage",
-              `Jenkins 构建 #${body.buildNumber} 的来源证据不足，未建单，请人工核对。`,
-              identity,
-              time.toISOString(),
-              undefined,
-              "warning",
               "jenkins.unverified-source.v1",
-            );
-            return { changed: true };
-          },
+              { ...body, repo: config.project.repo },
+              identity,
+              () => {
+                audit(
+                  state,
+                  "repair-triage",
+                  `Jenkins 构建 #${body.buildNumber} 的来源证据不足，未建单，请人工核对。`,
+                  identity,
+                  time.toISOString(),
+                  undefined,
+                  "warning",
+                  "jenkins.unverified-source.v1",
+                );
+                return { changed: true, value: {} };
+              },
+            ),
           false,
         );
         throw error;

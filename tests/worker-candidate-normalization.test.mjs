@@ -282,6 +282,7 @@ test("legacy raw-summary pending proposal replays original body and adopts only 
     engineId: "fast",
     workerId: f.config.workerId,
     candidateVersions: [2],
+    triageVersion: 1,
   });
   const output = await f.engine.diagnose(claim);
   const proposalBody = {
@@ -376,6 +377,7 @@ test("real Hub rejects v2 path aliases without silently changing the reviewed pa
     engineId: "fast",
     workerId: f.config.workerId,
     candidateVersions: [2],
+    triageVersion: 1,
   });
   const output = await f.engine.diagnose(claim);
   for (const path of [
@@ -538,6 +540,7 @@ test("legacy noncanonical paths remain blocked across restart without replay or 
         engineId: "fast",
         workerId: f.config.workerId,
         candidateVersions: [2],
+        triageVersion: 1,
       });
       const output = await f.engine.diagnose(claim);
       const diff = [{ ...output.diff[0], path }];

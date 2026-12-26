@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createWorkerRuntime } from "../apps/healing-worker/src/runtime.mjs";
+import { claim, config, memory } from "./fixtures/worker/fixture.mjs";
 import { runCommand } from "../apps/healing-worker/src/process-runner.mjs";
 import { createDockerTransport } from "./fixtures/worker/docker-transport.mjs";
 import {
@@ -180,6 +182,77 @@ test("rejects non-reproducing baseline without asking model", async (t) => {
   await assert.rejects(f.engine.diagnose(f.claim), /reproduce/i);
   assert.equal(called, false);
 });
+for (const [size, exitCode, code] of [
+  [4000, 7, "MODEL_NO_CANDIDATE"],
+  [4000, 0, "BASELINE_NOT_REPRODUCED"],
+  [4001, 7, "BASELINE_EVIDENCE_TOO_LARGE"],
+]) {
+  test(`no candidate preserves only complete baseline evidence: ${code}`, async (t) => {
+    const generate = t.mock.fn(async () => ({
+      summary: "private model response",
+      changes: [],
+    }));
+    const f = await fixture(t, {
+      generate,
+      runCheck: async ({ id }) => ({
+        exitCode: id.startsWith("test") ? exitCode : 0,
+        stdout: "private stdout",
+        stderr: "private stderr",
+      }),
+    });
+    f.claim.lease = claim().lease;
+    const receipts = [];
+    const worker = createWorkerRuntime(
+      {
+        ...config(),
+        repository: f.config.repository,
+        heartbeatIntervalMs: 30000,
+      },
+      {
+        engine: f.engine,
+        journal: memory(),
+        publisher: {
+          readBase: async () => f.claim.task.task.payload.context.commitSha,
+        },
+        client: {
+          claim: async () => f.claim,
+          complete: async (_, body) => receipts.push(body.result),
+        },
+      },
+    );
+    const ids = Array.from({ length: 15 }, (_, i) =>
+      String(i).padEnd(227, "x"),
+    );
+    ids.push("test".padEnd(size === 4000 ? 226 : 227, "x"));
+    f.claim.context.safety.requiredChecks = ids;
+    f.config.checks.commands = Object.fromEntries(
+      ids.map((id) => [id, ["test"]]),
+    );
+    const expected = ids.map((id, i) => ({
+      id,
+      exitCode: i === 15 ? exitCode : 0,
+    }));
+    assert.equal(JSON.stringify(expected).length, size);
+    assert.deepEqual(await worker.runOnce(), { stopped: true });
+    const receipt = receipts.at(-1);
+    assert.equal(
+      generate.mock.callCount(),
+      code === "MODEL_NO_CANDIDATE" ? 1 : 0,
+    );
+    assert.equal(receipt.error.code, code);
+    assert.deepEqual(receipt.logs, []);
+    assert.doesNotMatch(JSON.stringify(receipt), /private/);
+    if (size === 4000) {
+      assert.deepEqual(
+        JSON.parse(receipt.evidence.beforeState.summary),
+        expected,
+      );
+    } else {
+      assert.deepEqual(receipt.evidence, {});
+    }
+  });
+}
+
 test("an admissible long baseline keeps the trace inside the Hub limit", async (t) => {
   const f = await fixture(t);
   const ids = Array.from(
@@ -321,10 +394,12 @@ for (const exitCode of [125, 126, 127, 128, 137, 255]) {
     });
     f.config.checks.commands = { broken: ["a"], abnormal: ["b"], later: ["c"] };
     f.claim.context.safety.requiredChecks = ["broken", "abnormal", "later"];
+    const onBaseline = t.mock.fn();
     await assert.rejects(
-      f.engine.diagnose(f.claim),
+      f.engine.diagnose(f.claim, { onBaseline }),
       /Baseline execution requires manual triage/,
     );
+    assert.equal(onBaseline.mock.callCount(), 0);
     assert.equal(generate.mock.callCount(), 0);
     assert.deepEqual(checked, ["broken", "abnormal"]);
   });
@@ -358,6 +433,8 @@ test("Docker baseline reserved exits require manual triage, but launch failures 
     { skipExecution: true, startExitCode: 125 },
     { createExitCode: 125 },
   ]) {
+    const docker = createDockerTransport();
+    const f = await dockerFixture(t, docker, generate);
     Object.assign(docker.control, control);
     await assert.rejects(
       f.engine.diagnose(f.claim),

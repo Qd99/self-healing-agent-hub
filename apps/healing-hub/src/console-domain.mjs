@@ -646,6 +646,31 @@ function repairFindings(entry) {
   ];
 }
 
+export function hasRepairBaseline(entry, evidence) {
+  if (!entry.task.payload.context.source) return true;
+  if (entry.findings?.[0]?.repairability !== "requires-reproduction")
+    return false;
+  let checks;
+  try {
+    checks = JSON.parse(evidence?.beforeState?.summary);
+  } catch {
+    return false;
+  }
+  const required = entry.safety.requiredChecks;
+  return (
+    Array.isArray(checks) &&
+    checks.length === required.length &&
+    checks.every(
+      (check, index) =>
+        check?.id === required[index] &&
+        Number.isInteger(check.exitCode) &&
+        check.exitCode >= 0 &&
+        check.exitCode < 125,
+    ) &&
+    checks.some((check) => check.exitCode !== 0)
+  );
+}
+
 export function recordRepairTriage(state, entry, actor, at, audit) {
   const findings = repairFindings(entry);
   if (!findings) return;
