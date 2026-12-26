@@ -647,7 +647,9 @@ function repairFindings(entry) {
 }
 
 export function hasRepairBaseline(entry, evidence) {
-  if (!entry.task.payload.context.source) return true;
+  const source = entry.task.payload.context.source;
+  if (!source) return true;
+  if (evidence?.beforeState?.commitSha !== source.commitSha) return false;
   if (entry.findings?.[0]?.repairability !== "requires-reproduction")
     return false;
   let checks;
@@ -669,6 +671,15 @@ export function hasRepairBaseline(entry, evidence) {
     ) &&
     checks.some((check) => check.exitCode !== 0)
   );
+}
+
+export function requireRepairBaseline(entry) {
+  if (!hasRepairBaseline(entry, entry.evidence))
+    fail(
+      422,
+      "EVIDENCE_REQUIRED",
+      "候选缺少同一提交的分诊或基线复现证据，请拒绝后重新诊断。",
+    );
 }
 
 export function recordRepairTriage(state, entry, actor, at, audit) {

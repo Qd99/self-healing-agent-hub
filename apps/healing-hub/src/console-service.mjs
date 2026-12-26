@@ -35,7 +35,7 @@ import {
   createApprovalGates,
   fail,
   failureResult,
-  hasRepairBaseline,
+  requireRepairBaseline,
   hasSideEffects,
   integer,
   invalid,
@@ -1021,15 +1021,10 @@ export function createHealingService({
         const comment = text(body.comment ?? "", 500, decision === "approve");
         const at = time.toISOString();
         validateProposal(entry);
-        if (decision !== "reject" && !hasRepairBaseline(entry, entry.evidence))
-          fail(
-            422,
-            "EVIDENCE_REQUIRED",
-            "候选缺少有效分诊或基线复现证据，请拒绝后重新诊断。",
-          );
         if (decision === "resubmit") {
           if (flow.status !== "rejected" || entry.status.status !== "cancelled")
             conflict("只有已拒绝的方案可以重新发起审批。");
+          requireRepairBaseline(entry);
           flow.round += 1;
           flow.status = "pending";
           flow.gates = createApprovalGates();
@@ -1058,6 +1053,7 @@ export function createHealingService({
               .some((gate) => gate.status !== "approved")
           )
             conflict("审批节点已变化或尚未解锁。");
+          if (decision === "approve") requireRepairBaseline(entry);
           if (
             decision === "approve" &&
             index === flow.gates.length - 1 &&

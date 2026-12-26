@@ -301,7 +301,23 @@ export function createWorkerProtocol({
             entry = candidate;
             break;
           }
-          if (!entry) return { changed: true, value: { task: null } };
+          if (!entry) {
+            const incompatible =
+              filters.sourceKinds?.includes("jenkins") &&
+              body.triageVersion !== 1;
+            return {
+              changed: true,
+              value: {
+                task: null,
+                ...(incompatible
+                  ? {
+                      reason: "TRIAGE_VERSION_REQUIRED",
+                      message: "Jenkins 修复需要支持分诊版本 1 的执行器。",
+                    }
+                  : {}),
+              },
+            };
+          }
           entry.lease = {
             id: randomUUID(),
             phase: entry.executionPhase,

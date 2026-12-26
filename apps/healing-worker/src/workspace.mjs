@@ -348,7 +348,7 @@ export function createWorkspaceEngine(
         const before = await checks(cwd, ids, options, "baseline");
         observe(options, "baseline-checks", "returned");
         const failures = before.filter((r) => r.exitCode !== 0);
-        const { beforeState } = buildEvidence(before, []);
+        const { beforeState } = buildEvidence(before, [], task.commitSha);
         // A partial list cannot prove reproduction of the required checks.
         if (beforeState.summary.length <= 4000)
           await options.onBaseline?.(beforeState);
@@ -441,7 +441,7 @@ export function createWorkspaceEngine(
             },
           ],
           diff: measured.diff,
-          evidence: buildEvidence(before, after),
+          evidence: buildEvidence(before, after, task.commitSha),
           candidate: measured.candidate,
         };
         const artifact = {

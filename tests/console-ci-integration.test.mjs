@@ -70,7 +70,10 @@ const proposal = {
     },
   ],
   evidence: {
-    beforeState: { summary: JSON.stringify([{ id: "tests", exitCode: 1 }]) },
+    beforeState: {
+      commitSha: base,
+      summary: JSON.stringify([{ id: "tests", exitCode: 1 }]),
+    },
     testsRun: ["tests"],
     checksPass: ["tests"],
     checksFail: [],
@@ -223,10 +226,9 @@ test("legacy workers cannot claim Jenkins work even with v2 candidates", async (
   const { service } = await fixture(t);
   await service.importJenkinsBuild(importRequest, manager);
   for (const triageVersion of [undefined, "1", 2]) {
-    assert.equal(
-      (await service.claim({ ...claim, triageVersion }, worker)).task,
-      null,
-    );
+    const response = await service.claim({ ...claim, triageVersion }, worker);
+    assert.equal(response.task, null);
+    assert.equal(response.reason, "TRIAGE_VERSION_REQUIRED");
   }
   assert.equal((await service.claim(claim, worker)).lease.phase, "diagnose");
 });
@@ -254,7 +256,10 @@ test("Jenkins proposal requires a complete, reproduced baseline with no abnormal
         {
           ...proposal,
           leaseId: lease.id,
-          evidence: { ...proposal.evidence, beforeState: { summary } },
+          evidence: {
+            ...proposal.evidence,
+            beforeState: { commitSha: base, summary },
+          },
         },
         worker,
       ),
@@ -263,6 +268,28 @@ test("Jenkins proposal requires a complete, reproduced baseline with no abnormal
   }
   assert.equal((await service.snapshot()).tasks[0].proposal, undefined);
   await service.proposal(taskId, { ...proposal, leaseId: lease.id }, worker);
+});
+
+test("a baseline from another commit cannot authorize repair", async (t) => {
+  const { service } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  const { lease } = await service.claim(claim, worker);
+  for (const commitSha of [undefined, "d".repeat(40)]) {
+    const beforeState = { ...proposal.evidence.beforeState, commitSha };
+    await assert.rejects(
+      service.proposal(
+        taskId,
+        {
+          ...proposal,
+          leaseId: lease.id,
+          evidence: { ...proposal.evidence, beforeState },
+        },
+        worker,
+      ),
+      { code: "EVIDENCE_REQUIRED" },
+    );
+  }
+  assert.equal((await service.snapshot()).tasks[0].proposal, undefined);
 });
 
 for (const phase of ["diagnose", "review", "execute"]) {
@@ -289,10 +316,25 @@ for (const phase of ["diagnose", "review", "execute"]) {
         reopened.proposal(taskId, { ...proposal, leaseId: lease.id }, worker),
         { code: "EVIDENCE_REQUIRED" },
       );
-    if (phase === "review")
+    if (phase === "review") {
+      const [task] = (await reopened.snapshot()).tasks;
+      await assert.rejects(
+        reopened.decide(
+          taskId,
+          {
+            decision: "resubmit",
+            comment: "review",
+            expectedRevision: task.revision,
+            round: task.approvalFlow.round,
+          },
+          manager,
+        ),
+        { status: 409 },
+      );
       await assert.rejects(approve(reopened, taskId), {
         code: "EVIDENCE_REQUIRED",
       });
+    }
     assert.equal((await reopened.claim(claim, worker)).task, null);
     if (phase === "execute")
       assert.equal(

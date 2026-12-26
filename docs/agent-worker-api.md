@@ -40,7 +40,7 @@ Jenkins 诊断领取响应的 `task.findings` 来自服务端校验。Worker 对
 
 ## 2. 维持续租与取消
 
-Jenkins Worker 必须声明 `triageVersion: 1`。候选的 `evidence.beforeState.summary` 为 JSON 数组，按冻结检查顺序包含每项检查的 `id`、`exitCode`。至少一项退出码为 1–124，其他必须为 0–124。Hub 在接收、审批和签发执行租约前复核该证据。
+Jenkins Worker 必须声明 `triageVersion: 1`。请求限定 Jenkins 来源但版本不匹配时返回 `task: null` 和 `reason: "TRIAGE_VERSION_REQUIRED"`。候选的 `evidence.beforeState.commitSha` 必须与已核验的构建提交一致。`summary` 为 JSON 数组，按冻结检查顺序包含每项检查的 `id`、`exitCode`。至少一项退出码为 1–124，其他必须为 0–124。Hub 在接收、审批和签发执行租约前复核该证据。诊断失败也保留已完成的基线检查事实，全部通过仍判定为未复现，失败回执不会据此宣称完成了候选检查。
 
 默认租约 60 秒；建议每 15–20 秒发送：
 
