@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+export const MAX_WORKER_RESPONSE_BYTES = 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function invalid(field) {
   throw new TypeError(`Invalid candidate ${field}`);

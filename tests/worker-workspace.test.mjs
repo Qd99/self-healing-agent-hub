@@ -221,7 +221,7 @@ test("context can read edit-only lockfiles from configuration and failure output
   const content = "{}\n";
   await writeFile(join(f.repo, path), content);
   f.git("add", path);
-  const safety = { protectedPaths: [path], contextProtectedPaths: [] };
+  const safety = { protectedPaths: [path], editOnlyPaths: [path] };
   for (const policy of [safety, { protectedPaths: ["deploy/"] }]) {
     assert.deepEqual(
       await collectContext(f.repo, { configPaths: [path], safety: policy }),
@@ -255,7 +255,7 @@ test("context keeps original exclusions and honors both Hub policy formats", asy
     ".github/workflows/ci.yml",
   ]) {
     await assert.rejects(
-      read(path, { protectedPaths: [], contextProtectedPaths: [] }),
+      read(path, { protectedPaths: [], editOnlyPaths: [] }),
       /(?:Unsafe|Protected(?: credential)?) file path/,
       path,
     );
@@ -264,7 +264,7 @@ test("context keeps original exclusions and honors both Hub policy formats", asy
   for (const path of ["deploy/release.yml", "package-lock.json"]) {
     await assert.rejects(read(path, { protectedPaths }), /Protected file path/);
     await assert.rejects(
-      read(path, { protectedPaths, contextProtectedPaths: protectedPaths }),
+      read(path, { protectedPaths, editOnlyPaths: [] }),
       /Protected file path/,
     );
   }

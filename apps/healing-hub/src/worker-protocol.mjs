@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  MAX_WORKER_RESPONSE_BYTES,
   normalizeCandidateV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
@@ -300,45 +301,51 @@ export function createWorkerProtocol({
             at,
             entry.task.id,
           );
-          return {
-            changed: true,
-            value: {
-              task: publicTask(entry),
-              lease: {
-                id: entry.lease.id,
-                phase: entry.lease.phase,
-                expiresAt: entry.lease.expiresAt,
+          const value = {
+            task: publicTask(entry),
+            lease: {
+              id: entry.lease.id,
+              phase: entry.lease.phase,
+              expiresAt: entry.lease.expiresAt,
+            },
+            context: {
+              safety: {
+                ...copy(entry.safety),
+                ...taskProtection(state, entry),
               },
-              context: {
-                safety: {
-                  ...copy(entry.safety),
-                  ...taskProtection(state, entry),
-                },
-                rule: copy(entry.routingRule),
-                monitoring: monitoringFor(config, state),
-                ...(entry.lease.phase === "execute" &&
-                entry.proposal?.version === 2 &&
-                integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
-                  ? { qaGateRequired: true }
-                  : {}),
-                ...(entry.lease.phase === "diagnose" &&
-                integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
-                  ? {
-                      knowledge: approvedKnowledge(
-                        state.workbenchRecords,
-                        config.project,
-                        entry.task.payload.context.commitSha,
-                        [
-                          entry.title,
-                          entry.task.type,
-                          ...(entry.task.payload.files || []),
-                        ].join(" "),
-                      ),
-                    }
-                  : {}),
-              },
+              rule: copy(entry.routingRule),
+              monitoring: monitoringFor(config, state),
+              ...(entry.lease.phase === "execute" &&
+              entry.proposal?.version === 2 &&
+              integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
+                ? { qaGateRequired: true }
+                : {}),
+              ...(entry.lease.phase === "diagnose" &&
+              integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
+                ? {
+                    knowledge: approvedKnowledge(
+                      state.workbenchRecords,
+                      config.project,
+                      entry.task.payload.context.commitSha,
+                      [
+                        entry.title,
+                        entry.task.type,
+                        ...(entry.task.payload.files || []),
+                      ].join(" "),
+                    ),
+                  }
+                : {}),
             },
           };
+          if (
+            Buffer.byteLength(JSON.stringify(value)) > MAX_WORKER_RESPONSE_BYTES
+          )
+            fail(
+              413,
+              "CLAIM_TOO_LARGE",
+              "领取响应超过执行器上限，未签发租约。",
+            );
+          return { changed: true, value };
         },
       );
       if (advanced.enabled && response.task && response.context?.knowledge) {

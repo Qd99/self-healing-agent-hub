@@ -107,10 +107,12 @@ function taskPatterns(state, entry) {
 }
 
 export function taskProtection(state, entry) {
-  const contextProtectedPaths = taskPatterns(state, entry);
+  const configured = taskPatterns(state, entry);
   return {
-    protectedPaths: effectivePaths(contextProtectedPaths),
-    contextProtectedPaths,
+    protectedPaths: effectivePaths(configured),
+    editOnlyPaths: MANDATORY_EDIT_PATHS.filter(
+      (path) => !configured.includes(path),
+    ),
   };
 }
 

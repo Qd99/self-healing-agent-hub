@@ -112,7 +112,9 @@ function validateWorkspacePath(path) {
 
 export function validateContextPath(path, safety = {}) {
   validateWorkspacePath(path);
-  const patterns = safety.contextProtectedPaths ?? safety.protectedPaths ?? [];
+  const patterns = (safety.protectedPaths ?? []).filter(
+    (pattern) => !safety.editOnlyPaths?.includes(pattern),
+  );
   if (matchesProtectedPath(path, [...MANDATORY_CONTEXT_PATHS, ...patterns]))
     throw new Error("Protected file path");
 }

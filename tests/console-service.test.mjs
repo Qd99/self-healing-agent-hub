@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { validateResponse } from "../packages/contract/src/validate.mjs";
+import { boundedJson } from "../apps/healing-worker/src/hub-client.mjs";
 
 const manager = { id: "local-admin", name: "Local administrator" };
 const worker = { id: "worker-key-a", name: "Build worker" };
@@ -396,6 +397,37 @@ test("only approval of the exact configured path change updates new tasks and su
   );
 });
 
+test("large multibyte project policies fit in one real Worker claim", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  const paths = Array.from(
+    { length: 1000 },
+    (_, i) => "目录/".repeat(75) + i + "/",
+  );
+  await editPaths(rootDir, paths);
+  const { claim } = await createAndClaim(service);
+  const parsed = await boundedJson(Response.json(claim));
+  const effective = new Set(parsed.context.safety.protectedPaths);
+  assert.ok(paths.every((path) => effective.has(path)));
+  assert.ok(effective.has("package-lock.json"));
+});
+
+test("a response beyond the Worker limit never commits a running lease", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  await editPaths(
+    rootDir,
+    Array.from({ length: 1000 }, (_, i) => "目".repeat(480) + i + "/"),
+  );
+  const { taskId } = await service.trigger(input, manager);
+  await assert.rejects(
+    service.claim({ engineId: "fast", workerId: "worker-a" }, worker),
+    { code: "CLAIM_TOO_LARGE" },
+  );
+  const snapshot = await service.snapshot();
+  assert.equal(entry(snapshot, taskId).status.status, "pending");
+  assert.equal(entry(snapshot, taskId).revision, 1);
+  assert.ok(!snapshot.activity.some((e) => e.action === "running"));
+});
+
 test("upgrading legacy tasks preserves their last path policy until approval", async (t) => {
   const { service, rootDir, dataDir, open } = await fixture(t);
   const { taskId } = await service.trigger(input, manager);
@@ -424,9 +456,10 @@ test("upgrading legacy tasks preserves their last path policy until approval", a
   assert.ok(second.context.safety.protectedPaths.includes("deploy/"));
   assert.ok(second.context.safety.protectedPaths.includes(".git"));
   assert.ok(second.context.safety.protectedPaths.includes("package-lock.json"));
+  const { protectedPaths, editOnlyPaths } = second.context.safety;
   assert.deepEqual(
-    second.context.safety.contextProtectedPaths,
-    config.safety.protectedPaths,
+    new Set(protectedPaths.filter((path) => !editOnlyPaths.includes(path))),
+    new Set(config.safety.protectedPaths),
   );
 });
 
