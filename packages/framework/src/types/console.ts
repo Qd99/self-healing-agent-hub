@@ -198,6 +198,7 @@ export interface ConsoleCapabilities {
   cancel: boolean;
   retry: boolean;
   approve: boolean;
+  approveProtectedPaths?: boolean;
   updateRules: boolean;
   updateMonitoring?: boolean;
   reconcile?: boolean;
@@ -238,6 +239,8 @@ export interface ConsoleRule {
 export interface ConsoleSafety {
   maxFilesPerFix?: number;
   protectedPaths?: string[];
+  /** Built-in edit exclusions not explicitly configured by the repository. */
+  editOnlyPaths?: string[];
   requiredChecks?: string[];
   circuitBreaker?: {
     enabled?: boolean;
@@ -397,6 +400,11 @@ export interface ConsoleSnapshot {
   engines: ConsoleEngine[];
   rules: ConsoleRule[];
   safety: ConsoleSafety;
+  protectedPathChange?: {
+    changeId: string;
+    previousPaths: string[];
+    protectedPaths: string[];
+  };
   triggers: ConsoleTriggers;
   /** Optional for compatibility with existing API v1 snapshots. */
   monitoring?: MonitoringSnapshot;

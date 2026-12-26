@@ -79,6 +79,10 @@ export const existingOperations = Object.freeze({
     idempotent: true,
   }),
   approvalDecide: write("/approvals/:id/decision", "approve"),
+  protectedPathsApprove: write(
+    "/safety/protected-paths/approve",
+    "approveProtectedPaths",
+  ),
   taskVerify: write("/tasks/:id/verification", "verifyResult"),
   taskReconcile: write("/tasks/:id/reconcile", "reconcile", {
     idempotent: true,

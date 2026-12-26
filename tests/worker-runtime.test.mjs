@@ -592,8 +592,38 @@ test("definitively rejected proposal resolves a failed receipt instead of endles
   assert.equal(s.journal.get(s.c.task.task.id).state, "done");
   assert.equal(s.sent.at(-1)[0], "complete");
   assert.equal(s.sent.at(-1)[1].result.success, false);
+  assert.equal(s.sent.at(-1)[1].result.error.code, "PROPOSAL_REJECTED");
   assert.equal(submissions, 1);
 });
+
+for (const replay of [false, true]) {
+  test(`Hub 422 PROTECTED_PATH survives ${replay ? "proposal replay" : "initial submission"}`, async () => {
+    const s = setup();
+    const bodies = [];
+    s.client.proposal = async (id, body) => {
+      bodies.push(structuredClone(body));
+      throw Object.assign(Error("private Hub details"), {
+        status: replay && bodies.length === 1 ? 408 : 422,
+        code: "PROTECTED_PATH",
+      });
+    };
+    const worker = createWorkerRuntime(s.cfg, s);
+    if (replay) {
+      await worker.runOnce();
+      assert.equal(s.journal.get(s.c.task.task.id).state, "proposal-pending");
+      assert.equal(s.sent.some(([method]) => method === "complete"), false);
+    }
+    await worker.runOnce();
+    if (replay) assert.deepEqual(bodies[0], bodies[1]);
+    assert.equal(s.journal.get(s.c.task.task.id).state, "done");
+    const [method, { result }] = s.sent.at(-1);
+    assert.equal(method, "complete");
+    assert.equal(result.success, false);
+    assert.equal(result.error.code, "PROTECTED_PATH");
+    assert.equal(result.error.retriable, false);
+    assert.doesNotMatch(result.error.message, /private Hub details/);
+  });
+}
 
 import { createCheckRunner } from "../apps/healing-worker/src/check-runner.mjs";
 test("real Docker check-runner startup errors become actionable runtime failure receipts", async () => {

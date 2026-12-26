@@ -15,9 +15,13 @@ import {
   chmod,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import {
+  applyChanges,
+  collectContext,
+} from "../apps/healing-worker/src/workspace-patch.mjs";
 const modulePath = "../apps/healing-worker/src/workspace.mjs";
 async function fixture(t, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), "worker-engine-"));
@@ -546,6 +550,115 @@ test("rejects malformed, unsafe, duplicate and protected model changes", async (
     });
     await assert.rejects(f.engine.diagnose(f.claim));
   }
+});
+test("context can read edit-only lockfiles from configuration and failure output", async (t) => {
+  const f = await fixture(t);
+  const path = "package-lock.json";
+  const content = "{}\n";
+  await writeFile(join(f.repo, path), content);
+  f.git("add", path);
+  const safety = { protectedPaths: [path], editOnlyPaths: [path] };
+  for (const policy of [safety, { protectedPaths: ["deploy/"] }]) {
+    assert.deepEqual(
+      await collectContext(f.repo, { configPaths: [path], safety: policy }),
+      [{ path, content }],
+    );
+  }
+  assert.deepEqual(
+    await collectContext(f.repo, {
+      failures: [{ exitCode: 1, stderr: "./package-lock.json:1" }],
+      git: (_, args) => f.git(...args),
+      safety,
+    }),
+    [{ path, content }],
+  );
+  await assert.rejects(
+    applyChanges(f.repo, [{ path, content: "changed" }], safety),
+    /Protected file path/,
+  );
+});
+test("context keeps original exclusions and honors both Hub policy formats", async (t) => {
+  const f = await fixture(t);
+  const read = (path, safety) =>
+    collectContext(f.repo, { configPaths: [path], safety });
+  for (const path of [
+    ".git/config",
+    "nested/.GiT/HEAD",
+    ".env",
+    ".gitattributes",
+    ".gitmodules",
+    "Jenkinsfile",
+    ".github/workflows/ci.yml",
+  ]) {
+    await assert.rejects(
+      read(path, { protectedPaths: [], editOnlyPaths: [] }),
+      /(?:Unsafe|Protected(?: credential)?) file path/,
+      path,
+    );
+  }
+  const protectedPaths = ["deploy/", "package-lock.json"];
+  for (const path of ["deploy/release.yml", "package-lock.json"]) {
+    await assert.rejects(read(path, { protectedPaths }), /Protected file path/);
+    await assert.rejects(
+      read(path, { protectedPaths, editOnlyPaths: [] }),
+      /Protected file path/,
+    );
+  }
+});
+test("workspace edits enforce mandatory and additional protected paths", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "worker-edits-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const noExtras = { protectedPaths: [] };
+  const safety = { protectedPaths: ["deploy/"] };
+  for (const path of [
+    ".git/config",
+    "nested/.GiT/HEAD",
+    ".gitmodules",
+    "app/.GitModules",
+    ".gitattributes",
+    "src/.GITATTRIBUTES",
+    ".github/workflows/ci.yml",
+    ".GitHub/Workflows/build.yml",
+    "Jenkinsfile",
+    "jenkinsFILE",
+    ".gitlab-ci.yml",
+    ".GITLAB-CI.YML",
+    "package-lock.json",
+    "app/Package-Lock.JSON",
+    "pnpm-lock.yaml",
+    "app/PNPM-LOCK.YAML",
+    "yarn.lock",
+    "app/Yarn.Lock",
+  ]) {
+    await t.test(path, async () => {
+      const file = join(cwd, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "original");
+      await assert.rejects(
+        applyChanges(cwd, [{ path, content: "changed" }], noExtras),
+        /(?:Unsafe|Protected) file path/,
+      );
+      await assert.rejects(
+        applyChanges(cwd, [{ path, content: null }], safety),
+        /(?:Unsafe|Protected) file path/,
+      );
+      assert.equal(await readFile(file, "utf8"), "original");
+    });
+  }
+  await t.test("custom directory blocks file creation", async () => {
+    const path = "deploy/release.yml";
+    await assert.rejects(
+      applyChanges(cwd, [{ path, content: "changed" }], safety),
+      /Protected file path/,
+    );
+    await assert.rejects(readFile(join(cwd, path)), { code: "ENOENT" });
+  });
+  await t.test("similar ordinary filenames remain editable", async () => {
+    const path = "deployment/yarn.lock.md";
+    await applyChanges(cwd, [{ path, content: "original" }], safety);
+    await applyChanges(cwd, [{ path, content: "fixed" }], safety);
+    assert.equal(await readFile(join(cwd, path), "utf8"), "fixed");
+  });
 });
 test("artifact tampering, missing manifest and stale approved identities fail before checks", async (t) => {
   const f = await fixture(t);

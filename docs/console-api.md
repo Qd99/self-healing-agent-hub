@@ -187,6 +187,18 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 代码方案验证必需检查、文件数、保护路径；无代码操作方案保留实际诊断证据。候选哈希绑定 diff 与证据，执行结果不能带出未授权的文件或动作。具体 Worker 状态约束见 [Agent 协议](agent-worker-api.md)。
 
+### 保护路径和清单审批
+
+内置保护由 [共享候选校验模块](../packages/framework/src/candidate.mjs) 统一定义。Hub 与 Worker 不区分大小写地保护 `.git` 路径分量、Git 属性与子模块配置、常见 CI 文件和依赖锁文件。项目可通过 `configs/healing-config.json` 的 `safety.protectedPaths` 追加区分大小写的规则。目录以 `/` 结尾并从仓库根匹配，不含斜杠的模式匹配任一路径分量。
+
+每个仓库首次加载时，以最近一条已存任务的冻结清单为基线。没有历史任务时采用当时的文件配置。后续文件变更须由管理者批准。V20 的「设置」页显示新增和移除的项目规则，取消确认保留原清单。要撤回请求，将配置改回已生效的项目清单。
+
+1. 读取 `GET /api/healing/snapshot`。生效清单在 `safety.protectedPaths`，含不可关闭的内置保护。若有待审变更，`protectedPathChange` 给出项目列表 `previousPaths`、`protectedPaths` 及绑定项目、仓库和前后版本的 `changeId`。
+2. 管理者核对后向 `POST /api/healing/safety/protected-paths/approve` 发送仅含 `changeId` 的 JSON 对象。沿用管理鉴权，会话和本机模式须带 CSRF。过期或重复批准返回 409。审批与 `approve-protected-paths` 操作记录在同一事务保存。现有管理身份为单一操作者。
+3. Hub 在提交、审批和签发执行租约前同时检查任务冻结规则与当前保护。命中时写入 `protected-path-denied`，已批准但尚未领取的违规候选转为失败。已签发的执行租约不会被追溯撤销。单独修改路由或任务审批状态无法关闭保护。
+
+内置 CI 目录在任意层级生效，项目追加的目录仍从仓库根匹配。新配置最多 1,000 条，每条最多 500 个字符。旧任务冻结的清单即使超出这些限制也保留原值供审批，重复规则只展示一次。
+
 ### 规则与监控
 
 规则修改是显式设置 enabled，不是无条件翻转。新版配置写入发送 `expectedConfigRevision`，分别使用 `snapshot.configRevisions.rules` 或 `.monitoring`，同资源的过期版本返回 409，Worker 心跳和空领取不使其失效。没有提供新字段时，继续用旧 `expectedRevision` 校验全局 `snapshot.revision`。规则开关和监控配置保存在状态文档，并被后续快照及任务路由实际读取；不改写原配置文件中的凭据。

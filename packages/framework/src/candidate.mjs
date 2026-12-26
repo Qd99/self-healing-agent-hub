@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+export const MAX_WORKER_RESPONSE_BYTES = 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function invalid(field) {
   throw new TypeError(`Invalid candidate ${field}`);
@@ -246,4 +247,49 @@ export function matchesProtectedPath(path, patterns = []) {
         path.split("/").some((part) => expression.test(part)))
     );
   });
+}
+
+// These rules apply to live edits only. Historical v2 hashes must stay readable.
+export const MANDATORY_CONTEXT_PATHS = Object.freeze([
+  ".git",
+  ".gitmodules",
+  ".gitattributes",
+  ".github/workflows/",
+  "Jenkinsfile",
+]);
+export const MANDATORY_EDIT_PATHS = Object.freeze([
+  ...MANDATORY_CONTEXT_PATHS,
+  ".github/actions/",
+  ".gitlab-ci.yml",
+  ".circleci/",
+  "Jenkinsfile.*",
+  "azure-pipelines.yml",
+  "bitbucket-pipelines.yml",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "Cargo.lock",
+  "composer.lock",
+  "Gemfile.lock",
+  "Pipfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "go.sum",
+]);
+const mandatoryPatterns = MANDATORY_EDIT_PATHS.map((path) =>
+  path.toLowerCase(),
+);
+
+export function isProtectedEditPath(path, patterns = []) {
+  const lower = path.toLowerCase();
+  return (
+    matchesProtectedPath(lower, mandatoryPatterns) ||
+    mandatoryPatterns.some(
+      (pattern) => pattern.endsWith("/") && lower.includes("/" + pattern),
+    ) ||
+    matchesProtectedPath(path, patterns)
+  );
 }

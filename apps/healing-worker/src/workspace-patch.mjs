@@ -11,6 +11,7 @@ import {
   safePath,
   sha256,
   textFile,
+  validateContextPath,
 } from "./workspace-safety.mjs";
 
 export function extractFailurePaths(failures) {
@@ -41,7 +42,7 @@ export async function collectContext(
   const included = new Set();
   let size = 0;
   for (const path of configPaths) {
-    safePath(path, safety);
+    validateContextPath(path, safety);
     await regularAncestors(cwd, path);
     const value = await readFile(join(cwd, path));
     size += value.length;
@@ -59,7 +60,7 @@ export async function collectContext(
       if (result.length >= 20) break;
       if (included.has(path) || !tracked.has(path)) continue;
       try {
-        safePath(path, safety);
+        validateContextPath(path, safety);
         await regularAncestors(cwd, path);
         const value = await readFile(join(cwd, path));
         if (size + value.length > 128 * 1024) continue;

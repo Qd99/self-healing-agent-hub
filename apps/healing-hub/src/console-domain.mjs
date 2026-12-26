@@ -885,6 +885,15 @@ export function validateStoredState(state) {
   object(state.configRevisions);
   integer(state.configRevisions.rules);
   integer(state.configRevisions.monitoring);
+  const repos = new Set();
+  list(state.pathPolicies, 1000, (policy) => {
+    object(policy);
+    const repo = text(policy.repo, 200);
+    if (repo.toLowerCase() !== policy.repo || repos.has(repo)) invalid();
+    repos.add(repo);
+    integer(policy.revision);
+    strings(policy.protectedPaths, 1000, 500);
+  });
   const originalEvents = new Set();
   if (state.jenkinsRecoveries !== undefined) {
     for (const [scope, build] of Object.entries(

@@ -52,6 +52,12 @@ import {
   validateStoredState,
 } from "./console-domain.mjs";
 import { createCiVerificationService } from "./ci-verification-service.mjs";
+import {
+  createPathProtection,
+  initializePathPolicy,
+  pathSnapshot,
+  taskSafety,
+} from "./protected-paths.mjs";
 import { createWorkerProtocol } from "./worker-protocol.mjs";
 
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -114,6 +120,7 @@ export function createHealingService({
         fail(503, "STORE_FULL", "持久状态已达到容量上限。");
     },
     migrate(state) {
+      if (state && state.pathPolicies === undefined) state.pathPolicies = [];
       if (state && state.configRevisions === undefined)
         state.configRevisions = {
           rules: state.revision,
@@ -307,6 +314,7 @@ export function createHealingService({
   }
   function snapshotFor(config, state, time, stored) {
     const storage = storageFor(state, stored);
+    const paths = pathSnapshot(state, config);
     const writable = storage.status === "ready";
     const liveWorkers = state.workers.filter(
       (item) => time.getTime() - Date.parse(item.lastSeenAt) <= leaseMs,
@@ -322,7 +330,7 @@ export function createHealingService({
       rulesSource: config.rulesSource,
       rulesVersion: config.rulesVersion,
       project: copy(config.project),
-      safety: copy(config.safety),
+      ...paths,
       triggers: copy(config.triggers),
       integrations: copy(config.integrations.snapshot),
       capabilities: {
@@ -333,6 +341,9 @@ export function createHealingService({
         cancel: writable,
         retry: writable,
         approve: writable,
+        ...(paths.protectedPathChange
+          ? { approveProtectedPaths: writable }
+          : {}),
         updateRules: writable,
         updateMonitoring: writable,
         reconcile: writable,
@@ -400,9 +411,9 @@ export function createHealingService({
       history(entry, "cancelled", nodeId, "任务已取消。", actor, at);
     delete entry.reviewState;
   }
-  async function expire(time) {
+  async function refreshState(time, config) {
     return store.transact((state) => {
-      let changed = false;
+      let changed = initializePathPolicy(state, config);
       const at = time.toISOString();
       for (const entry of state.tasks) {
         if (!entry.lease || Date.parse(entry.lease.expiresAt) > time.getTime())
@@ -448,10 +459,12 @@ export function createHealingService({
     const config = await loadConfig();
     config.integrations = await integrations();
     const time = now();
-    await expire(time);
+    await refreshState(time, config);
     const outcome = await store.transact((state) =>
       operation(state, config, identity, time),
     );
+    // A denial with an audit record must commit before the API returns the error.
+    if (outcome.value instanceof HealingError) throw outcome.value;
     return {
       ...outcome.value,
       ...(includeSnapshot
@@ -581,7 +594,7 @@ export function createHealingService({
       ],
       diff: [],
       routingRule: copy(rule),
-      safety: copy(config.safety),
+      safety: taskSafety(state, config, retryOf),
       ...(retryOf?.verificationPolicy
         ? { verificationPolicy: copy(retryOf.verificationPolicy) }
         : trustedSource && config.integrations.policy
@@ -671,12 +684,17 @@ export function createHealingService({
     newTask,
     audit,
   });
+  const { approveProtectedPaths, denyProtectedEdit } = createPathProtection({
+    audit,
+    mutate,
+  });
   const workerProtocol = createWorkerProtocol({
     leaseMs,
     integrationsEnv,
     advanced,
     loadConfig,
     workerMutation,
+    denyProtectedEdit,
     monitoringFor,
     audit,
     history,
@@ -839,7 +857,7 @@ export function createHealingService({
       const time = now();
       let outcome;
       try {
-        outcome = await expire(time);
+        outcome = await refreshState(time, config);
       } catch (error) {
         if (!["STORE_FULL", "STORE_WRITE_ERROR"].includes(error.code))
           throw error;
@@ -1009,6 +1027,10 @@ export function createHealingService({
           conflict("审批轮次已变化，或当前没有可处理的审批。");
         const comment = text(body.comment ?? "", 500, decision === "approve");
         const at = time.toISOString();
+        if (decision !== "reject") {
+          const denial = denyProtectedEdit(state, entry, identity, at, "审批");
+          if (denial) return denial;
+        }
         validateProposal(entry);
         if (decision === "resubmit") {
           if (flow.status !== "rejected" || entry.status.status !== "cancelled")
@@ -1107,6 +1129,7 @@ export function createHealingService({
         };
       });
     },
+    approveProtectedPaths,
     toggleRule(id, body, actor) {
       return mutate(actor, (state, config, identity, time) => {
         object(body);

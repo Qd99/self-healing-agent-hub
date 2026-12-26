@@ -4,9 +4,11 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  MAX_WORKER_RESPONSE_BYTES,
   normalizeCandidateV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
+import { taskProtection } from "./protected-paths.mjs";
 import { approvedKnowledge } from "./advanced-model.mjs";
 import {
   ROUTE_ACTIONS,
@@ -123,6 +125,7 @@ export function createWorkerProtocol({
   advanced,
   loadConfig,
   workerMutation,
+  denyProtectedEdit,
   monitoringFor,
   audit,
   history,
@@ -241,6 +244,28 @@ export function createWorkerProtocol({
           let entry;
           for (const candidate of candidates) {
             if (candidate.task.payload.repo !== config.project.repo) continue;
+            if (candidate.executionPhase === "execute") {
+              const denial = denyProtectedEdit(
+                state,
+                candidate,
+                identity,
+                at,
+                "执行",
+              );
+              if (denial) {
+                const { code, message } = denial.value;
+                candidate.result = failureResult(candidate, code, message, at);
+                candidate.status = {
+                  ...candidate.status,
+                  status: "failed",
+                  completedAt: at,
+                  message,
+                };
+                candidate.executionPhase = "done";
+                candidate.revision += 1;
+                continue;
+              }
+            }
             if (
               candidate.executionPhase === "execute" &&
               !hasRepairBaseline(candidate, candidate.evidence)
@@ -347,42 +372,51 @@ export function createWorkerProtocol({
             at,
             entry.task.id,
           );
-          return {
-            changed: true,
-            value: {
-              task: publicTask(entry),
-              lease: {
-                id: entry.lease.id,
-                phase: entry.lease.phase,
-                expiresAt: entry.lease.expiresAt,
+          const value = {
+            task: publicTask(entry),
+            lease: {
+              id: entry.lease.id,
+              phase: entry.lease.phase,
+              expiresAt: entry.lease.expiresAt,
+            },
+            context: {
+              safety: {
+                ...copy(entry.safety),
+                ...taskProtection(state, entry),
               },
-              context: {
-                safety: copy(entry.safety),
-                rule: copy(entry.routingRule),
-                monitoring: monitoringFor(config, state),
-                ...(entry.lease.phase === "execute" &&
-                entry.proposal?.version === 2 &&
-                integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
-                  ? { qaGateRequired: true }
-                  : {}),
-                ...(entry.lease.phase === "diagnose" &&
-                integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
-                  ? {
-                      knowledge: approvedKnowledge(
-                        state.workbenchRecords,
-                        config.project,
-                        entry.task.payload.context.commitSha,
-                        [
-                          entry.title,
-                          entry.task.type,
-                          ...(entry.task.payload.files || []),
-                        ].join(" "),
-                      ),
-                    }
-                  : {}),
-              },
+              rule: copy(entry.routingRule),
+              monitoring: monitoringFor(config, state),
+              ...(entry.lease.phase === "execute" &&
+              entry.proposal?.version === 2 &&
+              integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
+                ? { qaGateRequired: true }
+                : {}),
+              ...(entry.lease.phase === "diagnose" &&
+              integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
+                ? {
+                    knowledge: approvedKnowledge(
+                      state.workbenchRecords,
+                      config.project,
+                      entry.task.payload.context.commitSha,
+                      [
+                        entry.title,
+                        entry.task.type,
+                        ...(entry.task.payload.files || []),
+                      ].join(" "),
+                    ),
+                  }
+                : {}),
             },
           };
+          if (
+            Buffer.byteLength(JSON.stringify(value)) > MAX_WORKER_RESPONSE_BYTES
+          )
+            fail(
+              413,
+              "CLAIM_TOO_LARGE",
+              "领取响应超过执行器上限，未签发租约。",
+            );
+          return { changed: true, value };
         },
       );
       if (advanced.enabled && response.task && response.context?.knowledge) {
@@ -496,6 +530,17 @@ export function createWorkerProtocol({
             fail(403, "WORKER_ID_MISMATCH", "候选提交的执行器与租约不一致。");
         }
         const kind = proposalKind(entry);
+        if (kind === "code-change") {
+          const denial = denyProtectedEdit(
+            state,
+            entry,
+            identity,
+            time.toISOString(),
+            "提交",
+            body,
+          );
+          if (denial) return denial;
+        }
         let summary, diff, evidence;
         if (candidate) {
           try {
@@ -673,7 +718,9 @@ export function createWorkerProtocol({
               ? "执行已中断，回执已保存，请核对外部操作。"
               : result.success
                 ? "执行器已报告执行成功。"
-                : "执行器已报告失败。",
+                : result.error.code === "PROTECTED_PATH"
+                  ? "执行器报告已拦截受保护的路径。"
+                  : "执行器已报告失败。",
           };
         } else {
           entry.status.message =
