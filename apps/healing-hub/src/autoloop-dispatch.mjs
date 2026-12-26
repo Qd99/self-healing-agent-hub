@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { conflict, copy, fail, invalid, taskFor, text, UUID } from "./console-domain.mjs";
+import { conflict, copy, fail, invalid, requireReconciliation, taskFor, text, UUID } from "./console-domain.mjs";
 import { previousRequest } from "./console-requests.mjs";
 import { projectOf } from "./workbench-records.mjs";
 import {
@@ -31,6 +31,114 @@ const eventIdFor = (projectId, dispatchId) => `hub:${projectId}:${dispatchId}`;
 const validEventId = (id) => id.isWellFormed() && [...id].length <= 200;
 
 export const autoloopOwns = (type) => type === "doc-outdated";
+
+const reviewDelay = 48 * 60 * 60 * 1000;
+const stagedReviewBases = new Map([
+  ["legacy-inferred-pending", "legacy-inferred"],
+  ["legacy-first-observed-pending", "legacy-first-observed"],
+]);
+
+function trustedReviewScope(entry) {
+  if (!autoloopOwns(entry.task.type) || typeof entry.projectScope !== "string") return;
+  try {
+    const pair = JSON.parse(entry.projectScope);
+    if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && pair[0].trim() &&
+        pair[1] === entry.task.payload.repo && projectOf({ id: pair[0], repo: pair[1] }) === entry.projectScope)
+      return entry.projectScope;
+  } catch {
+    return;
+  }
+}
+
+function newReviewReminder(since, basis) {
+  if (timestamp(since))
+    return { schemaVersion: 1, requiredSince: new Date(since).toISOString(), basis, warnedAt: null };
+}
+
+export function requireInferredDocumentReconciliation(entry, reason, at, now) {
+  requireReconciliation(entry, reason, at);
+  if (!trustedReviewScope(entry) || entry.documentReviewReminder) return;
+  // The loader synthesized updatedAt: creation is not a recorded review fact.
+  const actualTimes = [entry.status.completedAt, entry.result?.timings?.completedAt,
+    ...(Array.isArray(entry.receipts) ? entry.receipts.map((receipt) => receipt?.receivedAt) : [])];
+  const latest = actualTimes.filter(timestamp).reduce((max, value) => Math.max(max, Date.parse(value)), -Infinity);
+  entry.documentReviewReminder = Number.isFinite(latest)
+    ? newReviewReminder(new Date(latest).toISOString(), "legacy-inferred-pending")
+    : newReviewReminder(now().toISOString(), "legacy-first-observed-pending");
+}
+
+function stabilizeInferredReviewReminder(reminder) {
+  const basis = stagedReviewBases.get(reminder?.basis);
+  if (!basis) return false;
+  reminder.basis = basis;
+  return true;
+}
+
+export function settleInferredDocumentReviewReminders(state, project) {
+  const scope = projectOf(project);
+  let changed = false;
+  for (const entry of state.tasks)
+    if (trustedReviewScope(entry) === scope && entry.reconciliation?.status === "required")
+      changed = stabilizeInferredReviewReminder(entry.documentReviewReminder) || changed;
+  return changed;
+}
+
+export function requireDocumentReconciliation(entry, reason, at) {
+  if (trustedReviewScope(entry) && ["failed", "cancelled"].includes(entry.status.status)) {
+    const prior = entry.reconciliation;
+    if (prior?.status !== "required")
+      entry.documentReviewReminder = newReviewReminder(at, "first-required");
+    else if (!entry.documentReviewReminder)
+      entry.documentReviewReminder = newReviewReminder(prior.updatedAt, "legacy-updated-at");
+    else stabilizeInferredReviewReminder(entry.documentReviewReminder);
+  }
+  requireReconciliation(entry, reason, at);
+}
+
+function validateReviewReminder(entry) {
+  const reminder = entry.documentReviewReminder;
+  if (reminder === undefined) return;
+  const canonical = (value) => timestamp(value) && new Date(value).toISOString() === value;
+  if (!autoloopOwns(entry.task.type) || !["required", "resolved"].includes(entry.reconciliation?.status) ||
+      !timestamp(entry.reconciliation.updatedAt) || !["failed", "cancelled"].includes(entry.status.status) ||
+      !reminder || typeof reminder !== "object" || Array.isArray(reminder) ||
+      Object.keys(reminder).length !== 4 || reminder.schemaVersion !== 1 ||
+      !canonical(reminder.requiredSince) ||
+      !["first-required", "legacy-updated-at", ...stagedReviewBases.values(), ...stagedReviewBases.keys()].includes(reminder.basis) ||
+      (reminder.warnedAt !== null && (stagedReviewBases.has(reminder.basis) || !canonical(reminder.warnedAt) ||
+        Date.parse(reminder.warnedAt) - Date.parse(reminder.requiredSince) < reviewDelay)))
+    invalid();
+}
+
+export function scanDocumentReviewReminders(state, project, time, audit) {
+  const scope = projectOf(project), at = time.toISOString(), now = time.getTime();
+  let changed = false;
+  for (const entry of state.tasks) {
+    const record = entry.reconciliation;
+    if (trustedReviewScope(entry) !== scope || record?.status !== "required" ||
+        !["failed", "cancelled"].includes(entry.status.status)) continue;
+    if (!entry.documentReviewReminder) {
+      const reminder = newReviewReminder(record.updatedAt, "legacy-updated-at");
+      if (!reminder) continue;
+      entry.documentReviewReminder = reminder;
+      changed = true;
+    }
+    const reminder = entry.documentReviewReminder;
+    changed = stabilizeInferredReviewReminder(reminder) || changed;
+    if (reminder.warnedAt !== null || now < Date.parse(record.updatedAt) ||
+        now - Date.parse(reminder.requiredSince) < reviewDelay) continue;
+    const message = "文档任务已待管理员核对满 48 小时，请人工核对；不会自动重派。" + ({
+      "legacy-updated-at": "首次时间未知，按旧记录更新时间保守估算。",
+      "legacy-inferred": "首次时间未知，按旧回执或终态事实最近时间保守估算。",
+      "legacy-first-observed": "首次时间未知且无可信完成时间，按首次本地观察时间保守估算。",
+    }[reminder.basis] ?? "");
+    audit(state, "autoloop-review-overdue", message, { name: "管理服务" }, at, entry.task.id, "warning");
+    state.activity[0].projectScope = scope;
+    reminder.warnedAt = at;
+    changed = true;
+  }
+  return changed;
+}
 
 function mappings(state) {
   return state.tasks.filter((entry) => entry.engineDispatch !== undefined);
@@ -94,9 +202,11 @@ export function validateAutoloopDispatches(state) {
       sequences.add(key);
     }
   }
-  for (const entry of state.tasks)
+  for (const entry of state.tasks) {
+    validateReviewReminder(entry);
     if ((entry.engineId === engine || entry.routingRule?.processor?.action === action) &&
         entry.engineDispatch === undefined) invalid();
+  }
 }
 
 function ticketFor(entry) {

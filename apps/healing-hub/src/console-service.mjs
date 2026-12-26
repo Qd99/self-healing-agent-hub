@@ -43,7 +43,6 @@ import {
   object,
   publicTask,
   recordRepairTriage,
-  requireReconciliation,
   retryAncestors,
   taskFor,
   text,
@@ -58,7 +57,7 @@ import {
   taskSafety,
 } from "./protected-paths.mjs";
 import { createWorkerProtocol, retireWorkerLeases } from "./worker-protocol.mjs";
-import { autoloopOwns, createAutoloopDispatch, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
+import { autoloopOwns, createAutoloopDispatch, requireDocumentReconciliation, requireInferredDocumentReconciliation, scanDocumentReviewReminders, settleInferredDocumentReviewReminders, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
 import { createReportObservation } from "./autoloop-report-observation.mjs";
 import {
   createRepairPolicyService,
@@ -206,10 +205,11 @@ export function createHealingService({
             uncertainExpiry ||
             executedCancellation)
         ) {
-          requireReconciliation(
+          requireInferredDocumentReconciliation(
             entry,
             "旧任务记录含外部变更或未知执行结果，请先核对。",
             entry.status.completedAt ?? entry.task.metadata.createdAt,
+            now,
           );
         }
       }
@@ -225,7 +225,7 @@ export function createHealingService({
       throw new TypeError("clock must provide a valid time.");
     return value;
   };
-  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now, audit });
+  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now, audit, scanDocumentReviewReminders });
   function audit(
     state,
     action,
@@ -282,7 +282,7 @@ export function createHealingService({
   }
 
   function markReconciliation(state, entry, reason, at, actor) {
-    requireReconciliation(entry, reason, at);
+    requireDocumentReconciliation(entry, reason, at);
     for (const held of holdRetryDescendants(state, entry, at, actor))
       audit(
         state,
@@ -439,6 +439,7 @@ export function createHealingService({
       let changed = initializePathPolicy(state, config);
       changed = reportDispatch.recover(state, time.toISOString(), !recoveredReports, failedAcks) || changed;
       changed = retireWorkerLeases(state, time, { audit, markReconciliation }) || changed;
+      changed = settleInferredDocumentReviewReminders(state, config.project) || changed;
       return { changed };
     });
     recoveredReports = true;

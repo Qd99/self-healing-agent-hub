@@ -6,7 +6,7 @@ const bindingKeys = [
   "projectScope", "sourceId", "expectedRule", "engineInstanceId", "generation", "ruleDigest",
 ];
 const runStates = ["queued", "claimed", "unknown", "done", "nothing", "cancelled"];
-const healthPeriod = 30000, eventPeriod = 10000;
+const healthPeriod = 30000, eventPeriod = 10000, reminderPeriod = 60000;
 const reasons = {
   binding: "未能确认当前来源、账本实例和规则配置。",
   response: "只读响应与预期协议或路由不符。",
@@ -292,9 +292,11 @@ function completeReport(state, entry, receipt, time, audit) {
   state.activity[0].projectScope = mapping.projectScope;
 }
 
-export function createReportObservation(observer, { store, loadConfig, now, audit }) {
+export function createReportObservation(observer, { store, loadConfig, now, audit, scanDocumentReviewReminders }) {
   const binding = observer?.binding;
-  let running, controller, timer, closed = false;
+  const interval = observer ? eventPeriod : reminderPeriod;
+  let running, runningMaintenance, controller, timer, storageCheck, closed = false;
+  let maintenanceWait = 0, lastMaintenanceAt, pendingMaintenance;
   async function currentProject() {
     return projectOf((await loadConfig()).project);
   }
@@ -359,27 +361,80 @@ export function createReportObservation(observer, { store, loadConfig, now, audi
     });
   }
 
-  function tick() {
-    if (closed || !observer) return Promise.resolve();
-    if (running) return running;
+  async function maintain() {
+    // A newly listening idle service has nothing to remind until its first
+    // real task write. Do not race request path checks by creating its store.
+    if (!await store.hasPersistedState() || closed) {
+      maintenanceWait = reminderPeriod;
+      return;
+    }
+    await store.transact(async (state) => {
+      const { project } = await loadConfig();
+      const time = now(), ms = time.getTime();
+      if (closed || (lastMaintenanceAt !== undefined && ms < lastMaintenanceAt)) return { changed: false };
+      const changed = scanDocumentReviewReminders(state, project, time, audit);
+      return { changed, value: ms };
+    }).then(({ value }) => {
+      if (value !== undefined) lastMaintenanceAt = value;
+    });
+    maintenanceWait = reminderPeriod;
+  }
+
+  async function runTick(maintenance, checkStorage, observeReports) {
+    if (checkStorage) await checkStorage();
+    if (closed) return;
+    if (maintenance) await maintain();
+    runningMaintenance = false;
+    if (closed || !observer || !observeReports) return;
     const active = controller = new AbortController();
     const { signal } = active;
     const aborted = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
     const deadline = setTimeout(() => active.abort(), eventPeriod);
-    running = observe(signal, aborted).finally(() => {
+    try {
+      await observe(signal, aborted);
+    } finally {
       clearTimeout(deadline);
       active.abort();
-      controller = running = undefined;
+      controller = undefined;
+    }
+  }
+
+  function queueMaintenance() {
+    if (!pendingMaintenance) {
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      pendingMaintenance = { promise, resolve };
+    }
+    return pendingMaintenance.promise;
+  }
+  function beginTick(maintenance, observeReports = true) {
+    if (closed) return Promise.resolve();
+    if (running)
+      return maintenance && (pendingMaintenance || !runningMaintenance) ? queueMaintenance() : running;
+    runningMaintenance = maintenance;
+    running = runTick(maintenance, storageCheck, observeReports).finally(() => {
+      running = undefined;
+      const pending = pendingMaintenance;
+      pendingMaintenance = undefined;
+      if (pending) pending.resolve(closed ? undefined : beginTick(true, false));
     });
     return running;
   }
-  const scheduledTick = () => { void tick().catch(() => {}); };
   return {
-    tick,
-    start() {
-      if (closed || !observer || timer) return;
+    tick: () => beginTick(true),
+    start(checkStorage) {
+      if (closed || timer) return;
+      storageCheck = checkStorage;
+      const scheduledTick = () => {
+        maintenanceWait = Math.max(0, maintenanceWait - interval);
+        if (running) {
+          if (maintenanceWait === 0) void queueMaintenance().catch(() => {});
+          return;
+        }
+        void beginTick(maintenanceWait === 0).catch(() => {});
+      };
       scheduledTick();
-      timer = setInterval(scheduledTick, eventPeriod);
+      timer = setInterval(scheduledTick, interval);
       timer.unref();
     },
     async close() {
