@@ -92,6 +92,31 @@ test("truncated responses still count observed usage and overrun", async () => {
   assert.ok(result.reasons.includes("budget"));
 });
 
+for (const [one, two] of [
+  ["Straße", "STRAẞE"],
+  ["İ", "i\u0307"],
+  ["ΟΣ", "οσ"],
+  ["Straße", "STRASSE"],
+]) {
+  test(
+    "case-equivalent inputs cannot add a deciding holdout vote: " +
+      one +
+      " vs " +
+      two,
+    async () => {
+      const f = fixture();
+      const hidden = privateSet
+        .slice(0, 10)
+        .map((item, i) => ({
+          ...item,
+          input: i === 0 ? one : i === 1 ? two : item.input,
+        }));
+      await assert.rejects(runGate(profile, hidden, f));
+      assert.equal(f.requests.length, 0);
+    },
+  );
+}
+
 test("Unicode sigma variants are one input and cannot vote twice", async () => {
   const f = fixture();
   const hidden = privateSet.map((t, i) => ({

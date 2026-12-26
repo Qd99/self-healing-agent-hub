@@ -16,8 +16,16 @@ import { scoreBehavior } from "./behavior-score.mjs";
 function requireValid(ok) {
   if (!ok) throw new Error("Invalid evaluation configuration");
 }
+// Lowercase expands dotted I and maps capital sharp S to ß. Uppercase
+// then unifies ß with SS and final sigma with ordinary sigma.
 const canonical = (s) =>
-  s.normalize("NFKC").toUpperCase().trim().replace(/\s+/gu, " ");
+  s
+    .normalize("NFKC")
+    .toLowerCase()
+    .toUpperCase()
+    .normalize("NFKC")
+    .trim()
+    .replace(/\s+/gu, " ");
 
 export async function runGate(profile, hidden, options) {
   return evaluateGate(prepareGate(profile, hidden, options));
