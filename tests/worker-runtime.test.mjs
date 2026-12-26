@@ -227,11 +227,35 @@ test("moved base stops diagnosis before model or checks", async () => {
   assert.equal(called, false);
   assert.equal(s.sent.at(-1)[1].result.error.code, "BASE_MOVED");
 });
+test("a lease that expires during the base read never starts diagnosis", async () => {
+  const s = setup();
+  const expiry = Date.parse(s.c.lease.expiresAt);
+  let now = expiry - 1000;
+  s.now = () => now;
+  s.publisher.readBase = async () => {
+    now = expiry;
+    return base;
+  };
+  let diagnoses = 0;
+  s.engine.diagnose = async () => {
+    diagnoses++;
+    return result();
+  };
+  await createWorkerRuntime(s.cfg, s).runOnce();
+  assert.equal(diagnoses, 0);
+  assert.equal(s.sent.at(-1)[0], "complete");
+  assert.equal(s.sent.at(-1)[1].result.error.code, "LEASE_STOPPED");
+});
+
 test("uncertain renewal and deadline both abort running work", async () => {
   for (const deadline of [false, true]) {
     const s = setup();
     if (deadline) {
-      s.c.lease.expiresAt = new Date(Date.now() + 20).toISOString();
+      // Keep the lease valid during setup. Only the real deadline timer
+      // should interrupt the running diagnosis in this case.
+      const start = Date.now();
+      s.now = () => start;
+      s.c.lease.expiresAt = new Date(start + 20).toISOString();
       s.cfg.heartbeatIntervalMs = 1000;
     } else
       s.client.heartbeat = async () => {
