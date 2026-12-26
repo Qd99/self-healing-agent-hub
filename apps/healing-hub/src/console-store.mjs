@@ -253,6 +253,12 @@ export function createConsoleStore({
   }
 
   return {
+    async hasPersistedState() {
+      if (await statIfPresent(filename)) return true;
+      if (bytes > 0 || await statIfPresent(markerPath))
+        throw failure("STORE_READ_ERROR", "持久状态文件丢失，请恢复后再试。");
+      return false;
+    },
     read: () => serialize("read", () => structuredClone(state)),
     inspect: () =>
       serialize("inspect", () => ({

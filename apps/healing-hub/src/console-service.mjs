@@ -58,7 +58,7 @@ import {
   taskSafety,
 } from "./protected-paths.mjs";
 import { createWorkerProtocol, retireWorkerLeases } from "./worker-protocol.mjs";
-import { autoloopOwns, createAutoloopDispatch, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
+import { autoloopOwns, createAutoloopDispatch, requireDocumentReconciliation, scanDocumentReviewReminders, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
 import { createReportObservation } from "./autoloop-report-observation.mjs";
 import {
   createRepairPolicyService,
@@ -225,7 +225,7 @@ export function createHealingService({
       throw new TypeError("clock must provide a valid time.");
     return value;
   };
-  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now, audit });
+  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now, audit, scanDocumentReviewReminders });
   function audit(
     state,
     action,
@@ -282,7 +282,7 @@ export function createHealingService({
   }
 
   function markReconciliation(state, entry, reason, at, actor) {
-    requireReconciliation(entry, reason, at);
+    requireDocumentReconciliation(entry, reason, at);
     for (const held of holdRetryDescendants(state, entry, at, actor))
       audit(
         state,
