@@ -78,11 +78,10 @@ export function createTracePipelines({ state, api, render, requireAuthentication
         };
       }
       const { items } = pipeline.catalog;
-      const job = pipeline.jobName
-        ? items.find((item) => item.jobName === pipeline.jobName)
-        : items.find((item) => item.jobName === configured.jobName) ?? items[0];
+      const requested = pipeline.jobName || configured.jobName;
+      const job = items.find((item) => item.jobName === requested);
       if (!job) {
-        pipeline.status = pipeline.jobName ? "job-missing" : "no-data";
+        pipeline.status = requested ? "job-missing" : "no-data";
         return;
       }
       pipeline.job = job;

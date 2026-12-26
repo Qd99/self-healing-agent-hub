@@ -95,6 +95,18 @@ if (process.env.NAV_BROWSER) {
     }
     await t.test("full height", () => check(1920, 920, false, "overview"));
     await t.test("laptop", () => check(1366, 768, false, "overview"));
+    await t.test("resizing preserves manual sidebar scrolling", async () => {
+      await page.setViewportSize({ width: 1366, height: 520 });
+      await afterLayout();
+      const list = side.locator(".sidebar-scroll");
+      await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      await afterLayout();
+      const before = await list.evaluate((node) => node.scrollTop);
+      assert.ok(before > 0);
+      await page.setViewportSize({ width: 1366, height: 480 });
+      await afterLayout();
+      assert.equal(await list.evaluate((node) => node.scrollTop), before);
+    });
     await t.test("collapsed", () => check(1366, 768, true, "overview"));
     await t.test("short rail and last route", async () => {
       await page.setViewportSize({ width: 900, height: 480 });

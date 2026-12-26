@@ -244,6 +244,10 @@ test("invalid direct configuration never sends requests or silently selects a us
   const calls = [];
   for (const origin of [
     "http://user:secret@host",
+    "http://public.example.org:9090",
+    "http://10.0.0.1.example.org:9090",
+    "http://8.8.8.8",
+    "http://169.254.169.254",
     "http://@host",
     "https://host/api",
     "https://host/a/..",
@@ -374,6 +378,21 @@ test("malformed, nonaggregate, unordered or out-of-window upstream data cannot b
       code: "UPSTREAM_FORMAT",
     });
   }
+});
+
+test("Grafana rejects malformed alerts just like direct Prometheus", async () => {
+  const c = createWorkbenchConnectors({
+    env: {},
+    clock,
+    grafanaAllowedOrigins: [monitoring.grafana.baseUrl],
+    grafanaFetch: async (url) => Response.json(url.endsWith("/uid/prom")
+      ? monitoring.datasource
+      : { status: "success", data: { alerts: [null] } }),
+  });
+  await assert.rejects(c.read("alerts", snapshot), {
+    status: 502,
+    code: "UPSTREAM_FORMAT",
+  });
 });
 
 test("Grafana cannot pass a foreign series off as the selected namespace", async () => {

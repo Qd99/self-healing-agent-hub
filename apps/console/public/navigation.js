@@ -14,7 +14,10 @@ if (typeof customElements !== "undefined") {
   customElements.define(
     "heal-nav-scroll",
     class extends HTMLElement {
+      #alignedTop = 0;
       #observer = new ResizeObserver(() => {
+        const limit = this.scrollHeight - this.clientHeight;
+        if (!this.clientHeight || Math.abs(this.scrollTop - Math.min(this.#alignedTop, limit)) > 1) return;
         const current = this.querySelector('[aria-current="page"]');
         if (!current) return;
         const frame = this.getBoundingClientRect();
@@ -23,6 +26,7 @@ if (typeof customElements !== "undefined") {
           this.scrollTop += Math.ceil(row.bottom - frame.bottom);
         else if (row.top < frame.top)
           this.scrollTop -= Math.ceil(frame.top - row.top);
+        this.#alignedTop = this.scrollTop;
       });
 
       connectedCallback() {

@@ -288,6 +288,18 @@ test("current 401 requires login, demo and logged-out sessions never read Jenkin
   }
 });
 
+test("a complete directory missing the configured job requires explicit selection", async () => {
+  const f = await fixture([], {
+    getJenkinsJobs: async () => ({ ...catalog, items: [other] }),
+  });
+  await f.controller.open();
+  assert.match(f.html(), /未找到指定流水线/);
+  assert.equal(f.calls.length, 0);
+  f.select("trace-job", other.jobName);
+  await settle();
+  assert.equal(f.calls[0].job, other.jobName);
+});
+
 test("a link opened before routing keeps the configured job when discovery is partial", async () => {
   const jobs = { ...catalog, state: "partial", items: [other] };
   const f = await fixture([], {

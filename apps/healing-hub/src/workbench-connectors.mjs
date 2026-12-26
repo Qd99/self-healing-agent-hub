@@ -1,5 +1,6 @@
 /** Bounded server-configured, read-only integrations. Remote content is data, never authorization. */
 import { createHash } from "node:crypto";
+import { isIPv4 } from "node:net";
 import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
 import { createJsonReader } from "./bounded-json.mjs";
 import {
@@ -57,7 +58,11 @@ function monitoringTransport(raw = "") {
     !URL.canParse(value)
   )
     return { mode: "invalid" };
-  return { mode: "direct", origin: new URL(value).origin };
+  const url = new URL(value);
+  const clusterIp = isIPv4(url.hostname) &&
+    /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(url.hostname);
+  if (!isHttpsOrLoopbackHttp(url) && !clusterIp) return { mode: "invalid" };
+  return { mode: "direct", origin: url.origin };
 }
 const isLabelMap = (v) =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -569,7 +574,7 @@ export function createWorkbenchConnectors({
         if (data?.status !== "success")
           fail(502, "UPSTREAM_FORMAT", "Prometheus 告警响应无效。");
         const raw = list(data.data?.alerts);
-        if (direct && raw.some((x) => !isLabelMap(x?.labels)))
+        if (raw.some((x) => !isLabelMap(x?.labels)))
           fail(502, "UPSTREAM_FORMAT", "Prometheus 告警响应无效。");
         const matches = raw.filter((x) => x.labels?.namespace === namespace);
         return result("prometheus", {

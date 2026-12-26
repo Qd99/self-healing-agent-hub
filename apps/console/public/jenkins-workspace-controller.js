@@ -66,9 +66,13 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     const expected = binding(key === "jobs");
     const valid = () => requests.get(key) === lease && binding()?.key === expected.key;
     let retries = 0;
-    function resume() {
-      if (!valid() || waitingForCatalog(current())) return;
-      clearTimeout(delayed.get(key).timer);
+    function resume(fromTimer = false) {
+      if (!valid()) return;
+      const pending = delayed.get(key);
+      if (!pending) return;
+      if (fromTimer) pending.due = true;
+      if (!pending.due || waitingForCatalog(current())) return;
+      clearTimeout(pending.timer);
       delayed.delete(key);
       waiting.set(key, start);
       dispatch();
@@ -95,7 +99,8 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
         // Aborting a fetch does not release the Hub's reader until its upstream call settles.
         if (error.status === 429 && error.code === "JENKINS_WORKSPACE_BUSY" &&
             (key === "builds" || key.startsWith("runtime:")) && retries < 3) {
-          delayed.set(key, { resume, timer: setTimeout(resume, 1000 * 2 ** retries) });
+          // Only the first busy response can be resumed early by a normal sync.
+          delayed.set(key, { resume, due: retries === 0, timer: setTimeout(() => resume(true), 1000 * 2 ** retries) });
           retries++;
           return;
         }

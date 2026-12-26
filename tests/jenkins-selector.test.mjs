@@ -250,6 +250,30 @@ test("busy reads cannot bypass a catalog refresh or outlive removal of the selec
   assert.match(importButton(h.html()), /disabled/);
 });
 
+test("history and snapshot changes cannot exhaust the last backoff before a reader is released", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness();
+  await h.list();
+  h.change(other.jobName);
+  h.change(third.jobName);
+  for (const delay of [1000, 2000, 400]) {
+    h.last("builds").reject(busy);
+    await settle();
+    t.mock.timers.tick(delay);
+    await settle();
+  }
+  const prior = h.last("builds");
+  h.tab("history");
+  h.controller.sync();
+  assert.equal(h.last("builds"), prior);
+  t.mock.timers.tick(3600);
+  await settle();
+  assert.notEqual(h.last("builds"), prior);
+  h.last("builds").resolve(feed(third, "recovered"));
+  await settle();
+  assert.equal(h.state.jenkinsWorkspace.builds.state, "ready");
+});
+
 test("persistent workspace pressure is bounded and a mismatched status is terminal", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const h = harness();

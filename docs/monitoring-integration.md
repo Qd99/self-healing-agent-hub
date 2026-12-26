@@ -207,6 +207,6 @@ node --test tests/console-monitoring.test.mjs tests/console-monitoring-controlle
 
 ## 工作台只读指标
 
-默认通过 Grafana 查询。运维也可在 Hub 服务端设置 `HUB_PROMETHEUS_ORIGIN` 指向受信的集群 Prometheus 源站，只允许 HTTP(S) 源，不含路径、凭据、参数或片段。只在隔离的可信集群网络内使用 HTTP。直连使用固定查询与现有监控配置的命名空间白名单，不向 Prometheus 发送 Grafana 令牌。配置无效或读取失败时不切换来源。Grafana 连接检查仍独立运行。
+默认通过 Grafana 查询。运维也可在 Hub 服务端设置 `HUB_PROMETHEUS_ORIGIN` 指向受信的集群 Prometheus 源站，只允许 HTTP(S) 源，不含路径、凭据、参数或片段。HTTP 仅接受回环或 RFC 1918 私网 IPv4 地址，限受信网络使用。直连使用固定查询与现有监控配置的命名空间白名单，不向 Prometheus 发送 Grafana 令牌。配置无效或读取失败时不切换来源。Grafana 连接检查仍独立运行。
 
 性能监控支持近 15 分钟、1 小时或 6 小时的容器 CPU（核）、内存工作集和累计重启次数。缺失采样不计作零。服务性能来自单独的 Hub 采样器，需开启 `HUB_ADVANCED_ENABLED=1` 和 `HUB_METRICS_SAMPLING=1`。
