@@ -503,3 +503,175 @@ test("legacy pending doc visibly explains that it cannot be claimed without chan
   assert.doesNotMatch(row.status.message, /等待.*执行器.*领取/, "the visible snapshot must not imply a Worker can claim an old doc");
   assert.match(row.status.message, /旧|历史|停用|不再|人工/, "explain the legacy blocked state to the user");
 });
+
+function reconcileBody(row, note = "合成管理员记录核对结果") {
+  return { expectedRevision: row.revision, outcome: "no-changes", note, requestId: randomUUID() };
+}
+
+test("report reconciliation preserves the manual record without promising retry, including legacy successful request replay", async (t) => {
+  const h = await fixture(t, { postEvent: () => { throw new Error("synthetic unknown outcome"); } });
+  const id = requireCreated(await h.trigger(request()));
+  const body = reconcileBody(find(await h.snapshot(), id));
+  const same = await h.call("/tasks/" + id + "/reconcile", body);
+  assert.equal(same.status, 200);
+  const saved = find(await h.state(), id);
+  assert.equal(saved.reconciliation.status, "resolved");
+  assert.equal(saved.engineDispatch.mappingStatus, "unknown");
+  assert.equal(saved.result, undefined);
+  const blocked = await h.call("/tasks/" + id + "/retry", { expectedRevision: saved.revision, requestId: randomUUID() });
+  assert.equal(blocked.status, 409);
+  assert.equal(h.posted.length, 1);
+
+  // A report reconciliation request stored by the old implementation lacks a
+  // scope replay key and cached the generic Worker retry message.
+  await h.close();
+  const disk = await h.state();
+  const cached = disk.requests.find((item) => item.id === body.requestId && item.command === "reconcile:" + id);
+  assert.ok(cached);
+  delete cached.replayKey;
+  cached.result.message = "核对结论已保存，可按实际情况重新尝试。";
+  await writeFile(h.statePath, JSON.stringify(disk));
+  await h.open();
+  const beforeReplay = await h.state();
+  const replay = await h.call("/tasks/" + id + "/reconcile", body);
+  assert.equal(replay.status, 200, "same-scope legacy replay remains idempotent");
+  assert.equal(replay.body.taskId, id);
+  const afterReplay = await h.state();
+  assert.equal(afterReplay.revision, beforeReplay.revision);
+  assert.deepEqual(find(afterReplay, id), find(beforeReplay, id), "replay must not append a new reconciliation record");
+  assert.equal(h.posted.length, 1);
+  for (const response of [same, replay]) {
+    assert.doesNotMatch(response.body.message, /可按实际情况重新尝试|可以重新(?:派发|尝试|重试)/);
+    assert.match(response.body.message, /(?:不(?:可|能|会|得|允许)|不得|禁止|不能|仍无|尚无).*(?:重派|重试|重新派发|重新尝试)/,
+      "report reconciliation records facts, it does not permit re-dispatch");
+  }
+});
+
+test("ordinary Worker reconciliation keeps its existing recorded-result feedback", async (t) => {
+  const h = await fixture(t);
+  const id = requireCreated(await h.trigger(request({ type: "lint-error", title: "普通Worker部分失败" })));
+  const claim = await h.claim("fast");
+  assert.equal(claim.body.task.task.id, id);
+  const receipt = await h.call("/worker/tasks/" + id + "/complete", {
+    leaseId: claim.body.lease.id,
+    result: { success: false, action: "failed", logs: ["synthetic partial work"], evidence: {},
+      changes: { files: ["src/example.js"] }, error: { code: "PARTIAL", message: "合成部分变更", retriable: false } },
+  }, true);
+  assert.equal(receipt.status, 200, JSON.stringify(receipt.body.error));
+  const row = find(await h.snapshot(), id);
+  assert.equal(row.reconciliation.status, "required");
+  const response = await h.call("/tasks/" + id + "/reconcile", {
+    ...reconcileBody(row), outcome: "changes-recorded",
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.body.error));
+  assert.equal(response.body.message, "核对结论已保存，可按实际情况重新尝试。");
+  assert.equal(find(await h.state(), id).reconciliation.status, "resolved");
+  assert.equal(h.posted.length, 0);
+});
+
+test("foreign project cannot reconcile a report or replay an old unscoped successful reconciliation request", async (t) => {
+  const h = await fixture(t, { postEvent: () => { throw new Error("synthetic ACK unavailable"); } });
+  const first = requireCreated(await h.trigger(request({ title: "项目A已核对报告" })));
+  const pending = requireCreated(await h.trigger(request({ title: "项目A待核对报告" })));
+  const oldBody = reconcileBody(find(await h.snapshot(), first));
+  const valid = await h.call("/tasks/" + first + "/reconcile", oldBody);
+  assert.equal(valid.status, 200);
+  assert.equal(find(await h.state(), first).reconciliation.status, "resolved");
+
+  await h.close();
+  const disk = await h.state();
+  const oldRequest = disk.requests.find((item) => item.id === oldBody.requestId && item.command === "reconcile:" + first);
+  assert.ok(oldRequest);
+  delete oldRequest.replayKey; // compatible persisted request from before the scope guard
+  await writeFile(h.statePath, JSON.stringify(disk));
+  await h.switchProject("project-b");
+  await h.open();
+  const active = await h.snapshot();
+  assert.equal(active.project.id, "project-b");
+  assert.equal(active.project.repo, project.repo);
+  const before = await h.state();
+
+  const replay = await h.call("/tasks/" + first + "/reconcile", oldBody);
+  const mutation = await h.call("/tasks/" + pending + "/reconcile", reconcileBody(find(before, pending)));
+  const after = await h.state();
+  assert.equal(h.posted.length, 2);
+
+  const own = requireCreated(await h.trigger(request({ title: "项目B自身报告" })));
+  const control = await h.call("/tasks/" + own + "/reconcile", reconcileBody(find(await h.snapshot(), own)));
+  assert.equal(control.status, 200, "same-project B administrator can record its own result");
+  assert.equal(find(await h.state(), own).engineDispatch.projectScope, JSON.stringify(["project-b", project.repo]));
+  assert.equal(h.posted.length, 3);
+
+  assert.deepEqual([replay.status, mutation.status], [409, 409], "both foreign replay and new request must reject");
+  for (const response of [replay, mutation]) {
+    assert.ok(!JSON.stringify(response.body).includes(first) && !JSON.stringify(response.body).includes(pending),
+      "denial must not return a foreign task ID");
+  }
+  assert.deepEqual(after, before, "foreign requests cannot change task, reconciliation, request history or revision");
+});
+
+test("an ACK write failure recovers only the abandoned intent in a healthy live service and never resends", async (t) => {
+  const enteredA = gate(), enteredB = gate(), releaseA = gate(), releaseB = gate();
+  const h = await fixture(t, {
+    release() { releaseA.resolve(); releaseB.resolve(); },
+    async postEvent(_observation, i) {
+      if (i === 1) return ack(50);
+      if (i === 2) { enteredA.resolve(); await releaseA.promise; return ack(51); }
+      if (i === 3) { enteredB.resolve(); await releaseB.promise; return ack(52); }
+      assert.fail("unexpected duplicate dispatch");
+    },
+  });
+  const already = requireCreated(await h.trigger(request({ title: "已确认收件的报告" })));
+  const aBody = request({ title: "ACK 写回故障" }), bBody = request({ title: "仍健康在途" });
+  const aCall = h.trigger(aBody); await enteredA.promise;
+  const bCall = h.trigger(bBody); await enteredB.promise;
+  const before = await h.state();
+  const a = before.tasks.find((row) => row.title === aBody.title);
+  const b = before.tasks.find((row) => row.title === bBody.title);
+  assert.equal(a.engineDispatch.mappingStatus, "intent");
+  assert.equal(b.engineDispatch.mappingStatus, "intent");
+  assert.equal(find(before, already).engineDispatch.sourceSeq, 50);
+
+  const backup = h.statePath + ".qa-ack-backup";
+  await rename(h.statePath, backup); await mkdir(h.statePath);
+  let failed;
+  try {
+    releaseA.resolve();
+    failed = await aCall;
+    assert.equal(failed.status, 503);
+    assert.equal(failed.body.error?.code, "STORE_WRITE_ERROR", "preserve the actual ACK write failure");
+  } finally { await rmdir(h.statePath); await rename(backup, h.statePath); }
+
+  await h.snapshot();
+  const ordinary = requireCreated(await h.trigger(request({ type: "lint-error", title: "存储恢复后的正常任务" })));
+  const recovered = await h.state();
+  assert.ok(find(recovered, ordinary));
+  const formerA = find(recovered, a.task.id);
+  assert.equal(find(recovered, b.task.id).engineDispatch.mappingStatus, "intent", "don't retire another active sender");
+  assert.deepEqual(find(recovered, already), find(before, already), "don't downgrade an acknowledged report");
+
+  const retryBody = reconcileBody(formerA);
+  const manual = await h.call("/tasks/" + a.task.id + "/reconcile", retryBody);
+  const replay = await h.trigger(aBody);
+  if (replay.status === 201) assert.equal(replay.body.taskId, a.task.id);
+  releaseB.resolve();
+  assert.equal(requireCreated(await bCall), b.task.id);
+  const afterB = await h.state();
+  assert.equal(find(afterB, b.task.id).engineDispatch.mappingStatus, "received");
+  assert.equal(find(afterB, b.task.id).engineDispatch.sourceSeq, 52);
+  assert.equal(h.posted.length, 3, "no second submission after ACK write failure");
+
+  assert.equal(formerA.engineDispatch.mappingStatus, "unknown");
+  assert.equal(formerA.status.status, "failed");
+  assert.equal(formerA.reconciliation.status, "required");
+  assert.equal(formerA.engineDispatch.sourceSeq, null, "failed ACK persistence must not fabricate a stored sequence");
+  for (const key of ["dispatchId", "projectScope", "taskId", "sourceId", "attempt", "generation", "eventId"])
+    assert.equal(formerA.engineDispatch[key], a.engineDispatch[key]);
+  assert.equal(manual.status, 200);
+  const row = find(await h.state(), a.task.id);
+  const manualReplay = await h.call("/tasks/" + a.task.id + "/reconcile", retryBody);
+  assert.equal(manualReplay.status, 200);
+  assert.deepEqual(find(await h.state(), a.task.id), row, "manual replay does not append history");
+  assert.equal((await h.call("/tasks/" + a.task.id + "/retry", { expectedRevision: row.revision, requestId: randomUUID() })).status, 409);
+  assert.equal(h.posted.length, 3);
+});

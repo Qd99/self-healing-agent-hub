@@ -430,13 +430,15 @@ export function createHealingService({
     delete entry.reviewState;
   }
   async function refreshState(time, config) {
+    const failedAcks = reportDispatch.pendingAckFailures();
     const outcome = await store.transact((state) => {
       let changed = initializePathPolicy(state, config);
-      if (!recoveredReports) changed = reportDispatch.recover(state, time.toISOString()) || changed;
+      changed = reportDispatch.recover(state, time.toISOString(), !recoveredReports, failedAcks) || changed;
       changed = retireWorkerLeases(state, time, { audit, markReconciliation }) || changed;
       return { changed };
     });
     recoveredReports = true;
+    reportDispatch.clearAckFailures(outcome.state, failedAcks);
     return outcome;
   }
   async function mutate(actor, operation, includeSnapshot = true) {
@@ -852,10 +854,15 @@ export function createHealingService({
       );
       if (!ticket) return result;
       const ack = await reportDispatch.send(ticket);
-      return mutate(actor, (state, config, identity, time) => ({
-        changed: reportDispatch.acknowledge(state, config.project, ticket, ack, identity, time.toISOString()),
-        value: { message: result.message, taskId: result.taskId },
-      }));
+      try {
+        return await mutate(actor, (state, config, identity, time) => ({
+          changed: reportDispatch.acknowledge(state, config.project, ticket, ack, identity, time.toISOString()),
+          value: { message: result.message, taskId: result.taskId },
+        }));
+      } catch (error) {
+        reportDispatch.rememberAckFailure(ticket);
+        throw error;
+      }
     },
     taskAction(id, action, body, actor) {
       return mutate(actor, (state, config, identity, time) =>
@@ -866,8 +873,14 @@ export function createHealingService({
       );
     },
     reconcile(id, body, actor) {
-      return mutate(actor, (state, config, identity, time) =>
-        idempotent(state, `reconcile:${id}`, body, identity, () => {
+      return mutate(actor, (state, config, identity, time) => {
+        const reportScope = state.tasks.find((entry) => entry.task.id === id)?.engineDispatch?.projectScope;
+        if (reportScope !== undefined && reportScope !== projectOf(config.project))
+          conflict("报告核对不属于当前项目。");
+        const message = reportScope === undefined
+          ? "核对结论已保存，可按实际情况重新尝试。"
+          : "核对结论已保存；只读报告仍不可重派，待后续核验。";
+        const response = idempotent(state, `reconcile:${id}`, body, identity, () => {
           const entry = taskFor(state, id);
           checkRevision(body.expectedRevision, entry.revision);
           if (
@@ -915,11 +928,13 @@ export function createHealingService({
             changed: true,
             value: {
               taskId: id,
-              message: "核对结论已保存，可按实际情况重新尝试。",
+              message,
             },
           };
-        }),
-      );
+        }, reportScope);
+        if (reportScope !== undefined) response.value.message = message;
+        return response;
+      });
     },
     bulk(body, actor) {
       object(body);

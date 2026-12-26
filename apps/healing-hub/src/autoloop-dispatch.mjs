@@ -9,6 +9,12 @@ const maxMappings = 2000;
 const maxInFlight = 50;
 const statuses = new Set(["intent", "received", "unrouted", "unknown"]);
 const mappingKeys = new Set(["schemaVersion", "dispatchId", "projectScope", "projectId", "taskId", "attempt", "engine", "action", "sourceId", "expectedRule", "eventId", "generation", "engineInstanceId", "sourceSeq", "lastAck", "cursor", "mappingStatus", "createdAt"]);
+const bindingFields = [
+  "schemaVersion", "dispatchId", "projectScope", "taskId", "attempt",
+  "sourceId", "expectedRule", "generation", "eventId",
+];
+const sameDispatch = (actual, expected) =>
+  !!actual && !!expected && bindingFields.every((key) => actual[key] === expected[key]);
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const timestamp = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
 const sourceName = (value) => typeof value === "string" && /^[a-z][a-z0-9-]*$/.test(value);
@@ -108,6 +114,7 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
   const adapter = configured ? {
     sourceId: report.sourceId, expectedRule: report.expectedRule, postEvent: report.postEvent,
   } : null;
+  const ackFailures = new Map();
 
   function uncertain(state, entry, status, at, actor, message) {
     entry.engineDispatch.mappingStatus = status;
@@ -201,10 +208,23 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
       }
     },
 
-    recover(state, at) {
+    rememberAckFailure(ticket) {
+      const identity = Object.fromEntries(bindingFields.map((key) => [key, ticket.mapping[key]]));
+      ackFailures.set(identity.dispatchId, identity);
+    },
+
+    pendingAckFailures() {
+      return [...ackFailures.values()];
+    },
+
+    recover(state, at, startup, failed) {
+      if (!startup && !failed.length) return false;
+      const failedById = new Map(failed.map((identity) => [identity.dispatchId, identity]));
       let changed = false;
       for (const entry of mappings(state)) {
-        if (entry.engineDispatch.mappingStatus !== "intent") continue;
+        const m = entry.engineDispatch;
+        if (m.mappingStatus !== "intent" ||
+            (!startup && !sameDispatch(m, failedById.get(m.dispatchId)))) continue;
         uncertain(state, entry, "unknown", at, { name: "管理服务" },
           "已保存的报告意图缺少确认回执，外部结果需要人工核对；未重新派发。");
         changed = true;
@@ -212,13 +232,21 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
       return changed;
     },
 
+    clearAckFailures(state, failed) {
+      for (const identity of failed) {
+        if (ackFailures.get(identity.dispatchId) !== identity) continue;
+        const current = state.tasks.find((entry) => entry.task.id === identity.taskId)?.engineDispatch;
+        if (!sameDispatch(current, identity) || current.mappingStatus !== "intent")
+          ackFailures.delete(identity.dispatchId);
+      }
+    },
+
     acknowledge(state, project, ticket, ack, actor, at) {
       const expected = ticket.mapping;
       const entry = state.tasks.find((item) => item.task.id === expected.taskId);
       const m = entry?.engineDispatch;
-      if (!m || !["intent", "unknown"].includes(m.mappingStatus) ||
-          ["dispatchId", "projectScope", "taskId", "attempt", "sourceId", "generation", "eventId"]
-            .some((key) => m[key] !== expected[key])) return false;
+      if (!sameDispatch(m, expected) || !["intent", "unknown"].includes(m.mappingStatus))
+        return false;
       const collision = ack && mappings(state).some((item) => item !== entry &&
         item.engineDispatch.sourceId === m.sourceId && item.engineDispatch.sourceSeq === ack.event);
       if (projectOf(project) !== m.projectScope || collision) ack = null;
