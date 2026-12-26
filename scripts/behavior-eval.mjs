@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -8,6 +8,7 @@ import { digest } from "../apps/healing-hub/src/advanced-model.mjs";
 import {
   evalConfig,
   evaluationSession,
+  parseEvalJson,
   publicModel,
 } from "./advanced-research-eval.mjs";
 import { scoreBehavior } from "./behavior-score.mjs";
@@ -16,9 +17,13 @@ function requireValid(ok) {
   if (!ok) throw new Error("Invalid evaluation configuration");
 }
 const canonical = (s) =>
-  s.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
+  s.normalize("NFKC").toUpperCase().trim().replace(/\s+/gu, " ");
 
-export async function runGate(
+export async function runGate(profile, hidden, options) {
+  return evaluateGate(prepareGate(profile, hidden, options));
+}
+
+function prepareGate(
   profile,
   hidden,
   {
@@ -55,6 +60,11 @@ export async function runGate(
       model.tokenEnv !== "HUB_EVAL_HOLDOUT" && env[model.tokenEnv]?.trim(),
     );
   }
+  return { config, count, signal, env, fetchImpl };
+}
+
+async function evaluateGate({ config, count, signal, env, fetchImpl }) {
+  const datasetDigest = digest({ visibleCount: count, cases: config.cases });
   const session = evaluationSession(config, signal, {
     env,
     fetchImpl,
@@ -97,7 +107,6 @@ export async function runGate(
   if (result.holdout.unknown) {
     const { total, unknown } = result.holdout;
     result.holdout = { total, unknown };
-    result.reasons = ["unknown"];
   }
   if (!session.withinBudget() || cases.length * 3 > config.maxCalls)
     result.reasons.push("budget");
@@ -105,6 +114,7 @@ export async function runGate(
   return {
     version: 1,
     runId: randomUUID(),
+    datasetDigest,
     finishedAt: new Date().toISOString(),
     baselineConfig: digest(publicModel(config.baseline)),
     candidateConfig: digest(publicModel(config.candidate)),
@@ -121,9 +131,13 @@ export async function runGate(
 }
 
 async function readDataset(path, privateFile = false) {
+  let original;
   if (privateFile) {
+    original = await lstat(path, { bigint: true });
+    requireValid(original.isFile());
     const root = await realpath(fileURLToPath(new URL("../", import.meta.url)));
-    const fromRoot = relative(root, await realpath(path));
+    path = await realpath(path);
+    const fromRoot = relative(root, path);
     requireValid(fromRoot.startsWith(".." + sep) && !isAbsolute(fromRoot));
   }
   const file = await open(
@@ -131,10 +145,16 @@ async function readDataset(path, privateFile = false) {
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
-    const st = await file.stat();
-    requireValid(st.isFile() && st.size <= 1024 * 1024);
-    if (privateFile) requireValid(st.nlink === 1 && (st.mode & 0o077) === 0);
-    return JSON.parse(await file.readFile("utf8"));
+    const st = await file.stat({ bigint: true });
+    requireValid(st.isFile() && st.size <= 1048576n);
+    if (privateFile)
+      requireValid(
+        st.dev === original.dev &&
+          st.ino === original.ino &&
+          st.nlink === 1n &&
+          (st.mode & 0o077n) === 0n,
+      );
+    return parseEvalJson(await file.readFile());
   } finally {
     await file.close();
   }
@@ -197,11 +217,10 @@ async function main() {
   const hidden = offline
     ? null
     : await readDataset(process.env.HUB_EVAL_HOLDOUT, true);
+  const prepared = offline ? null : prepareGate(profile, hidden);
   const file = await open(report, "wx", 0o600);
   try {
-    const decision = offline
-      ? await selfTest()
-      : await runGate(profile, hidden);
+    const decision = offline ? await selfTest() : await evaluateGate(prepared);
     const summary = JSON.stringify({
       mode: offline ? "fixture" : "live",
       ...decision,
@@ -218,9 +237,11 @@ if (
   process.argv[1] &&
   realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 ) {
-  main().catch(() => {
+  main().catch((error) => {
     console.error(
-      "Behavior evaluation failed. Check input, credentials and report destination.",
+      error.code === "EEXIST"
+        ? "Report already exists. Choose a new destination."
+        : "Behavior evaluation failed. Check input, credentials and report destination.",
     );
     process.exitCode = 1;
   });

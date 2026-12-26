@@ -19,6 +19,23 @@ export function evalPolicy(p){
   const c=evalConfig(p);
   return {id:p.id,kind:"evaluation",intervalMs:p.intervalMs??0,leaseMs:p.leaseMs??900000,policyDigest:digest({...c,baseline:publicModel(c.baseline),candidate:publicModel(c.candidate)})};
 }
+export function parseEvalJson(bytes){
+  const source = new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+  let fields=0;
+  const value=JSON.parse(source,(_,item)=>{
+    if(item && typeof item==="object" && !Array.isArray(item))fields+=Object.keys(item).length;
+    if(typeof item==="string" && !item.isWellFormed())throw Error("Invalid Unicode");
+    return item;
+  });
+  // In valid JSON each unquoted colon names one field. Duplicate keys disappear
+  // during parsing, including duplicates expressed with Unicode escapes.
+  for(const [token] of source.matchAll(/"(?:[^"\\]|\\.)*"|:/g)){
+    if(token===":")fields--;
+  }
+  if(fields!==0)throw Error("Duplicate JSON field");
+  return value;
+}
+
 async function ask(c,p,input,signal,env,fetchImpl,strict){
   const token=env[c.tokenEnv];if(!token)throw Error("Model credentials unavailable");
   const started=Date.now(),ctl=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
@@ -26,18 +43,21 @@ async function ask(c,p,input,signal,env,fetchImpl,strict){
   if(!res.ok||res.redirected)throw Error("Model unavailable");
   const chunks=[];let bytes=0;
   for await(const x of res.body??[]){bytes+=x.length;if(bytes>128*1024)throw Error("Model response limit");chunks.push(Buffer.from(x));}
-  const d=JSON.parse(Buffer.concat(chunks).toString("utf8")),output=d.choices?.[0]?.message?.content;
+  const body=Buffer.concat(chunks);
+  const d=strict?parseEvalJson(body):JSON.parse(body.toString("utf8")),output=d.choices?.[0]?.message?.content;
   const inputTokens=number(d.usage?.prompt_tokens),outputTokens=number(d.usage?.completion_tokens),tokens=inputTokens===null||outputTokens===null?null:inputTokens+outputTokens;
   const message=d.choices?.[0]?.message;
-  if(strict && (
+  const invalidEvidence = strict && (
     d.model!==c.model || d.error!=null || !Array.isArray(d.choices) || d.choices.length!==1 ||
+    (Object.hasOwn(message??{},"role") && message.role!=="assistant") ||
     message?.tool_calls!=null || message?.function_call!=null || message?.refusal!=null ||
     typeof output!=="string" || !output.trim() || d.choices[0].finish_reason!=="stop" ||
     !inputTokens || !outputTokens || outputTokens>p.maxOutputTokens ||
     (Object.hasOwn(d.usage,"total_tokens") && d.usage.total_tokens!==tokens)
-  )) throw Error("Invalid gateway evidence");
+  );
   const micros=tokens===null?null:Number((BigInt(inputTokens)*BigInt(c.inputMicrosPerMillion)+BigInt(outputTokens)*BigInt(c.outputMicrosPerMillion)+999999n)/1000000n);
-  return {output:typeof output==="string"&&d.choices?.[0]?.finish_reason==="stop"?output:null,ms:Date.now()-started,tokens,micros};
+  // Invalid answers cannot score, but measured usage still consumes the run budget.
+  return {output:!invalidEvidence&&typeof output==="string"&&d.choices?.[0]?.finish_reason==="stop"?output:null,ms:Date.now()-started,tokens,micros};
 }
 export function evaluationSession(c,signal,{env=process.env,fetchImpl=fetch,strict=false}={}){
   let calls=0,tokens=0,cost=0,blocked=false;

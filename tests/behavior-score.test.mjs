@@ -128,6 +128,13 @@ test("any unknown blocks acceptance without turning into a win or loss", () => {
   }
 });
 
+test("incomplete holdout preserves public regressions without inferring partial statistics", () => {
+  const report = scoreBehavior([
+    { ...visible, candidate: "fail" },
+    { ...win, repeat: "unknown" },
+  ]);
+  assert.deepEqual(report.reasons, ["unknown", "visible_regression"]);
+});
 test("invalid groups, size or states fail closed without echoing data", () => {
   for (const rows of [
     null,

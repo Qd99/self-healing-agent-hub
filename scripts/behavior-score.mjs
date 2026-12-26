@@ -81,9 +81,9 @@ export function scoreBehavior(samples) {
   const reasons = [];
   if (visible.unknown || holdout.unknown) reasons.push("unknown");
   if (visible.losses) reasons.push("visible_regression");
-  if (holdout.netGain !== null && holdout.netGain <= holdout.noiseFloor) {
-    reasons.push("noise_floor");
+  if (!holdout.unknown) {
+    if (holdout.netGain <= holdout.noiseFloor) reasons.push("noise_floor");
+    if (!holdout.significant) reasons.push("not_significant");
   }
-  if (!holdout.significant) reasons.push("not_significant");
   return { accepted: reasons.length === 0, reasons, visible, holdout };
 }

@@ -3,13 +3,17 @@ import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, readFile, writeFile, rm, symlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { runGate } from "../scripts/behavior-eval.mjs";
 import { evaluate, evalPolicy } from "../scripts/advanced-research-eval.mjs";
 
+const cliPath = fileURLToPath(
+  new URL("../scripts/behavior-eval.mjs", import.meta.url),
+);
 const model = {
   endpoint: "https://internal.example/model",
   model: "before",
@@ -54,6 +58,102 @@ function fixture() {
       Response.json(respond(JSON.parse(options.body))),
   };
 }
+
+test("audit identifies both dataset partitions without releasing individual cases", async () => {
+  const run = (hidden) => runGate(profile, hidden, fixture());
+  const first = await run(privateSet);
+  const repeat = await run(structuredClone(privateSet));
+  const changed = await run(
+    privateSet.map((row) => ({ ...row, id: "new-" + row.id })),
+  );
+  assert.match(first.datasetDigest, /^[a-f0-9]{64}$/);
+  assert.equal(first.datasetDigest, repeat.datasetDigest);
+  assert.notEqual(first.datasetDigest, changed.datasetDigest);
+});
+
+test("truncated responses still count observed usage and overrun", async () => {
+  const f = fixture();
+  const result = await runGate(
+    { ...profile, maxObservedTokens: 3 },
+    privateSet,
+    {
+      ...f,
+      fetchImpl: async (_, options) => {
+        const response = f.respond(JSON.parse(options.body));
+        response.choices[0].finish_reason = "length";
+        return Response.json(response);
+      },
+    },
+  );
+  assert.equal(result.accepted, false);
+  assert.equal(result.usage.calls, 1);
+  assert.equal(result.usage.tokens, 4);
+  assert.equal(result.usage.costMicros, 1);
+  assert.ok(result.reasons.includes("budget"));
+});
+
+test("Unicode sigma variants are one input and cannot vote twice", async () => {
+  const f = fixture();
+  const hidden = privateSet.map((t, i) => ({
+    ...t,
+    input: i === 1 ? "ΟΣ" : i === 2 ? "οσ" : t.input,
+  }));
+  await assert.rejects(runGate(profile, hidden, f));
+  assert.equal(f.requests.length, 0);
+});
+for (const [name, encode] of [
+  [
+    "non-assistant role",
+    (s) => s.replace('"message":{', '"message":{"role":"tool",'),
+  ],
+  [
+    "invalid UTF-8",
+    (s) =>
+      Buffer.concat([
+        Buffer.from(s.slice(0, -1) + ',"extra":"'),
+        Buffer.from([255]),
+        Buffer.from('"}'),
+      ]),
+  ],
+  [
+    "duplicate usage",
+    (s) =>
+      s.replace('"prompt_tokens":3', '"prompt_tokens":300,"prompt_tokens":3'),
+  ],
+  [
+    "escaped duplicate usage",
+    (s) =>
+      s.replace(
+        '"prompt_tokens":3',
+        '"prompt_tokens":300,"prompt_\\u0074okens":3',
+      ),
+  ],
+]) {
+  test("ambiguous gateway response is unknown: " + name, async () => {
+    const f = fixture();
+    const result = await runGate(profile, privateSet, {
+      ...f,
+      fetchImpl: async (_, options) =>
+        new Response(
+          encode(JSON.stringify(f.respond(JSON.parse(options.body)))),
+        ),
+    });
+    assert.equal(result.accepted, false);
+    assert.ok(result.reasons.includes("unknown"));
+    assert.equal(f.requests.length, 1);
+  });
+}
+test("the same property in separate objects and quoted key-like text stay valid", async () => {
+  const f = fixture();
+  const result = await runGate(profile, privateSet, {
+    ...f,
+    fetchImpl: async (_, options) => {
+      const r = f.respond(JSON.parse(options.body));
+      return Response.json({ ...r, extra: [{ a: '"k":3, "k":4' }, { a: 1 }] });
+    },
+  });
+  assert.ok(result.accepted);
+});
 
 test("same-model controls and single hidden cases never issue calls", async () => {
   const f = fixture();
@@ -106,7 +206,7 @@ test("entering through a symlink still runs the CLI and rejects an insufficient 
     hidden = join(dir, "holdout.json"),
     report = join(dir, "result.json"),
     cli = join(dir, "entry");
-  await symlink(resolve("scripts/behavior-eval.mjs"), cli);
+  await symlink(cliPath, cli);
   await writeFile(config, JSON.stringify({ ...profile, maxCalls: 3 }));
   await writeFile(hidden, JSON.stringify(privateSet), { mode: 0o600 });
   await assert.rejects(
@@ -270,10 +370,13 @@ test("trusted CLI uses a private file and produces one non-overwriting aggregate
   const invoke = async (path) =>
     promisify(execFile)(
       process.execPath,
-      ["scripts/behavior-eval.mjs", "--config", config, "--report", report],
+      [cliPath, "--config", config, "--report", report],
       { timeout: 15000, env: { ...f.env, HUB_EVAL_HOLDOUT: path } },
     );
-  for (const path of [resolve("package.json"), alias]) {
+  for (const path of [
+    fileURLToPath(new URL("../package.json", import.meta.url)),
+    alias,
+  ]) {
     await assert.rejects(invoke(path), (error) => {
       assert.equal(error.code, 1);
       assert.doesNotMatch(
@@ -284,6 +387,15 @@ test("trusted CLI uses a private file and produces one non-overwriting aggregate
     });
   }
   assert.equal(f.requests.length, 0);
+  await assert.rejects(
+    promisify(execFile)(
+      process.execPath,
+      [cliPath, "--config", config, "--report", report],
+      { env: { HUB_EVAL_HOLDOUT: holdout } },
+    ),
+    { code: 1 },
+  );
+  await assert.rejects(readFile(report), { code: "ENOENT" });
   const { stdout } = await invoke(holdout);
   const raw = await readFile(report, "utf8");
   assert.doesNotMatch(
@@ -292,7 +404,11 @@ test("trusted CLI uses a private file and produces one non-overwriting aggregate
   );
   assert.equal(JSON.parse(raw).accepted, true);
   assert.equal(JSON.parse(raw).mode, "live");
-  await assert.rejects(invoke(holdout));
+  await assert.rejects(invoke(holdout), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /report already exists/i);
+    return true;
+  });
   assert.equal(await readFile(report, "utf8"), raw);
   assert.equal(f.requests.length, 39);
 });
