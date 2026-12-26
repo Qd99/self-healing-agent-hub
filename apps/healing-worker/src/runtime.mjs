@@ -1,3 +1,4 @@
+import { BUDGET_FAILURES } from "./context-budget.mjs";
 import { randomUUID } from "node:crypto";
 import { isDefinitiveProposalRejection } from "./hub-client.mjs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +9,16 @@ import {
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
 const FAILURE_REASONS = new Map([
+  ...["Protected file path", "Protected credential file path"].map(
+    (message) => [
+      message,
+      [
+        "PROTECTED_PATH",
+        "Worker stopped because a protected path was requested.",
+      ],
+    ],
+  ),
+  ...BUDGET_FAILURES,
   [
     "Proposal rejected",
     [
@@ -34,6 +45,27 @@ const FAILURE_REASONS = new Map([
     [
       "BASELINE_NOT_REPRODUCED",
       "Trusted checks could not reproduce the source failure; no repair was proposed.",
+    ],
+  ],
+  [
+    "Invalid Hub findings require manual triage",
+    [
+      "TRIAGE_INPUT_INVALID",
+      "The Hub findings are invalid or inconsistent with the source. Manual triage is required.",
+    ],
+  ],
+  [
+    "Baseline evidence exceeds Hub limit",
+    [
+      "BASELINE_EVIDENCE_TOO_LARGE",
+      "The complete baseline exceeds the Hub evidence limit. Review the required check names.",
+    ],
+  ],
+  [
+    "Baseline execution requires manual triage",
+    [
+      "TRIAGE_MANUAL_REQUIRED",
+      "worker.baseline-execution-error.v1: Baseline check execution was abnormal. Manual triage is required. No model was called.",
     ],
   ],
   [
@@ -113,6 +145,12 @@ function failureReason(error, known) {
         "A publication request may have changed GitHub; manual reconciliation is required before retrying.",
       retriable: false,
     };
+  if (error?.code === "CONTEXT_BUDGET_BLOCKED_UNCONFIRMED")
+    return {
+      code: error.code,
+      message: "上下文压缩后仍超限，且预算记录未获确认。已停止模型请求。",
+      retriable: false,
+    };
   const [code, message] = FAILURE_REASONS.get(error?.message) ?? [
     "WORKER_STOPPED",
     "Worker stopped; inspect protected local state and reconcile known publication facts before retrying.",
@@ -145,6 +183,10 @@ export function createWorkerRuntime(
         }
       : {}),
   });
+  const failureEvidence = (record) =>
+    record.claim.lease.phase === "diagnose" && record.state === "claimed"
+      ? record.baselineEvidence
+      : record.artifact?.evidence;
   const failure = (known = {}, evidence = {}, error) => ({
     success: false,
     action: "failed",
@@ -247,8 +289,13 @@ export function createWorkerRuntime(
       // Timeouts, aborts and invalid ACKs may hide a committed submission. Preserve
       // its exact identity. Auth and infrastructure errors cannot disprove a prior
       // acceptance; only recognized Hub rejection status/code pairs are terminal.
+      if (!isDefinitiveProposalRejection(error)) return { status: "ambiguous" };
       return {
-        status: isDefinitiveProposalRejection(error) ? "rejected" : "ambiguous",
+        status: "rejected",
+        reason:
+          error.code === "PROTECTED_PATH"
+            ? "Protected file path"
+            : "Proposal rejected",
       };
     }
   }
@@ -268,7 +315,7 @@ export function createWorkerRuntime(
       failure(
         record.known,
         record.artifact?.evidence,
-        Error(cancelRequested ? "Cancellation requested" : "Proposal rejected"),
+        Error(cancelRequested ? "Cancellation requested" : outcome.reason),
       ),
     );
     return { stopped: true };
@@ -356,13 +403,14 @@ export function createWorkerRuntime(
             known = { ...known, uncertain: true };
           }
         }
+        const recovered = { ...record, known };
         await receipt(
           id,
-          { ...record, known },
+          recovered,
           record.cancelRequested ? "cancelled" : "complete",
           failure(
-            known,
-            record.artifact?.evidence,
+            recovered.known,
+            failureEvidence(recovered),
             Error(record.stopReason ?? "Worker stopped"),
           ),
         );
@@ -405,6 +453,7 @@ export function createWorkerRuntime(
           actions: ["create-pr"],
           sourceKinds: ["jenkins"],
           candidateVersions: [2],
+          triageVersion: 1,
           phases: config.publish.enabled
             ? ["diagnose", "execute"]
             : ["diagnose"],
@@ -418,17 +467,19 @@ export function createWorkerRuntime(
         claim,
         state: "claimed",
         known: {},
+        baselineEvidence: undefined,
         resourceVersion: 1,
         resources: null,
         recoveryState: undefined,
         cleanupError: undefined,
       };
       await journal.put(id, record);
-      const onResources = async (resources) => {
-        const next = { ...record, resources };
+      const saveProgress = async (updates) => {
+        const next = { ...record, ...updates };
         await journal.put(id, next);
         record = next;
       };
+      const onResources = (resources) => saveProgress({ resources });
       const controller = new AbortController();
       activeController = controller;
       const externalAbort = () => controller.abort();
@@ -564,7 +615,20 @@ export function createWorkerRuntime(
           const output = await engine.diagnose(claim, {
             signal: controller.signal,
             assertActive,
+            async onContextBudget(budget) {
+              assertActive();
+              const ack = await client["context-budget"](
+                id,
+                { ...identity(claim), budget },
+                { signal: controller.signal },
+              );
+              assertActive();
+              if (ack?.taskId !== id || ack.phase !== budget.phase)
+                throw Error("Context budget audit failed");
+            },
             onResources,
+            onBaseline: (beforeState) =>
+              saveProgress({ baselineEvidence: { beforeState } }),
             onObserve: observe,
           });
           assertActive();
@@ -738,7 +802,7 @@ export function createWorkerRuntime(
           id,
           record,
           cancellation ? "cancelled" : "complete",
-          failure(record.known, record.artifact?.evidence, reason),
+          failure(record.known, failureEvidence(record), reason),
         );
         return { stopped: true };
       } finally {

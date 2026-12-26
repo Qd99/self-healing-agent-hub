@@ -4,15 +4,19 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  MAX_WORKER_RESPONSE_BYTES,
   normalizeCandidateV2,
   validateCandidatePathV2,
 } from "../../../packages/framework/src/candidate.mjs";
+import { taskProtection } from "./protected-paths.mjs";
 import { approvedKnowledge } from "./advanced-model.mjs";
 import {
   ROUTE_ACTIONS,
   actionDiff,
   activeLease,
   branchName,
+  budgetLease,
+  budgetMessage,
   candidateHash,
   commandFingerprint,
   conflict,
@@ -22,8 +26,10 @@ import {
   entryCandidateHash,
   fail,
   failureResult,
+  hasRepairBaseline,
   hasSideEffects,
   invalid,
+  isNewBudgetReport,
   object,
   proposalKind,
   publicTask,
@@ -32,6 +38,7 @@ import {
   readEvidence,
   readResult,
   readTrace,
+  recordRepairTriage,
   requiredEvidence,
   retryAncestors,
   taskFor,
@@ -117,6 +124,7 @@ export function createWorkerProtocol({
   integrationsEnv,
   advanced,
   workerMutation,
+  denyProtectedEdit,
   monitoringFor,
   audit,
   history,
@@ -215,7 +223,8 @@ export function createWorkerProtocol({
                 (!filters.phases ||
                   filters.phases.includes(task.executionPhase)) &&
                 (task.task.payload.context.source?.kind !== "jenkins" ||
-                  filters.candidateVersions?.includes(2)) &&
+                  (body.triageVersion === 1 &&
+                    filters.candidateVersions?.includes(2))) &&
                 (task.proposal?.version !== 2 ||
                   task.executionPhase !== "execute" ||
                   (task.proposalSubmission?.workerId === workerId &&
@@ -236,6 +245,77 @@ export function createWorkerProtocol({
           let entry;
           for (const candidate of candidates) {
             if (candidate.task.payload.repo !== config.project.repo) continue;
+            if (candidate.executionPhase === "execute") {
+              const denial = denyProtectedEdit(
+                state,
+                candidate,
+                identity,
+                at,
+                "执行",
+              );
+              if (denial) {
+                const { code, message } = denial.value;
+                candidate.result = failureResult(candidate, code, message, at);
+                candidate.status = {
+                  ...candidate.status,
+                  status: "failed",
+                  completedAt: at,
+                  message,
+                };
+                candidate.executionPhase = "done";
+                candidate.revision += 1;
+                continue;
+              }
+            }
+            if (
+              candidate.executionPhase === "execute" &&
+              !hasRepairBaseline(candidate, candidate.evidence)
+            ) {
+              const message =
+                "旧候选缺少有效分诊或基线复现证据，未发放执行租约，请人工核对后重试。";
+              candidate.result = failureResult(
+                candidate,
+                "TRIAGE_MANUAL_REQUIRED",
+                message,
+                at,
+              );
+              candidate.status = {
+                ...candidate.status,
+                status: "failed",
+                completedAt: at,
+                message,
+              };
+              candidate.executionPhase = "done";
+              candidate.revision += 1;
+              audit(
+                state,
+                "repair-triage",
+                message,
+                identity,
+                at,
+                candidate.task.id,
+                "warning",
+                "jenkins.unverified-baseline.v1",
+              );
+              continue;
+            }
+            if (
+              candidate.task.payload.context.source &&
+              candidate.executionPhase === "diagnose"
+            ) {
+              // Older queued builds have verified provenance but no triage record.
+              if (!candidate.findings) {
+                recordRepairTriage(state, candidate, identity, at, audit);
+                if (candidate.status.status === "failed")
+                  candidate.revision += 1;
+              }
+              if (
+                candidate.findings?.[0]?.repairability !==
+                "requires-reproduction"
+              ) {
+                continue;
+              }
+            }
             if (
               candidate.executionPhase === "execute" &&
               candidate.proposal?.version === 2 &&
@@ -250,7 +330,23 @@ export function createWorkerProtocol({
             entry = candidate;
             break;
           }
-          if (!entry) return { changed: true, value: { task: null } };
+          if (!entry) {
+            const incompatible =
+              filters.sourceKinds?.includes("jenkins") &&
+              body.triageVersion !== 1;
+            return {
+              changed: true,
+              value: {
+                task: null,
+                ...(incompatible
+                  ? {
+                      reason: "TRIAGE_VERSION_REQUIRED",
+                      message: "Jenkins 修复需要支持分诊版本 1 的执行器。",
+                    }
+                  : {}),
+              },
+            };
+          }
           entry.lease = {
             id: randomUUID(),
             phase: entry.executionPhase,
@@ -277,44 +373,53 @@ export function createWorkerProtocol({
             at,
             entry.task.id,
           );
-          return {
-            changed: true,
-            value: {
-              task: publicTask(entry),
-              lease: {
-                id: entry.lease.id,
-                phase: entry.lease.phase,
-                expiresAt: entry.lease.expiresAt,
+          const value = {
+            task: publicTask(entry),
+            lease: {
+              id: entry.lease.id,
+              phase: entry.lease.phase,
+              expiresAt: entry.lease.expiresAt,
+            },
+            context: {
+              safety: {
+                ...copy(entry.safety),
+                ...taskProtection(state, entry),
               },
-              context: {
-                safety: copy(entry.safety),
-                rule: copy(entry.routingRule),
-                monitoring: monitoringFor(config, state),
-                ...(entry.lease.phase === "execute" &&
-                entry.proposal?.version === 2 &&
-                integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
-                  ? { qaGateRequired: true }
-                  : {}),
-                ...(entry.lease.phase === "diagnose" &&
-                integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
-                  ? {
-                      knowledge: approvedKnowledge(
-                        state.workbenchRecords,
-                        config.project,
-                        entry.task.payload.context.commitSha,
-                        [
-                          entry.title,
-                          entry.task.type,
-                          ...(entry.task.payload.files || []),
-                        ].join(" "),
-                        undefined,
-                        { at, taskScope: entry.projectScope },
-                      ),
-                    }
-                  : {}),
-              },
+              rule: copy(entry.routingRule),
+              monitoring: monitoringFor(config, state),
+              ...(entry.lease.phase === "execute" &&
+              entry.proposal?.version === 2 &&
+              integrationsEnv.HUB_QA_GATE_REQUIRED === "1"
+                ? { qaGateRequired: true }
+                : {}),
+              ...(entry.lease.phase === "diagnose" &&
+              integrationsEnv.HUB_KNOWLEDGE_INJECTION === "1"
+                ? {
+                    knowledge: approvedKnowledge(
+                      state.workbenchRecords,
+                      config.project,
+                      entry.task.payload.context.commitSha,
+                      [
+                        entry.title,
+                        entry.task.type,
+                        ...(entry.task.payload.files || []),
+                      ].join(" "),
+                      undefined,
+                      { at, taskScope: entry.projectScope },
+                    ),
+                  }
+                : {}),
             },
           };
+          if (
+            Buffer.byteLength(JSON.stringify(value)) > MAX_WORKER_RESPONSE_BYTES
+          )
+            fail(
+              413,
+              "CLAIM_TOO_LARGE",
+              "领取响应超过执行器上限，未签发租约。",
+            );
+          return { changed: true, value };
         },
       );
       if (advanced.enabled && response.task && response.context?.knowledge) {
@@ -355,6 +460,30 @@ export function createWorkerProtocol({
       });
     },
 
+    contextBudget(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        const entry = budgetLease(state, id, body, identity);
+        const { budget } = body;
+        const reports = (entry.lease.contextBudget ??= []);
+        const changed = isNewBudgetReport(entry, reports, budget);
+        const value = { taskId: id, phase: budget.phase };
+        if (!changed) return { changed, value };
+        reports.push(copy(budget));
+        audit(
+          state,
+          `context-budget-${budget.phase}`,
+          budgetMessage(reports[0], budget),
+          identity,
+          time.toISOString(),
+          id,
+          budget.phase === "blocked" ? "warning" : "info",
+          undefined,
+          budget,
+        );
+        return { changed, value };
+      });
+    },
+
     proposal(id, body, actor) {
       return workerMutation(actor, (state, config, identity, time) => {
         object(body);
@@ -379,6 +508,13 @@ export function createWorkerProtocol({
           }
         }
         const entry = activeLease(state, id, body, identity, "diagnose");
+        const reports = entry.lease.contextBudget;
+        if (reports && reports.at(-1).phase !== "compacted")
+          fail(
+            422,
+            "EVIDENCE_REQUIRED",
+            "上下文预算检查未通过，不能提交候选。",
+          );
         const candidate =
           body.candidate === undefined
             ? undefined
@@ -394,6 +530,17 @@ export function createWorkerProtocol({
             fail(403, "WORKER_ID_MISMATCH", "候选提交的执行器与租约不一致。");
         }
         const kind = proposalKind(entry);
+        if (kind === "code-change") {
+          const denial = denyProtectedEdit(
+            state,
+            entry,
+            identity,
+            time.toISOString(),
+            "提交",
+            body,
+          );
+          if (denial) return denial;
+        }
         let summary, diff, evidence;
         if (candidate) {
           try {
@@ -417,6 +564,12 @@ export function createWorkerProtocol({
         }
         if (kind === "code-change") requiredEvidence(evidence, entry.safety);
         else diagnosticEvidence(evidence);
+        if (!hasRepairBaseline(entry, evidence))
+          fail(
+            422,
+            "EVIDENCE_REQUIRED",
+            "候选缺少有效分诊、基线复现证据或失败数与预算不符。",
+          );
         const trace = readTrace(body.trace);
         const at = time.toISOString();
         refreshWorker(state, entry, identity, at);
@@ -535,6 +688,17 @@ export function createWorkerProtocol({
         const interrupted = late || entry.cancellationRequested;
         // Interrupted reports record facts only; they never authorize or resume an action.
         if (!interrupted) validateSuccessfulResult(result, entry, lease);
+        const diagnosticFailure =
+          !interrupted &&
+          lease.phase === "diagnose" &&
+          entry.findings &&
+          !result.success;
+        const manualTriage =
+          diagnosticFailure && result.error.code === "TRIAGE_MANUAL_REQUIRED";
+        const invalidTriage =
+          diagnosticFailure && result.error.code === "TRIAGE_INPUT_INVALID";
+        const reproduced =
+          diagnosticFailure && hasRepairBaseline(entry, result.evidence);
         refreshWorker(state, entry, identity, at);
         entry.result = result;
         if (!late) {
@@ -554,12 +718,19 @@ export function createWorkerProtocol({
               ? "执行已中断，回执已保存，请核对外部操作。"
               : result.success
                 ? "执行器已报告执行成功。"
-                : "执行器已报告失败。",
+                : result.error.code === "PROTECTED_PATH"
+                  ? "执行器报告已拦截受保护的路径。"
+                  : "执行器已报告失败。",
           };
         } else {
           entry.status.message =
             "已补录迟到回执，任务终态保持不变，请核对外部操作。";
         }
+        if (invalidTriage)
+          entry.status.message = "执行器报告分诊输入与任务不符，请人工核对。";
+        if (manualTriage)
+          entry.status.message =
+            "执行器报告基线检查异常，未生成候选，请人工核对运行环境。";
         if (
           (interrupted && lease.phase === "execute") ||
           (!result.success && lease.phase === "execute") ||
@@ -601,6 +772,13 @@ export function createWorkerProtocol({
             : result.success
               ? "success"
               : "error",
+          manualTriage
+            ? "worker.baseline-execution-error.v1"
+            : invalidTriage
+              ? "worker.invalid-triage-input.v1"
+              : reproduced
+                ? "worker.baseline-reproduced.v1"
+                : undefined,
         );
         return { changed: true, value: response };
       });

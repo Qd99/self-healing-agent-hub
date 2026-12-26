@@ -92,14 +92,163 @@ test("ambiguous SCM, stale build, inconsistent revision and running builds fail 
     }).readBuild({ sourceId: "ci", buildNumber: 7 }),
     { code: "BUILD_RUNNING" },
   );
-  assert.equal(
-    (
-      await createJenkinsSource(config, {
-        fetchImpl: async () => Response.json({ ...build(), result: "SUCCESS" }),
-      }).readBuild({ sourceId: "ci", buildNumber: 7 })
-    ).outcome,
-    "ignored",
+});
+
+const now = 1_800_000_000_000;
+const timestamp = now - 1234;
+const success = { number: 8, building: false, result: "SUCCESS" };
+async function readFixture(fields, summary, calls = []) {
+  const { createJenkinsSource } = await load();
+  return createJenkinsSource(config, {
+    clock: () => new Date(now),
+    fetchImpl: async (url, options) => {
+      calls.push({ url, ...options });
+      if (calls.length === 1) return Response.json({ ...build(), ...fields });
+      return summary instanceof Response ? summary : Response.json(summary);
+    },
+  }).readBuild({ sourceId: "ci", buildNumber: 7 });
+}
+
+test("ignored builds expose the exact Jenkins result without a recovery read", async () => {
+  for (const result of ["SUCCESS", "UNSTABLE", "ABORTED", "NOT_BUILT"]) {
+    const calls = [];
+    assert.deepEqual(await readFixture({ result, timestamp }, null, calls), {
+      outcome: "ignored",
+      result,
+    });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("a mismatched build number is rejected before Git or recovery checks", async () => {
+  for (const result of ["FAILURE", "SUCCESS"]) {
+    const calls = [];
+    await assert.rejects(
+      readFixture({ timestamp, result, number: 8 }, null, calls),
+      { status: 502, code: "BUILD_NUMBER_MISMATCH", message: /构建编号.*不一致/ },
+    );
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("timed failures must match the Git binding before recovery is checked", async () => {
+  const calls = [];
+  await assert.rejects(readFixture({ timestamp, actions: [] }, null, calls), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  assert.equal(calls.length, 1);
+});
+
+test("timed failures share one reader with the bound Job and preserve the manual source", async () => {
+  const legacy = await readFixture({});
+  assert.deepEqual(Object.keys(legacy).sort(), ["outcome", "source"]);
+  const calls = [];
+  const read = await readFixture(
+    { timestamp, duration: 1234, url: "https://other.example/job/other/7/" },
+    { lastStableBuild: success },
+    calls,
   );
+  assert.deepEqual(read, { ...legacy, completedAtMs: now, recoveredBy: 8 });
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "https://ci.example/job/folder/job/build/7/api/json",
+      "https://ci.example/job/folder/job/build/api/json?tree=" +
+        encodeURIComponent("lastStableBuild[number,building,result,timestamp,duration]"),
+    ],
+  );
+  assert.equal(calls[1].method, "GET");
+  assert.equal(calls[1].redirect, "error");
+  assert.equal(calls[1].signal, calls[0].signal);
+  assert.ok(calls[1].signal.aborted);
+});
+
+test("absent duration defaults to zero and no later success gives null", async () => {
+  for (const lastStableBuild of [null, { ...success, number: 6 }]) {
+    const read = await readFixture({ timestamp }, { lastStableBuild });
+    assert.equal(read.completedAtMs, timestamp);
+    assert.equal(read.recoveredBy, null);
+    assert.equal(read.source.observedAt, new Date(now).toISOString());
+  }
+});
+
+test("a prior stable build is evidence for older deliveries only", async () => {
+  const read = await readFixture(
+    { timestamp },
+    {
+      lastStableBuild: { ...success, number: 6 },
+    },
+  );
+  assert.equal(read.recoveredBy, null);
+  assert.equal(read.priorStableBuild, 6);
+});
+
+test("success timestamps must prove completion before recording recovery", async () => {
+  for (const fields of [
+    { timestamp: null },
+    { timestamp: -1 },
+    { timestamp: now + 1 },
+    { timestamp, duration: -1 },
+    { timestamp, duration: "1" },
+    { timestamp, duration: 1235 },
+  ]) {
+    await assert.rejects(readFixture({ ...fields, result: "SUCCESS" }), {
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+    await assert.rejects(
+      readFixture(
+        { timestamp },
+        { lastStableBuild: { ...success, ...fields } },
+      ),
+      { code: "UPSTREAM_UNAVAILABLE" },
+    );
+  }
+  for (const fields of [{}, { timestamp, duration: 1234 }])
+    assert.deepEqual(await readFixture({ ...fields, result: "SUCCESS" }), {
+      outcome: "ignored",
+      result: "SUCCESS",
+    });
+});
+
+test("invalid completion times are rejected before the Job query", async () => {
+  for (const fields of [
+    { timestamp: null },
+    { timestamp: String(timestamp) },
+    { timestamp: -1 },
+    { timestamp: 1.5 },
+    { timestamp: now + 1 },
+    { timestamp, duration: null },
+    { timestamp, duration: "1" },
+    { timestamp, duration: -1 },
+    { timestamp, duration: 0.5 },
+    { timestamp, duration: Number.MAX_SAFE_INTEGER },
+    { timestamp, duration: 1235 },
+  ]) {
+    const calls = [];
+    await assert.rejects(readFixture(fields, null, calls), {
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("failed, incomplete or contradictory recovery reads cannot imply no recovery", async () => {
+  for (const summary of [
+    new Response(null, { status: 404 }),
+    null,
+    {},
+    { lastStableBuild: { number: 8, result: "SUCCESS" } },
+    { lastStableBuild: { number: 8, building: false } },
+    { lastStableBuild: { ...success, number: "8" } },
+    { lastStableBuild: { ...success, number: 0 } },
+    { lastStableBuild: { ...success, number: 7 } },
+    { lastStableBuild: { ...success, building: true } },
+    { lastStableBuild: { ...success, result: "UNSTABLE" } },
+  ]) {
+    await assert.rejects(readFixture({ timestamp }, summary), {
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+  }
 });
 test("JSON size, deadline, redirect and unsafe configuration are rejected without raw errors", async () => {
   const { createJenkinsSource } = await load();

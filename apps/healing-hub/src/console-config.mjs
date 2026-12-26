@@ -112,7 +112,18 @@ function projectConfig(input) {
   }
   const safety = pick(config.safety, {
     maxFilesPerFix: count,
-    protectedPaths: strings,
+    protectedPaths: (value) => {
+      const paths = strings(value);
+      if (
+        paths.length > 1000 ||
+        paths.some(
+          (path) =>
+            path.length > 500 || path !== path.trim() || /\p{Cc}/u.test(path),
+        )
+      )
+        throw new TypeError("Invalid protected path list.");
+      return [...new Set(paths)];
+    },
     requiredChecks: strings,
     circuitBreaker: (value) =>
       pick(value, {

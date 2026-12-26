@@ -102,6 +102,16 @@ async function fixture(t, options = {}) {
   };
 }
 
+test("a Worker token cannot approve a protected-path policy", async (t) => {
+  const api = await fixture(t);
+  const attempt = await api.request("/safety/protected-paths/approve", {
+    method: "POST",
+    token: workerToken,
+    body: { changeId: "a".repeat(64) },
+  });
+  assert.equal(attempt.status, 401);
+});
+
 test("real API requires a management session, CSRF and same-origin writes", async (t) => {
   const api = await fixture(t);
   assert.equal((await api.request("/snapshot")).status, 401);

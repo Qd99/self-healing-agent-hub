@@ -1,3 +1,4 @@
+import { idempotent, previousRequest } from "./console-requests.mjs";
 import { createAdvancedStore } from "./advanced-store.mjs";
 import { createWorkbenchService } from "./workbench-service.mjs";
 import {
@@ -27,12 +28,12 @@ import {
   branchName,
   checkConfigRevision,
   checkRevision,
-  commandFingerprint,
   conflict,
   copy,
   createApprovalGates,
   fail,
   failureResult,
+  requireRepairBaseline,
   hasSideEffects,
   integer,
   invalid,
@@ -40,6 +41,7 @@ import {
   member,
   object,
   publicTask,
+  recordRepairTriage,
   requireReconciliation,
   retryAncestors,
   taskFor,
@@ -48,6 +50,12 @@ import {
   validateStoredState,
 } from "./console-domain.mjs";
 import { createCiVerificationService } from "./ci-verification-service.mjs";
+import {
+  createPathProtection,
+  initializePathPolicy,
+  pathSnapshot,
+  taskSafety,
+} from "./protected-paths.mjs";
 import { createWorkerProtocol } from "./worker-protocol.mjs";
 
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -85,6 +93,7 @@ export function createHealingService({
       "leaseMs must be a positive duration of at most one hour.",
     );
   const store = createConsoleStore({
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
     dataDir: dataDir ?? join(root, ".healing"),
     maxBytes,
     initialState: {
@@ -109,6 +118,7 @@ export function createHealingService({
         fail(503, "STORE_FULL", "持久状态已达到容量上限。");
     },
     migrate(state) {
+      if (state && state.pathPolicies === undefined) state.pathPolicies = [];
       if (state && state.configRevisions === undefined)
         state.configRevisions = {
           rules: state.revision,
@@ -209,6 +219,7 @@ export function createHealingService({
     taskId,
     level = "info",
     ruleId,
+    contextBudget,
   ) {
     if (state.activity.length >= MAX_EVENTS)
       fail(503, "STORE_FULL", "操作记录已达到存储上限。");
@@ -221,6 +232,7 @@ export function createHealingService({
       level,
       ...(taskId ? { taskId } : {}),
       ...(ruleId ? { ruleId } : {}),
+      ...(contextBudget ? { contextBudget: copy(contextBudget) } : {}),
     });
   }
   function holdRetryDescendants(
@@ -301,6 +313,7 @@ export function createHealingService({
   function snapshotFor(config, state, time, stored) {
     const scope = projectOf(config.project);
     const storage = storageFor(state, stored);
+    const paths = pathSnapshot(state, config);
     const writable = storage.status === "ready";
     const liveWorkers = state.workers.filter(
       (item) => time.getTime() - Date.parse(item.lastSeenAt) <= leaseMs,
@@ -316,7 +329,7 @@ export function createHealingService({
       rulesSource: config.rulesSource,
       rulesVersion: config.rulesVersion,
       project: copy(config.project),
-      safety: copy(config.safety),
+      ...paths,
       triggers: copy(config.triggers),
       integrations: copy(config.integrations.snapshot),
       capabilities: {
@@ -327,6 +340,9 @@ export function createHealingService({
         cancel: writable,
         retry: writable,
         approve: writable,
+        ...(paths.protectedPathChange
+          ? { approveProtectedPaths: writable }
+          : {}),
         updateRules: writable,
         updateMonitoring: writable,
         reconcile: writable,
@@ -399,9 +415,9 @@ export function createHealingService({
       history(entry, "cancelled", nodeId, "任务已取消。", actor, at);
     delete entry.reviewState;
   }
-  async function expire(time) {
+  async function refreshState(time, config) {
     return store.transact((state) => {
-      let changed = false;
+      let changed = initializePathPolicy(state, config);
       const at = time.toISOString();
       for (const entry of state.tasks) {
         if (!entry.lease || Date.parse(entry.lease.expiresAt) > time.getTime())
@@ -447,10 +463,12 @@ export function createHealingService({
     const config = await loadConfig();
     config.integrations = await integrations();
     const time = now();
-    await expire(time);
+    await refreshState(time, config);
     const outcome = await store.transact((state) =>
       operation(state, config, identity, time),
     );
+    // A denial with an audit record must commit before the API returns the error.
+    if (outcome.value instanceof HealingError) throw outcome.value;
     return {
       ...outcome.value,
       ...(includeSnapshot
@@ -461,34 +479,19 @@ export function createHealingService({
     };
   }
   const workerMutation = (actor, operation) => mutate(actor, operation, false);
-  function idempotent(state, command, body, identity, operation) {
-    object(body);
-    if (body.requestId === undefined) return operation();
+  async function replayRequest(body, actor, matches) {
+    const identity = actorIdentity(actor);
     const id = text(body.requestId, 128);
-    const fingerprint = commandFingerprint(command, body);
-    const previous = state.requests.find(
-      (item) => item.id === id && item.actorId === identity.id,
-    );
-    if (previous) {
-      if (previous.command !== command || previous.fingerprint !== fingerprint)
-        fail(
-          409,
-          "IDEMPOTENCY_CONFLICT",
-          "此请求标识已用于其他操作或内容，请勿重复使用。",
-        );
-      return { changed: false, value: copy(previous.result) };
-    }
-    if (state.requests.length >= 50000)
-      fail(503, "STORE_FULL", "请求历史已达到存储上限。");
-    const result = operation();
-    state.requests.push({
-      id,
-      actorId: identity.id,
-      command,
-      fingerprint,
-      result: copy(result.value),
-    });
-    return { ...result, changed: true };
+    const { state, storage } = await store.inspect();
+    const previous = previousRequest(state, id, identity);
+    if (!previous) return;
+    const config = await loadConfig();
+    config.integrations = await integrations();
+    if (!matches(previous, state, config)) return;
+    return {
+      ...previous.result,
+      snapshot: snapshotFor(config, state, now(), storage),
+    };
   }
   function route(config, state, type, retryCount) {
     const rule = rulesFor(config, state).find((item) => {
@@ -531,6 +534,11 @@ export function createHealingService({
       : 0;
     integer(retryCount, 10000);
     const rule = route(config, state, type, retryCount);
+    if (
+      retryOf?.task.payload.context.source &&
+      rule.processor.action !== "create-pr"
+    )
+      fail(422, "INVALID_ROUTE", "Jenkins 修复重试需要 create-pr 路由。");
     const id = randomUUID();
     const entry = {
       projectScope: retryOf ? retryOf.projectScope : projectOf(config.project),
@@ -591,7 +599,7 @@ export function createHealingService({
       ],
       diff: [],
       routingRule: copy(rule),
-      safety: copy(config.safety),
+      safety: taskSafety(state, config, retryOf),
       ...(retryOf?.verificationPolicy
         ? { verificationPolicy: copy(retryOf.verificationPolicy) }
         : trustedSource && config.integrations.policy
@@ -609,6 +617,7 @@ export function createHealingService({
       at,
       id,
     );
+    recordRepairTriage(state, entry, actor, at, audit);
     return entry;
   }
   function actionOn(state, config, id, action, body, actor, time) {
@@ -671,18 +680,25 @@ export function createHealingService({
     return { message: entry.status.message, taskId: id };
   }
   const ciVerification = createCiVerificationService({
-    clock,
+    idempotent,
+    replayRequest,
+    clock: now,
     loadConfig,
     integrations,
     mutate,
     newTask,
     audit,
   });
+  const { approveProtectedPaths, denyProtectedEdit } = createPathProtection({
+    audit,
+    mutate,
+  });
   const workerProtocol = createWorkerProtocol({
     leaseMs,
     integrationsEnv,
     advanced,
     workerMutation,
+    denyProtectedEdit,
     monitoringFor,
     audit,
     history,
@@ -796,7 +812,7 @@ export function createHealingService({
       const time = now();
       let outcome;
       try {
-        outcome = await expire(time);
+        outcome = await refreshState(time, config);
       } catch (error) {
         if (!["STORE_FULL", "STORE_WRITE_ERROR"].includes(error.code))
           throw error;
@@ -966,10 +982,15 @@ export function createHealingService({
           conflict("审批轮次已变化，或当前没有可处理的审批。");
         const comment = text(body.comment ?? "", 500, decision === "approve");
         const at = time.toISOString();
+        if (decision !== "reject") {
+          const denial = denyProtectedEdit(state, entry, identity, at, "审批");
+          if (denial) return denial;
+        }
         validateProposal(entry);
         if (decision === "resubmit") {
           if (flow.status !== "rejected" || entry.status.status !== "cancelled")
             conflict("只有已拒绝的方案可以重新发起审批。");
+          requireRepairBaseline(entry);
           flow.round += 1;
           flow.status = "pending";
           flow.gates = createApprovalGates();
@@ -998,6 +1019,7 @@ export function createHealingService({
               .some((gate) => gate.status !== "approved")
           )
             conflict("审批节点已变化或尚未解锁。");
+          if (decision === "approve") requireRepairBaseline(entry);
           if (
             decision === "approve" &&
             index === flow.gates.length - 1 &&
@@ -1062,6 +1084,7 @@ export function createHealingService({
         };
       });
     },
+    approveProtectedPaths,
     toggleRule(id, body, actor) {
       return mutate(actor, (state, config, identity, time) => {
         object(body);

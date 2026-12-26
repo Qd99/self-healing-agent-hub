@@ -7,6 +7,7 @@ import {
 } from "./process-runner.mjs";
 import { createModelClient, validateGeneration } from "./model-client.mjs";
 import { createCheckRunner } from "./check-runner.mjs";
+import { boundedCheckLog } from "./context-budget.mjs";
 import {
   GIT_OPTIONS,
   MAX_PATCH,
@@ -21,6 +22,46 @@ import {
   collectContext,
   measureCandidate,
 } from "./workspace-patch.mjs";
+
+const manualTriage = () =>
+  new Error("Baseline execution requires manual triage");
+const invalidTriageInput = () =>
+  new Error("Invalid Hub findings require manual triage");
+
+function projectHubFindings(findings, task) {
+  // Older Hubs provide only the verified source. Baseline reproduction is
+  // required in both protocols, even when the Hub has classified the event.
+  if (findings === undefined) return [];
+  if (!Array.isArray(findings) || findings.length !== 1)
+    throw invalidTriageInput();
+  const { ruleId, type, confidence, repairability, evidence } =
+    findings[0] ?? {};
+  if (
+    ruleId !== "jenkins.verified-failure.v1" ||
+    type !== task.type ||
+    confidence !== "high" ||
+    repairability !== "requires-reproduction" ||
+    evidence?.result !== "FAILURE" ||
+    task.source.result !== evidence.result ||
+    evidence.commitSha !== task.commitSha ||
+    !Number.isSafeInteger(evidence.buildNumber) ||
+    evidence.buildNumber < 1 ||
+    evidence.buildNumber !== task.source.buildNumber ||
+    !/^[a-f0-9]{64}$/.test(evidence.eventId) ||
+    evidence.eventId !== task.source.eventId
+  )
+    throw invalidTriageInput();
+  const { eventId, commitSha, buildNumber, result } = evidence;
+  return [
+    {
+      ruleId,
+      type,
+      confidence,
+      repairability,
+      evidence: { eventId, commitSha, buildNumber, result },
+    },
+  ];
+}
 
 // Never let telemetry callbacks affect checkout, model or check execution.
 function observe(options, stage, state, extra) {
@@ -230,7 +271,7 @@ export function createWorkspaceEngine(
       throw error;
     }
   }
-  async function checks(cwd, ids, options) {
+  async function checks(cwd, ids, options, phase) {
     const records = [];
     for (const id of ids) {
       await active(options);
@@ -263,6 +304,8 @@ export function createWorkspaceEngine(
       if (options.resourceSession.current?.check) throw cleanupUncertain();
       if (before !== (await snapshotWorkspace(cwd, git)))
         throw new Error("Check modified workspace files or Git metadata");
+      if (phase === "baseline" && error?.code === "CHECK_RESERVED_EXIT")
+        throw manualTriage();
       if (error) throw error;
       await active(options);
       if (
@@ -271,11 +314,16 @@ export function createWorkspaceEngine(
         result.exitCode > 255
       )
         throw new Error("Invalid check result");
+      if (phase === "baseline" && result.exitCode >= 125) throw manualTriage();
       records.push({
         id,
         exitCode: result.exitCode,
-        stdout: String(result.stdout ?? "").slice(0, 8192),
-        stderr: String(result.stderr ?? "").slice(0, 8192),
+        ...(phase === "baseline" && result.exitCode !== 0
+          ? {
+              stdout: String(result.stdout ?? ""),
+              stderr: String(result.stderr ?? ""),
+            }
+          : {}),
       });
     }
     return records;
@@ -295,19 +343,33 @@ export function createWorkspaceEngine(
     async diagnose(claim, options = {}) {
       options = { ...options, resourceSession: resourceSession(options) };
       const { task, safety, checks: ids } = claimInfo(claim);
+      const hubFindings = projectHubFindings(claim.task.findings, task);
       observe(options, "checkout", "start");
       const cwd = await checkout(task.commitSha, options);
       observe(options, "checkout", "returned");
       try {
         await prepareDependencies(cwd, options);
         observe(options, "baseline-checks", "start");
-        const before = await checks(cwd, ids, options);
+        const before = await checks(cwd, ids, options, "baseline");
         observe(options, "baseline-checks", "returned");
-        if (before.every((r) => r.exitCode === 0))
+        const failures = before.filter((r) => r.exitCode !== 0);
+        const { beforeState } = buildEvidence(before, [], task.commitSha);
+        // A partial list cannot prove reproduction of the required checks.
+        if (beforeState.summary.length <= 4000)
+          await options.onBaseline?.(beforeState);
+        else if (failures.length)
+          throw new Error("Baseline evidence exceeds Hub limit");
+        if (!failures.length)
           throw new Error("Could not reproduce baseline failure");
+        const findings = failures.map(({ id, exitCode }) => ({
+          ruleId: "worker.baseline-reproduced.v1",
+          type: "check-failure",
+          confidence: "high",
+          repairability: "candidate",
+          evidence: { checkId: id, exitCode },
+        }));
         await active(options);
-        observe(options, "model", "start");
-        const modelStarted = Date.now();
+        let modelStarted;
         const generated = validateGeneration(
           await generate(
             {
@@ -318,11 +380,17 @@ export function createWorkspaceEngine(
                 branch: task.branch,
                 commitSha: task.commitSha,
               },
-              failures: before,
+              hubFindings,
+              findings,
+              failures,
               context: await collectContext(cwd, {
                 configPaths: config.model.contextPaths ?? [],
                 safety,
-                failures: before,
+                failures: failures.map(({ exitCode, stdout, stderr }) => ({
+                  exitCode,
+                  stdout: boundedCheckLog(stdout),
+                  stderr: boundedCheckLog(stderr),
+                })),
                 git,
                 signal: options.signal,
               }),
@@ -335,15 +403,25 @@ export function createWorkspaceEngine(
                   }
                 : {}),
             },
-            { signal: options.signal, onObserve: options.onObserve },
+            {
+              signal: options.signal,
+              onObserve: options.onObserve,
+              onRequestStart() {
+                modelStarted = Date.now();
+                observe(options, "model", "start");
+              },
+              onContextBudget: options.onContextBudget,
+              checkCount: before.length,
+            },
           ),
         );
-        observe(options, "model", "returned", {
-          durationMs: Math.min(
-            86400000,
-            Math.max(0, Date.now() - modelStarted),
-          ),
-        });
+        if (modelStarted !== undefined)
+          observe(options, "model", "returned", {
+            durationMs: Math.min(
+              86400000,
+              Math.max(0, Date.now() - modelStarted),
+            ),
+          });
         await active(options);
         observe(options, "apply", "start");
         await applyChanges(cwd, generated.changes, safety);
@@ -356,7 +434,7 @@ export function createWorkspaceEngine(
           options.signal,
         );
         observe(options, "candidate-checks", "start");
-        const after = await checks(cwd, ids, options);
+        const after = await checks(cwd, ids, options, "candidate");
         observe(options, "candidate-checks", "returned");
         if (after.some((r) => r.exitCode !== 0))
           throw new Error("Candidate required checks failed");
@@ -371,8 +449,17 @@ export function createWorkspaceEngine(
           throw new Error("Check changed candidate");
         const result = {
           summary: generated.summary,
+          trace: [
+            {
+              id: findings[0].ruleId,
+              title: "基线检查已复现失败",
+              kind: "check",
+              status: "completed",
+              detail: `复现 ${findings.length} 项失败，检查名称与退出码见候选的基线证据。`,
+            },
+          ],
           diff: measured.diff,
-          evidence: buildEvidence(before, after),
+          evidence: buildEvidence(before, after, task.commitSha),
           candidate: measured.candidate,
         };
         const artifact = {
@@ -427,7 +514,7 @@ export function createWorkspaceEngine(
         )
           throw new Error("Candidate artifact content mismatch");
         observe(options, "candidate-checks", "start");
-        const records = await checks(cwd, ids, options);
+        const records = await checks(cwd, ids, options, "candidate");
         observe(options, "candidate-checks", "returned");
         if (records.some((r) => r.exitCode !== 0))
           throw new Error("Candidate required checks failed");

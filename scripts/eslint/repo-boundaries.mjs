@@ -19,6 +19,7 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/workbench-observation.mjs": 0,
   "apps/healing-hub/src/workbench-records.mjs": 0,
   "apps/healing-hub/src/advanced-external.mjs": 1,
+  "apps/healing-hub/src/console-requests.mjs": 1,
   "apps/healing-hub/src/advanced-store.mjs": 1,
   "apps/healing-hub/src/autoloop-connector.mjs": 1,
   "apps/healing-hub/src/healing-integrations.mjs": 1,
@@ -26,6 +27,7 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/issue-publisher.mjs": 1,
   "apps/healing-hub/src/lesson-git.mjs": 1,
   "apps/healing-hub/src/jenkins-workspace-read.mjs": 1,
+  "apps/healing-hub/src/protected-paths.mjs": 1,
   "apps/healing-hub/src/workbench-connectors.mjs": 1,
   "apps/healing-hub/src/ci-verification-service.mjs": 2,
   "apps/healing-hub/src/workbench-service.mjs": 2,
@@ -40,6 +42,7 @@ export const HUB_LAYERS = Object.freeze({
 
 export const WORKER_LAYERS = Object.freeze({
   "apps/healing-worker/src/config.mjs": 0,
+  "apps/healing-worker/src/context-budget.mjs": 0,
   "apps/healing-worker/src/hub-client.mjs": 0,
   "apps/healing-worker/src/journal.mjs": 0,
   "apps/healing-worker/src/model-client.mjs": 0,

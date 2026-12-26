@@ -158,6 +158,16 @@ export function commandFor(state, { action, id, values = {}, selected = [] }) {
       confirmation = `确认导入构建 #${buildNumber}？只读取失败构建，不触发 Jenkins。`;
       break;
     }
+    case "protectedPathsApprove": {
+      const change = s.protectedPathChange;
+      check(
+        change && values.changeId === change.changeId,
+        "保护清单已变化，请刷新后重新核对。",
+      );
+      body = { changeId: change.changeId };
+      confirmation = `确认批准 ${s.project.repo} 的保护清单变更？内置保护始终生效，已有任务保留原保护范围。`;
+      break;
+    }
     case "ruleUpdate": {
       const rule = s.rules?.find((x) => x.id === id);
       check(

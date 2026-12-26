@@ -268,6 +268,27 @@ function monitorFields(m, draft) {
     )
   );
 }
+function renderPathChange(change, can) {
+  if (!change) return "";
+  const { changeId, previousPaths, protectedPaths } = change;
+  const difference = (paths, other) =>
+    paths.filter((path) => !other.includes(path))
+      .map((path) => `<code>${e(path)}</code>`).join("<br>") || "无";
+  return panel(
+    "待审批的保护清单",
+    properties([
+      ["新增规则", difference(protectedPaths, previousPaths)],
+      ["移除规则", difference(previousPaths, protectedPaths)],
+    ]) +
+      (can("protectedPathsApprove")
+        ? form("protectedPathsApprove",
+            `<input type="hidden" name="changeId" value="${e(changeId)}">` +
+            submit("批准保护清单变更"))
+        : ""),
+    "仅更改项目追加的规则。审批前继续沿用当前清单，内置保护始终生效。",
+  );
+}
+
 export function renderSettings(s, r, { can, draft, monitoringCheck }) {
   const m = s.monitoring;
   const monitoring = panel(
@@ -333,6 +354,7 @@ export function renderSettings(s, r, { can, draft, monitoringCheck }) {
       ) + runner(r.runner),
     ) +
     monitoring +
-    rules
+    rules +
+    renderPathChange(s.protectedPathChange, can)
   );
 }

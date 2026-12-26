@@ -406,6 +406,97 @@ test("Docker client exit one is a failed check only when retained daemon state p
   assert.equal(unavailable.containers.size, 0);
 });
 
+for (const exitCode of [1, 0]) {
+  test(`verified Docker OOM rejects workload exit ${exitCode}`, async () => {
+    const docker = createDockerTransport();
+    docker.control.workloadExitCode = exitCode;
+    docker.onStart = ({ State }) => {
+      State.OOMKilled = true;
+    };
+    await assert.rejects(createCheckRunner(docker)(checkSpec), {
+      code: "CHECK_RESERVED_EXIT",
+      exitCode,
+    });
+    assert.equal(docker.containers.size, 0);
+  });
+}
+
+test("explicitly non-OOM checks preserve ordinary workload exits", async () => {
+  const docker = createDockerTransport();
+  docker.onStart = ({ State }) => {
+    State.OOMKilled = false;
+  };
+  const run = createCheckRunner(docker);
+  for (const exitCode of [0, 1]) {
+    docker.control.workloadExitCode = exitCode;
+    assert.equal((await run(checkSpec)).exitCode, exitCode);
+  }
+});
+
+test("uncertain cleanup takes precedence over a verified Docker OOM", async () => {
+  const docker = createDockerTransport();
+  docker.onStart = ({ State }) => {
+    State.OOMKilled = true;
+  };
+  docker.control.leaveAfterRemove = true;
+  let durable;
+  await assert.rejects(
+    createCheckRunner(docker)(checkSpec, {
+      onResource: (resource) => {
+        durable = resource;
+      },
+    }),
+    { code: "CHECK_CLEANUP_UNCERTAIN" },
+  );
+  assert.ok(docker.containers.has(durable.containerId));
+});
+
+test("verified reserved workload exits carry a machine-readable reason", async () => {
+  for (const exitCode of [125, 126, 127]) {
+    const docker = createDockerTransport();
+    docker.control.workloadExitCode = exitCode;
+    await assert.rejects(
+      createCheckRunner({ runCommand: docker.runCommand })(checkSpec),
+      {
+        message: "Docker check could not start",
+        code: "CHECK_RESERVED_EXIT",
+        exitCode,
+      },
+    );
+    assert.equal(docker.containers.size, 0);
+  }
+});
+
+test("reserved attach status alone never proves a workload exit", async () => {
+  for (const scenario of [
+    "not-started",
+    "mismatch",
+    "oom-mismatch",
+    "daemon-error",
+    "restart",
+  ]) {
+    const docker = createDockerTransport();
+    docker.control.startExitCode = 127;
+    docker.control.skipExecution = scenario === "not-started";
+    docker.control.workloadExitCode = scenario.endsWith("mismatch") ? 1 : 127;
+    docker.onStart = (container) => {
+      if (scenario === "oom-mismatch") container.State.OOMKilled = true;
+      if (scenario === "daemon-error") container.State.Error = "start failed";
+      if (scenario === "restart")
+        container.HostConfig.RestartPolicy.Name = "always";
+    };
+    await assert.rejects(
+      createCheckRunner({ runCommand: docker.runCommand })(checkSpec),
+      (error) =>
+        error.message === "Docker check could not start" &&
+        error.code !== "CHECK_RESERVED_EXIT" &&
+        error.exitCode === undefined,
+      scenario,
+    );
+    assert.equal(docker.containers.size, 0);
+  }
+});
+
 test("cleanup remains recoverable if clearing the durable resource fails after removal", async () => {
   const docker = createDockerTransport();
   const runner = createCheckRunner({ runCommand: docker.runCommand });
