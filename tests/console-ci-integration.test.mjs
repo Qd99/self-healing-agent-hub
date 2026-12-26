@@ -130,6 +130,303 @@ async function fixture(t, options = {}) {
   assert.equal(typeof service.importJenkinsBuild, "function");
   return { service, rootDir, config };
 }
+async function failedLessonFixture(t, maxBytes) {
+  let time = Date.parse("2026-10-01T12:00:00Z");
+  const f = await fixture(t, {
+    integrationsEnv: { HUB_KNOWLEDGE_INJECTION: "1" },
+    maxBytes,
+    clock: () => new Date(time),
+  });
+  const { service, config } = f;
+  const { taskId } = await service.importJenkinsBuild(
+    { sourceId: "ci", buildNumber: 7 },
+    manager,
+  );
+  const run = await service.claim(claim, worker);
+  await service.complete(
+    taskId,
+    {
+      leaseId: run.lease.id,
+      workerId: "stable",
+      result: {
+        success: false,
+        action: "failed",
+        error: {
+          code: "CHECK_FAILED",
+          message: "check failed",
+          retriable: true,
+        },
+      },
+    },
+    worker,
+  );
+  const body = {
+    kind: "lesson",
+    key: "build-cache",
+    projectId: config.project.id,
+    repo: config.project.repo,
+    expectedVersion: 0,
+    payload: {
+      title: "Jenkins failure",
+      statement: "Do not reuse a stale cache.",
+      category: "dead-end",
+      sourceTaskId: taskId,
+      sourceRefs: ["https://ci.example/job/test/7/"],
+      baselineSha: base,
+      validFrom: new Date(time).toISOString(),
+      validTo: new Date(time + 60000).toISOString(),
+      status: "candidate",
+      reviewNote: "",
+    },
+  };
+  const save = (expectedVersion, payload = {}, extra = {}) =>
+    service.saveWorkbenchRecord(
+      {
+        ...body,
+        expectedVersion,
+        payload: { ...body.payload, ...payload },
+        ...extra,
+      },
+      manager,
+    );
+  const read = (history = false) =>
+    service.workbenchRecords({ kind: "lesson", history });
+  return { ...f, save, read, taskId, advance: (ms) => (time += ms) };
+}
+
+const approveLesson = {
+  status: "approved",
+  reviewNote: "Confirmed by the linked build",
+};
+
+test("approved dead ends reach a subsequent diagnostic claim only during their validity interval", async (t) => {
+  const { service, save, read, taskId, advance } = await failedLessonFixture(t);
+  const candidate = await save(0);
+  assert.equal(candidate.record.version, 1);
+  assert.equal((await read()).total, 0);
+  const accepted = await save(1, approveLesson);
+  assert.match(accepted.gitCommit, /^[a-f0-9]{40}$/);
+  assert.deepEqual((await read()).items, [accepted.record]);
+  const retry = async () => {
+    const task = (await service.snapshot()).tasks[0];
+    await service.taskAction(
+      task.task.id,
+      "retry",
+      { expectedRevision: task.revision },
+      manager,
+    );
+    return service.claim(claim, worker);
+  };
+  const run = await retry();
+  const [lesson] = run.context.knowledge.items;
+  assert.equal(lesson.contentDigest, accepted.record.digest);
+  assert.equal(lesson.sourceTaskId, taskId);
+  assert.equal(lesson.statement, accepted.record.payload.statement);
+  await service.complete(
+    run.task.task.id,
+    {
+      leaseId: run.lease.id,
+      workerId: "stable",
+      result: { success: false, action: "failed" },
+    },
+    worker,
+  );
+  advance(60000);
+  assert.equal((await read()).total, 0);
+  assert.equal((await read(true)).total, 2);
+  assert.deepEqual((await retry()).context.knowledge.items, []);
+});
+
+test("lesson conflicts have one winner, a durable audit and an approval-based rollback", async (t) => {
+  const { service, save, read } = await failedLessonFixture(t);
+  const attempts = await Promise.allSettled([
+    save(0),
+    save(0, { statement: "alternate" }),
+  ]);
+  assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 1);
+  assert.equal(
+    attempts.find((a) => a.status === "rejected").reason.code,
+    "WORKBENCH_CONFLICT",
+  );
+  assert.ok(
+    (await service.snapshot()).activity.some(
+      (e) => e.action === "lesson-conflict",
+    ),
+  );
+  const winner = (await read(true)).items[0].payload;
+  const first = await save(1, { ...winner, ...approveLesson });
+  const duplicate = await save(1, { ...winner, ...approveLesson });
+  assert.equal(duplicate.gitCommit, first.gitCommit);
+  await save(2, { statement: "Replace the cache key." });
+  assert.deepEqual((await read()).items, [first.record]);
+  await save(3, { statement: "Replace the cache key.", ...approveLesson });
+  await save(4, winner);
+  const rollback = await save(5, { ...winner, ...approveLesson });
+  assert.notEqual(rollback.gitCommit, first.gitCommit);
+  assert.equal((await read()).items[0].digest, first.record.digest);
+  assert.equal((await read(true)).total, 6);
+});
+
+test("lessons require the same project, source, baseline, content and valid interval at approval", async (t) => {
+  const { save, read } = await failedLessonFixture(t);
+  await assert.rejects(save(0, approveLesson));
+  for (const bad of [
+    { sourceTaskId: "missing" },
+    { baselineSha: "c".repeat(40) },
+    { validTo: "2020-01-01T00:00:00.000Z" },
+    { validFrom: "2026-02-30T00:00:00.000Z" },
+    { sourceRefs: [] },
+    { sourceRefs: ["http://example.test"] },
+  ]) {
+    await assert.rejects(save(0, bad));
+  }
+  for (const invalid of [
+    { key: "../hidden" },
+    { projectId: undefined },
+    { repo: "other/repo" },
+  ])
+    await assert.rejects(save(0, {}, invalid));
+  await save(0);
+  await assert.rejects(save(1, { ...approveLesson, validTo: null }));
+  assert.equal((await read()).total, 0);
+  assert.equal((await read(true)).total, 1);
+});
+
+test("lesson approvals survive Git outage, replay and restart without duplicating history", async (t) => {
+  const { service, rootDir, save, read } = await failedLessonFixture(t);
+  const gitPath = join(rootDir, ".healing", "lesson-git");
+  await writeFile(gitPath, "unavailable");
+  await save(0);
+  await assert.rejects(save(1, approveLesson), {
+    status: 503,
+    code: "LESSON_GIT_SYNC_FAILED",
+  });
+  assert.equal((await read(true)).total, 2);
+  assert.equal(await readFile(gitPath, "utf8"), "unavailable");
+  await rm(gitPath);
+  const retried = await save(1, approveLesson);
+  assert.equal(retried.duplicate, true);
+  assert.match(retried.gitCommit, /^[a-f0-9]{40}$/);
+  assert.equal((await read(true)).total, 2);
+  await service.close();
+  const resumed = createHealingService({
+    rootDir,
+    clock: () => new Date("2026-10-01T12:00:30Z"),
+  });
+  t.after(() => resumed.close());
+  const current = await resumed.workbenchRecords({ kind: "lesson" });
+  assert.deepEqual(current.items, [retried.record]);
+});
+
+test("lesson approval replay repairs history after a later candidate without changing it", async (t) => {
+  const { rootDir, save, read } = await failedLessonFixture(t);
+  const gitPath = join(rootDir, ".healing", "lesson-git");
+  await writeFile(gitPath, "outage");
+  await save(0);
+  await assert.rejects(save(1, approveLesson), {
+    code: "LESSON_GIT_SYNC_FAILED",
+  });
+  await save(2, { statement: "pending replacement" });
+  await rm(gitPath);
+  const repaired = await save(1, approveLesson);
+  assert.match(repaired.gitCommit, /^[a-f0-9]{40}$/);
+  assert.equal(repaired.record.version, 2);
+  assert.equal(repaired.duplicate, true);
+  assert.equal((await read(true)).total, 3);
+  assert.deepEqual((await read()).items, [repaired.record]);
+});
+
+test("lesson replay identifies the matching Git commit even after another key advances HEAD", async (t) => {
+  const { save } = await failedLessonFixture(t);
+  await save(0);
+  const a = await save(1, approveLesson);
+  await save(0, {}, { key: "second" });
+  const b = await save(1, approveLesson, { key: "second" });
+  assert.notEqual(a.gitCommit, b.gitCommit);
+  assert.equal((await save(1, approveLesson)).gitCommit, a.gitCommit);
+});
+
+test("lesson conflict traffic preserves capacity for authoritative task writes", async (t) => {
+  const limit = 24000;
+  const { service, save, taskId } = await failedLessonFixture(t, limit);
+  await save(0);
+  let full = false;
+  for (let i = 0; i < 100; i++) {
+    try {
+      await save(0, { statement: "conflicting " + i });
+      assert.fail("unexpected acceptance");
+    } catch (e) {
+      if (e.code === "WORKBENCH_FULL") {
+        full = true;
+        break;
+      }
+      assert.equal(e.code, "WORKBENCH_CONFLICT");
+    }
+  }
+  assert.ok(full);
+  const snapshot = await service.snapshot();
+  assert.ok(snapshot.storage.usage.bytes.used <= limit * 0.85);
+  await service.taskAction(
+    taskId,
+    "retry",
+    { expectedRevision: snapshot.tasks[0].revision },
+    manager,
+  );
+});
+
+test("lesson source binding isolates projects sharing a repo and data directory", async (t) => {
+  const { rootDir, config, save, read, service } = await failedLessonFixture(t);
+  await save(0);
+  await assert.rejects(save(0, { statement: "racing edit" }), {
+    code: "WORKBENCH_CONFLICT",
+  });
+  assert.equal(
+    (await service.snapshot()).activity.filter((e) =>
+      e.message.includes("build-cache"),
+    ).length,
+    2,
+  );
+  const file = join(rootDir, "configs/healing-config.json");
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...config,
+      project: { ...config.project, id: "another" },
+    }),
+  );
+  assert.equal((await read(true)).total, 0);
+  assert.equal(
+    (await service.snapshot()).activity.some((e) =>
+      e.message.includes("build-cache"),
+    ),
+    false,
+  );
+  await assert.rejects(save(1, approveLesson), {
+    code: "INVALID_WORKBENCH_RECORD",
+  });
+  await assert.rejects(save(0, {}, { projectId: "another" }), {
+    code: "INVALID_WORKBENCH_RECORD",
+  });
+});
+
+test("a scheduled lesson replaces the old version only from validFrom and cannot revive it at expiry", async (t) => {
+  const { advance, save, read } = await failedLessonFixture(t);
+  await save(0, { validTo: null });
+  await save(1, { ...approveLesson, validTo: null });
+  const next = {
+    validFrom: "2026-10-01T12:00:20Z",
+    statement: "Replace an obsolete fix",
+  };
+  await save(2, next);
+  await save(3, { ...next, ...approveLesson });
+  assert.equal((await read()).items[0].version, 2);
+  advance(20000);
+  assert.equal((await read()).items[0].version, 4);
+  advance(40000);
+  assert.equal((await read()).total, 0);
+  assert.equal((await read(true)).total, 4);
+});
+
 async function approve(service, taskId) {
   for (const nodeId of ["code-review", "execution-auth"]) {
     const task = (await service.snapshot()).tasks[0];
@@ -1565,6 +1862,7 @@ test("management CI routes enforce authentication CSRF and worker separation", a
       body: JSON.stringify(body),
     });
   for (const path of [
+    "/workbench/records",
     "/integrations/jenkins/builds",
     "/tasks/01234567-89ab-cdef-0123-456789abcdef/verification",
   ]) {

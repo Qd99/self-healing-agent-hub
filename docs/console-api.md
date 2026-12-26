@@ -223,6 +223,43 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 租约默认 60 秒。失联任务标记失败并保留未知执行结果说明，不自动重复执行，避免一次外部写入被再次触发。服务没有事务性控制远程 Git/CI，因此 Worker 也必须对外部动作做幂等，并在重试前核对已经产生的外部结果。
 
+## 经验台账
+
+管理端沿用 `/api/healing/workbench/records` 的会话与写入 CSRF 校验。写入时项目 ID、仓库、来源任务和提交必须匹配当前项目。来源任务须已结束且保存了可核对的项目及提交。旧任务没有项目归属时不能用作来源。失败经验选 `dead-end`，只接受失败任务。普通经验选 `lesson`。
+
+用 POST 提交候选。下列示例中的项目、来源任务、40 位提交及证据链接需换成实际值。
+
+```json
+{
+  "kind": "lesson",
+  "key": "cache-view",
+  "projectId": "project",
+  "repo": "owner/repo",
+  "expectedVersion": 0,
+  "payload": {
+    "title": "Jenkins 缓存失效",
+    "statement": "旧缓存未包含新依赖，按锁文件版本重建。",
+    "category": "dead-end",
+    "sourceTaskId": "来源任务 UUID",
+    "sourceRefs": ["https://ci.example/job/check/7/"],
+    "baselineSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "validFrom": "2026-12-01T00:00:00Z",
+    "validTo": null,
+    "status": "candidate",
+    "reviewNote": ""
+  }
+}
+```
+
+- 键使用小写英文字母、数字和连字符，首字符为字母或数字，最长 80 字符。来源至少包含一条 HTTPS 链接，不允许凭据、查询串或片段。链接由审批人核对，Hub 不主动抓取内容。
+- 审批沿用管理身份。用候选版本作为 `expectedVersion` 再次 POST，只更新 `status` 为 `approved` 或 `rejected` 并填写 `reviewNote`。同一版本的相同内容重放返回原回执。写入竞争返回 409，项目操作记录保留冲突，读取最新历史后人工合并为新候选。审批和写入沿用单管理身份，无独立账号分权。
+- GET `?kind=lesson` 默认返回每个键当前有效的批准版本。时间使用 UTC，含起点、不含终点，`validTo: null` 表示无截止。新候选、驳回或尚未生效的替代版本不覆盖当前事实。替代版本过期不会恢复已被替代的事实。GET `?kind=lesson&key=cache-view&history=1` 返回含候选、驳回和失效版本的历史。回滚时以旧内容和最新版本号创建候选，核对有效期后重新审批。
+- 启用 `HUB_KNOWLEDGE_INJECTION=1` 后，仅在诊断领取时按项目、基线 SHA 和关键词匹配，沿用现有知识注入预算。返回的 `context.knowledge.items` 附带版本、内容摘要、来源任务、有效期及证据引用。经验只作为不可信上下文，不改变审批和执行权限。
+
+Hub 先在状态文件中提交审批，再使用本机 Git 将每次批准同步为一个独立提交。裸仓库在数据目录的 `lesson-git/<项目摘要>.git`，摘要按 `JSON.stringify([projectId,repo])` 的 UTF-8 字节做 SHA-256。文件为 `lessons/<key>.md` 或 `dead-ends/<key>.md`。用审批响应的 `gitCommit` 和 `git --git-dir=<仓库路径> show <gitCommit>` 查看差异。Git 历史保留过期记录，查询当前事实应使用 API。
+
+本机须安装支持 `git init --initial-branch` 和 `fast-import` 的 Git。同步失败返回 `503 LESSON_GIT_SYNC_FAILED`，审批已经生效。恢复本地 Git 后重放相同审批可补齐历史，无需重新审批。若本地分支已有不同历史，先备份并排查偏差，服务不会强推或访问远端。
+
 ## 验证范围
 
 `npm test` 覆盖真实 HTTP 会话、CSRF、创建/持久重启、批量部分成功、配置独立版本、Worker 返回范围、诊断/两级审批/执行、租约失效、取消与迟到回执、人工核对、幂等、容量只读降级、原子写失败、候选文件边界和静态目录隔离。`npm run lint` 检查 JS/MJS 运行源码；`npm run build` 覆盖框架类型与静态构建。

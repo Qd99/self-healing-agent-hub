@@ -879,7 +879,7 @@ function validateTrigger(entry, originalEvents) {
 
 export function validateStoredState(state) {
   object(state);
-  validateWorkbenchRecords(state.workbenchRecords);
+  validateWorkbenchRecords(state.workbenchRecords, state.tasks);
   if (state.schemaVersion !== 1) invalid();
   integer(state.revision);
   object(state.configRevisions);
@@ -1065,6 +1065,8 @@ export function validateStoredState(state) {
   }
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
+    if (item.action === "lesson-record" || item.action === "lesson-conflict")
+      text(item.projectScope, 500);
     text(item.action, 120);
     // Activity is newest first. Only a retained claim proves the entire
     // diagnosis is still in history; otherwise compare the retained suffix.
