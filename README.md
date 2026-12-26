@@ -136,6 +136,7 @@ JSON 存储默认由一个实例独占。需要同机多个 Hub 进程消费同�
 - [真实管理 API 与部署](docs/console-api.md)
 - [Agent 接入协议](docs/agent-worker-api.md)
 - [Worker 运行与故障处理](docs/healing-worker-guide.md)
+- [Worker 轨迹质量、自动建单与恢复确认](docs/trace-quality.md)
 - [第二阶段联调与边界](docs/design/console-v13-worker.md)
 - [Grafana 接入](docs/monitoring-integration.md)
 - [配置版本与存储恢复](docs/console-storage-recovery.md)
