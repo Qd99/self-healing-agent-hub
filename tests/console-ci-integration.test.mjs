@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHealingService } from "../apps/healing-hub/src/console-service.mjs";
@@ -69,7 +69,15 @@ const proposal = {
       lines: [{ type: "add", content: "ok" }],
     },
   ],
-  evidence: { testsRun: ["tests"], checksPass: ["tests"], checksFail: [] },
+  evidence: {
+    beforeState: {
+      commitSha: base,
+      summary: JSON.stringify([{ id: "tests", exitCode: 1 }]),
+    },
+    testsRun: ["tests"],
+    checksPass: ["tests"],
+    checksFail: [],
+  },
 };
 const claim = {
   engineId: "fast",
@@ -77,6 +85,7 @@ const claim = {
   actions: ["create-pr"],
   sourceKinds: ["jenkins"],
   candidateVersions: [2],
+  triageVersion: 1,
 };
 async function fixture(t, options = {}) {
   const rootDir = await mkdtemp(join(tmpdir(), "ci-hub-"));
@@ -211,6 +220,410 @@ function githubFetch(id, { failure = false } = {}) {
             : pr,
     );
 }
+const importRequest = { sourceId: "ci", buildNumber: 7 };
+
+test("legacy workers cannot claim Jenkins work even with v2 candidates", async (t) => {
+  const { service } = await fixture(t);
+  await service.importJenkinsBuild(importRequest, manager);
+  for (const triageVersion of [undefined, "1", 2]) {
+    const response = await service.claim({ ...claim, triageVersion }, worker);
+    assert.equal(response.task, null);
+    assert.equal(response.reason, "TRIAGE_VERSION_REQUIRED");
+  }
+  assert.equal((await service.claim(claim, worker)).lease.phase, "diagnose");
+});
+
+test("Jenkins proposal requires a complete, reproduced baseline with no abnormal exits", async (t) => {
+  const { service } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  const { lease } = await service.claim(claim, worker);
+  for (const summary of [
+    undefined,
+    "noise",
+    "[]",
+    ...[0, 125, 137, 255, -1, "1"].map((exitCode) =>
+      JSON.stringify([{ id: "tests", exitCode }]),
+    ),
+    JSON.stringify([{ id: "other", exitCode: 1 }]),
+    JSON.stringify([
+      { id: "tests", exitCode: 1 },
+      { id: "tests", exitCode: 137 },
+    ]),
+  ]) {
+    await assert.rejects(
+      service.proposal(
+        taskId,
+        {
+          ...proposal,
+          leaseId: lease.id,
+          evidence: {
+            ...proposal.evidence,
+            beforeState: { commitSha: base, summary },
+          },
+        },
+        worker,
+      ),
+      { code: "EVIDENCE_REQUIRED" },
+    );
+  }
+  assert.equal((await service.snapshot()).tasks[0].proposal, undefined);
+  await service.proposal(taskId, { ...proposal, leaseId: lease.id }, worker);
+});
+
+test("a baseline from another commit cannot authorize repair", async (t) => {
+  const { service } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  const { lease } = await service.claim(claim, worker);
+  for (const commitSha of [undefined, "d".repeat(40)]) {
+    const beforeState = { ...proposal.evidence.beforeState, commitSha };
+    await assert.rejects(
+      service.proposal(
+        taskId,
+        {
+          ...proposal,
+          leaseId: lease.id,
+          evidence: { ...proposal.evidence, beforeState },
+        },
+        worker,
+      ),
+      { code: "EVIDENCE_REQUIRED" },
+    );
+  }
+  assert.equal((await service.snapshot()).tasks[0].proposal, undefined);
+});
+
+for (const phase of ["diagnose", "review", "execute"]) {
+  test(`legacy Jenkins ${phase} cannot advance without a triage decision`, async (t) => {
+    const { service, rootDir } = await fixture(t);
+    const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+    const { lease } = await service.claim(claim, worker);
+    if (phase !== "diagnose")
+      await service.proposal(
+        taskId,
+        { ...proposal, leaseId: lease.id },
+        worker,
+      );
+    if (phase === "execute") await approve(service, taskId);
+    await service.close();
+    const path = join(rootDir, ".healing/console-state.json");
+    const state = JSON.parse(await readFile(path, "utf8"));
+    delete state.tasks[0].findings;
+    await writeFile(path, JSON.stringify(state));
+    const reopened = createHealingService({ rootDir });
+    t.after(() => reopened.close());
+    if (phase === "diagnose")
+      await assert.rejects(
+        reopened.proposal(taskId, { ...proposal, leaseId: lease.id }, worker),
+        { code: "EVIDENCE_REQUIRED" },
+      );
+    if (phase === "review") {
+      const [task] = (await reopened.snapshot()).tasks;
+      await assert.rejects(
+        reopened.decide(
+          taskId,
+          {
+            decision: "resubmit",
+            comment: "review",
+            expectedRevision: task.revision,
+            round: task.approvalFlow.round,
+          },
+          manager,
+        ),
+        { status: 409 },
+      );
+      await assert.rejects(approve(reopened, taskId), {
+        code: "EVIDENCE_REQUIRED",
+      });
+    }
+    assert.equal((await reopened.claim(claim, worker)).task, null);
+    if (phase === "execute")
+      assert.equal(
+        (await reopened.snapshot()).tasks[0].result.error.code,
+        "TRIAGE_MANUAL_REQUIRED",
+      );
+  });
+}
+
+test("an unclaimable Jenkins retry route never creates a repair task", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  const { snapshot } = await service.taskAction(
+    taskId,
+    "cancel",
+    { expectedRevision: 1 },
+    manager,
+  );
+  const path = join(rootDir, "configs/healing-rules.json");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  saved.rules[0].processor.action = "retry";
+  await writeFile(path, JSON.stringify(saved));
+  await assert.rejects(
+    service.taskAction(
+      taskId,
+      "retry",
+      { expectedRevision: snapshot.tasks[0].revision },
+      manager,
+    ),
+    { code: "INVALID_ROUTE" },
+  );
+  assert.equal((await service.snapshot()).tasks.length, 1);
+});
+
+test("malformed SCM branch entries never create a task and require manual triage", async (t) => {
+  const malformed = structuredClone(build);
+  malformed.actions[0].lastBuiltRevision.branch = [null];
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => Response.json(malformed),
+  });
+  await assert.rejects(service.importJenkinsBuild(importRequest, manager), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  const snapshot = await service.snapshot();
+  assert.equal(snapshot.tasks.length, 0);
+  assert.equal(snapshot.activity[0].ruleId, "jenkins.unverified-source.v1");
+});
+
+test("failure receipts retain the Worker rule even when no candidate is returned", async (t) => {
+  const { service } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  const { lease } = await service.claim(claim, worker);
+  await service.complete(
+    taskId,
+    {
+      leaseId: lease.id,
+      result: {
+        success: false,
+        action: "failed",
+        error: { code: "MODEL_NO_CANDIDATE", message: "none" },
+        evidence: { beforeState: proposal.evidence.beforeState },
+      },
+    },
+    worker,
+  );
+  assert.equal(
+    (await service.snapshot()).activity[0].ruleId,
+    "worker.baseline-reproduced.v1",
+  );
+});
+
+test("a verified Jenkins failure is triaged once, retained across restart and attached to retries", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  const created = await service.importJenkinsBuild(importRequest, manager);
+  const { taskId } = created;
+  const expected = [
+    {
+      ruleId: "jenkins.verified-failure.v1",
+      type: "ci-failure",
+      confidence: "high",
+      repairability: "requires-reproduction",
+      evidence: {
+        eventId: created.snapshot.tasks[0].task.payload.context.source.eventId,
+        commitSha: base,
+        buildNumber: 7,
+        result: "FAILURE",
+      },
+    },
+  ];
+  assert.deepEqual(created.snapshot.tasks[0].findings, expected);
+  const duplicate = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(duplicate.taskId, taskId);
+  const decisions = duplicate.snapshot.activity.filter(
+    (e) => e.action === "repair-triage",
+  );
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].ruleId, expected[0].ruleId);
+  assert.equal(decisions[0].taskId, taskId);
+  await service.close();
+  const reopened = createHealingService({ rootDir });
+  t.after(() => reopened.close());
+  const before = (await reopened.snapshot()).tasks[0];
+  assert.deepEqual(before.findings, expected);
+  await reopened.taskAction(
+    taskId,
+    "cancel",
+    { expectedRevision: before.revision },
+    manager,
+  );
+  const original = (await reopened.snapshot()).tasks[0];
+  const retry = await reopened.taskAction(
+    taskId,
+    "retry",
+    { expectedRevision: original.revision },
+    manager,
+  );
+  const leased = await reopened.claim(claim, worker);
+  assert.equal(leased.task.task.id, retry.taskId);
+  assert.deepEqual(leased.task.findings, expected);
+  assert.equal(
+    retry.snapshot.activity.filter((e) => e.action === "repair-triage").length,
+    2,
+  );
+});
+
+test("an ambiguous SCM result gets a manual audit without a repair lease", async (t) => {
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => Response.json({ ...build, actions: [] }),
+  });
+  await assert.rejects(service.importJenkinsBuild(importRequest, manager), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  const snapshot = await service.snapshot();
+  assert.deepEqual(snapshot.tasks, []);
+  assert.equal((await service.claim(claim, worker)).task, null);
+  assert.equal(snapshot.activity[0]?.ruleId, "jenkins.unverified-source.v1");
+  assert.match(snapshot.activity[0].message, /人工/);
+});
+
+test("without reproducible checks, a verified build waits for manual review without model work", async (t) => {
+  const { service, rootDir, config } = await fixture(t);
+  const path = join(rootDir, "configs/healing-config.json");
+  await writeFile(
+    path,
+    JSON.stringify({ ...config, safety: { requiredChecks: [] } }),
+  );
+  const { taskId, snapshot } = await service.importJenkinsBuild(
+    importRequest,
+    manager,
+  );
+  assert.equal((await service.claim(claim, worker)).task, null);
+  const task = snapshot.tasks[0];
+  assert.equal(task.findings[0].confidence, "low");
+  assert.equal(task.findings[0].repairability, "manual");
+  assert.equal(task.result.error.code, "TRIAGE_MANUAL_REQUIRED");
+  assert.match(task.status.message, /人工/);
+  assert.ok(
+    snapshot.activity.some(
+      (e) => e.taskId === taskId && e.ruleId === "jenkins.no-checks.v1",
+    ),
+  );
+  await writeFile(path, JSON.stringify(config));
+  const retry = await service.taskAction(
+    taskId,
+    "retry",
+    { expectedRevision: task.revision },
+    manager,
+  );
+  assert.equal((await service.claim(claim, worker)).task.task.id, retry.taskId);
+});
+
+test("unrelated manual input cannot inject a repair decision or receive the Jenkins lease", async (t) => {
+  const { service } = await fixture(t);
+  const made = await service.trigger(
+    {
+      title: "manual",
+      type: "ci-failure",
+      priority: "high",
+      findings: [{ ruleId: "forged" }],
+      trustedSource: build,
+    },
+    manager,
+  );
+  assert.equal(made.snapshot.tasks[0].findings, undefined);
+  assert.equal((await service.claim(claim, worker)).task, null);
+});
+
+test("a stored decision inconsistent with its verified source cannot authorize a claim", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  await service.importJenkinsBuild(importRequest, manager);
+  await service.close();
+  const path = join(rootDir, ".healing/console-state.json");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  saved.tasks[0].findings = [{ ruleId: "unrelated" }];
+  await writeFile(path, JSON.stringify(saved));
+  const reopened = createHealingService({ rootDir });
+  t.after(() => reopened.close());
+  await assert.rejects(reopened.claim(claim, worker), {
+    code: "STORE_INVALID",
+  });
+});
+
+test("replaying one unverified import records a single warning without hiding another request", async (t) => {
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => Response.json({ ...build, actions: [] }),
+  });
+  for (const requestId of ["same", "same", "another"]) {
+    await assert.rejects(
+      service.importJenkinsBuild({ ...importRequest, requestId }, manager),
+      { code: "SCM_PROVENANCE_UNSUPPORTED" },
+    );
+  }
+  assert.equal(
+    (await service.snapshot()).activity.filter(
+      (e) => e.ruleId === "jenkins.unverified-source.v1",
+    ).length,
+    2,
+  );
+});
+
+test("polling a held untriageable task never bumps its revision twice", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  await service.importJenkinsBuild(importRequest, manager);
+  await service.close();
+  const file = join(rootDir, ".healing/console-state.json");
+  const state = JSON.parse(await readFile(file, "utf8"));
+  state.tasks[0].safety.requiredChecks = [];
+  delete state.tasks[0].findings;
+  await writeFile(file, JSON.stringify(state));
+  const reopened = createHealingService({ rootDir });
+  t.after(() => reopened.close());
+  assert.equal((await reopened.claim(claim, worker)).task, null);
+  const first = (await reopened.snapshot()).tasks[0];
+  assert.equal(first.status.status, "failed");
+  assert.equal((await reopened.claim(claim, worker)).task, null);
+  assert.equal((await reopened.snapshot()).tasks[0].revision, first.revision);
+});
+
+test("a malformed build action list is audited as missing provenance", async (t) => {
+  const { service } = await fixture(t, {
+    integrationsFetch: async () => Response.json({ ...build, actions: {} }),
+  });
+  await assert.rejects(service.importJenkinsBuild(importRequest, manager), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  assert.equal(
+    (await service.snapshot()).activity[0].ruleId,
+    "jenkins.unverified-source.v1",
+  );
+});
+
+test("a legacy pending build is triaged at claim and abnormal execution keeps its manual reason", async (t) => {
+  const { service, rootDir } = await fixture(t);
+  const { taskId } = await service.importJenkinsBuild(importRequest, manager);
+  await service.close();
+  const file = join(rootDir, ".healing/console-state.json");
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  delete saved.tasks[0].findings;
+  saved.activity = saved.activity.filter((e) => e.action !== "repair-triage");
+  await writeFile(file, JSON.stringify(saved));
+  const restored = createHealingService({ rootDir });
+  t.after(() => restored.close());
+  const leased = await restored.claim(claim, worker);
+  assert.equal(leased.task.findings[0].ruleId, "jenkins.verified-failure.v1");
+  const body = {
+    leaseId: leased.lease.id,
+    result: {
+      action: "failed",
+      success: false,
+      error: { code: "TRIAGE_MANUAL_REQUIRED", message: "private output" },
+    },
+  };
+  await restored.complete(taskId, body, worker);
+  await restored.complete(taskId, body, worker);
+  const snapshot = await restored.snapshot();
+  assert.equal(snapshot.tasks[0].status.status, "failed");
+  assert.match(snapshot.tasks[0].status.message, /人工/);
+  assert.equal(
+    snapshot.activity.filter(
+      (e) => e.ruleId === "worker.baseline-execution-error.v1",
+    ).length,
+    1,
+  );
+  assert.equal(
+    JSON.stringify(snapshot.activity).includes("private output"),
+    false,
+  );
+});
+
 test("atomic import, trusted source retention and retry despite changed project", async (t) => {
   const { service, rootDir, config } = await fixture(t);
   const results = await Promise.all([

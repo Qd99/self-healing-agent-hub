@@ -36,6 +36,24 @@ Jenkins 构建必须已经结束且失败。适配器要求唯一 Git BuildData�
 
 `healing-config.json` 的 `safety.requiredChecks` 必须与 Worker `checks.commands` 的键完全对应。保护路径应包含 CI 定义、测试断言及任何不允许模型修改的文件。每个来源任务冻结其安全规则和 CI policy；已有任务的重试继承来源仓库、分支和核验 policy。更改 policy 后需导入新的来源任务。
 
+### 自动修复前的故障分诊
+
+先更新 Worker，再更新 Hub。Jenkins 任务仅向声明 `triageVersion: 1` 和候选版本 2 的 Worker 签发诊断或执行租约。旧版已在运行的工作应先停止或等其完成。缺少分诊记录的旧候选无法继续通过审批或领取执行租约，请拒绝或取消后重试。历史记录仍可查看。
+
+Hub 先核对 Jenkins 构建与 Git 来源，再去重。新导入任务和重试任务的 `findings` 记录规则编号、故障类型、证据、置信度和可修复性。旧版尚未领取的任务在首次诊断前补分诊。手动任务不能通过请求体伪造 Jenkins 来源或结论。
+
+| 规则 | 处理 |
+| --- | --- |
+| `jenkins.unverified-source.v1` | 来源不唯一或缺少可信提交，返回原来的 422，记录人工核对原因，不建修复任务。 |
+| `jenkins.no-checks.v1` | 没有可用的复现检查，任务直接转为失败，修正配置后由管理者重试。 |
+| `jenkins.verified-failure.v1` | 确认指定提交的构建失败，允许领取诊断。此时仍无法判断是否为代码缺陷。 |
+| `worker.baseline-reproduced.v1` | 至少一个基线检查退出码在 1–124，且没有执行异常。模型只接收失败检查、结构化结论及允许的上下文，返回摘要和候选修改。 |
+| `worker.baseline-execution-error.v1` | 已核验的基线进程以 125–255 退出或容器报告 OOM 时，按执行异常转人工，优先于其他检查失败。保留 Docker 启动失败、清理未确认和全部检查通过的原有处理。 |
+| `worker.invalid-triage-input.v1` | Worker 发现输入证据与任务不一致，在检出代码前停止并转人工。 |
+| `jenkins.unverified-baseline.v1` | 旧候选缺少分诊记录或可复现的检查结果，停止签发执行租约。 |
+
+在操作记录中用任务 ID 查 `repair-triage` 和 `ruleId`。成功提交的候选在任务轨迹中保留复现规则，检查名和退出码在 `evidence.beforeState.summary`。模型无权回传分诊结论。低置信度事件在模型请求前停止。此流程适用于已接入的 Jenkins 自动修复链路，未增加告警接收端或计费服务。
+
 ## 3. 配置 Worker 与检查镜像
 
 复制 `configs/healing-worker.example.json` 为 `configs/healing-worker.json`。关键关系如下：

@@ -15,7 +15,8 @@ const sha = (value) =>
   typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
 
 function verifiedGitCommit(build, config, buildNumber) {
-  const actions = (build.actions ?? []).filter(
+  if (!Array.isArray(build.actions)) bad();
+  const actions = build.actions.filter(
     (action) => action?._class === "hudson.plugins.git.util.BuildData",
   );
   if (actions.length !== 1) bad();
@@ -37,7 +38,7 @@ function verifiedGitCommit(build, config, buildNumber) {
       candidate.SHA1 !== commit ||
       !Array.isArray(candidate.branch) ||
       candidate.branch.length !== 1 ||
-      candidate.branch[0].name !== config.scmBranch ||
+      candidate.branch[0]?.name !== config.scmBranch ||
       candidate.branch[0].SHA1 !== commit
     )
       bad();

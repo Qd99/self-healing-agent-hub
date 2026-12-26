@@ -16,6 +16,7 @@ import {
 } from "./console-domain.mjs";
 
 export function createCiVerificationService({
+  idempotent,
   clock,
   loadConfig,
   integrations,
@@ -93,7 +94,37 @@ export function createCiVerificationService({
       )
         invalid();
       const integration = await integrations();
-      const read = await integration.jenkins.readBuild(body);
+      let read;
+      try {
+        read = await integration.jenkins.readBuild(body);
+      } catch (error) {
+        if (error.code !== "SCM_PROVENANCE_UNSUPPORTED") throw error;
+        await mutate(
+          actor,
+          (state, config, identity, time) =>
+            idempotent(
+              state,
+              "jenkins.unverified-source.v1",
+              { ...body, repo: config.project.repo },
+              identity,
+              () => {
+                audit(
+                  state,
+                  "repair-triage",
+                  `Jenkins 构建 #${body.buildNumber} 的来源证据不足，未建单，请人工核对。`,
+                  identity,
+                  time.toISOString(),
+                  undefined,
+                  "warning",
+                  "jenkins.unverified-source.v1",
+                );
+                return { changed: true, value: {} };
+              },
+            ),
+          false,
+        );
+        throw error;
+      }
       return mutate(actor, (state, config, identity, time) => {
         if (read.outcome === "ignored")
           return {
@@ -156,7 +187,9 @@ export function createCiVerificationService({
           value: {
             taskId: entry.task.id,
             outcome: "created",
-            message: "已导入固定失败提交，等待执行器诊断。",
+            message:
+              entry.result?.error?.message ??
+              "已导入固定失败提交，等待执行器诊断。",
           },
         };
       });

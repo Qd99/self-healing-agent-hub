@@ -147,7 +147,7 @@ async function fixture(
   const client = {
     claim: async (body) => {
       claims++;
-      return service.claim(body, actor);
+      return service.claim({ triageVersion: 1, ...body }, actor);
     },
     heartbeat: (id, body) => service.heartbeat(id, body, actor),
     proposal: async (id, body) => {

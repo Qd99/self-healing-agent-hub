@@ -105,6 +105,28 @@ export interface ConsoleReconciliation {
 /** Approval, trace and diff are UI metadata; they do not add values to TaskStatus. */
 export interface ConsoleTask {
   task: SerializedTask;
+  findings?: Array<
+    {
+      type: "ci-failure";
+      evidence: {
+        eventId: string;
+        buildNumber: number;
+        commitSha: string;
+        result: "FAILURE";
+      };
+    } & (
+      | {
+          ruleId: "jenkins.verified-failure.v1";
+          confidence: "high";
+          repairability: "requires-reproduction";
+        }
+      | {
+          ruleId: "jenkins.no-checks.v1";
+          confidence: "low";
+          repairability: "manual";
+        }
+    )
+  >;
   status: SerializedTaskStatusInfo;
   title: string;
   engineId: string;
@@ -479,6 +501,7 @@ export interface WorkerClaimRequest {
   actions?: ("auto-commit" | "create-pr" | "create-issue" | "retry")[];
   sourceKinds?: "jenkins"[];
   candidateVersions?: (1 | 2)[];
+  triageVersion?: 1;
   phases?: ("diagnose" | "execute")[];
 }
 export interface CandidateAcknowledgement {

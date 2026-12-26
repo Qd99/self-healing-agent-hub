@@ -37,6 +37,27 @@ const FAILURE_REASONS = new Map([
     ],
   ],
   [
+    "Invalid Hub findings require manual triage",
+    [
+      "TRIAGE_INPUT_INVALID",
+      "The Hub findings are invalid or inconsistent with the source. Manual triage is required.",
+    ],
+  ],
+  [
+    "Baseline evidence exceeds Hub limit",
+    [
+      "BASELINE_EVIDENCE_TOO_LARGE",
+      "The complete baseline exceeds the Hub evidence limit. Review the required check names.",
+    ],
+  ],
+  [
+    "Baseline execution requires manual triage",
+    [
+      "TRIAGE_MANUAL_REQUIRED",
+      "worker.baseline-execution-error.v1: Baseline check execution was abnormal. Manual triage is required. No model was called.",
+    ],
+  ],
+  [
     "Docker check could not start",
     [
       "CHECK_RUNNER_UNAVAILABLE",
@@ -145,6 +166,10 @@ export function createWorkerRuntime(
         }
       : {}),
   });
+  const failureEvidence = (record) =>
+    record.claim.lease.phase === "diagnose" && record.state === "claimed"
+      ? record.baselineEvidence
+      : record.artifact?.evidence;
   const failure = (known = {}, evidence = {}, error) => ({
     success: false,
     action: "failed",
@@ -356,13 +381,14 @@ export function createWorkerRuntime(
             known = { ...known, uncertain: true };
           }
         }
+        const recovered = { ...record, known };
         await receipt(
           id,
-          { ...record, known },
+          recovered,
           record.cancelRequested ? "cancelled" : "complete",
           failure(
-            known,
-            record.artifact?.evidence,
+            recovered.known,
+            failureEvidence(recovered),
             Error(record.stopReason ?? "Worker stopped"),
           ),
         );
@@ -405,6 +431,7 @@ export function createWorkerRuntime(
           actions: ["create-pr"],
           sourceKinds: ["jenkins"],
           candidateVersions: [2],
+          triageVersion: 1,
           phases: config.publish.enabled
             ? ["diagnose", "execute"]
             : ["diagnose"],
@@ -418,17 +445,19 @@ export function createWorkerRuntime(
         claim,
         state: "claimed",
         known: {},
+        baselineEvidence: undefined,
         resourceVersion: 1,
         resources: null,
         recoveryState: undefined,
         cleanupError: undefined,
       };
       await journal.put(id, record);
-      const onResources = async (resources) => {
-        const next = { ...record, resources };
+      const saveProgress = async (updates) => {
+        const next = { ...record, ...updates };
         await journal.put(id, next);
         record = next;
       };
+      const onResources = (resources) => saveProgress({ resources });
       const controller = new AbortController();
       activeController = controller;
       const externalAbort = () => controller.abort();
@@ -565,6 +594,8 @@ export function createWorkerRuntime(
             signal: controller.signal,
             assertActive,
             onResources,
+            onBaseline: (beforeState) =>
+              saveProgress({ baselineEvidence: { beforeState } }),
             onObserve: observe,
           });
           assertActive();
@@ -738,7 +769,7 @@ export function createWorkerRuntime(
           id,
           record,
           cancellation ? "cancelled" : "complete",
-          failure(record.known, record.artifact?.evidence, reason),
+          failure(record.known, failureEvidence(record), reason),
         );
         return { stopped: true };
       } finally {

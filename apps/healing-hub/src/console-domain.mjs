@@ -6,6 +6,7 @@
  * worker-protocol transactions.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   hashCandidateV2,
   matchesProtectedPath,
@@ -622,6 +623,96 @@ export function retryAncestors(state, entry) {
   return ancestors;
 }
 
+// A verified build establishes CI failure, not a code defect. Only local
+// reproduction can turn this into a candidate for model-assisted repair.
+function repairFindings(entry) {
+  const source = entry.task.payload.context.source;
+  if (!source) return;
+  const { eventId, buildNumber, commitSha, result } = source;
+  const checks = entry.safety.requiredChecks;
+  const ready =
+    Array.isArray(checks) &&
+    checks.length > 0 &&
+    new Set(checks).size === checks.length &&
+    checks.every((check) => typeof check === "string" && check.trim());
+  return [
+    {
+      ruleId: ready ? "jenkins.verified-failure.v1" : "jenkins.no-checks.v1",
+      type: "ci-failure",
+      evidence: { eventId, buildNumber, commitSha, result },
+      confidence: ready ? "high" : "low",
+      repairability: ready ? "requires-reproduction" : "manual",
+    },
+  ];
+}
+
+export function hasRepairBaseline(entry, evidence) {
+  const source = entry.task.payload.context.source;
+  if (!source) return true;
+  if (evidence?.beforeState?.commitSha !== source.commitSha) return false;
+  if (entry.findings?.[0]?.repairability !== "requires-reproduction")
+    return false;
+  let checks;
+  try {
+    checks = JSON.parse(evidence?.beforeState?.summary);
+  } catch {
+    return false;
+  }
+  const required = entry.safety.requiredChecks;
+  return (
+    Array.isArray(checks) &&
+    checks.length === required.length &&
+    checks.every(
+      (check, index) =>
+        check?.id === required[index] &&
+        Number.isInteger(check.exitCode) &&
+        check.exitCode >= 0 &&
+        check.exitCode < 125,
+    ) &&
+    checks.some((check) => check.exitCode !== 0)
+  );
+}
+
+export function requireRepairBaseline(entry) {
+  if (!hasRepairBaseline(entry, entry.evidence))
+    fail(
+      422,
+      "EVIDENCE_REQUIRED",
+      "候选缺少同一提交的分诊或基线复现证据，请拒绝后重新诊断。",
+    );
+}
+
+export function recordRepairTriage(state, entry, actor, at, audit) {
+  const findings = repairFindings(entry);
+  if (!findings) return;
+  entry.findings = findings;
+  const [finding] = findings;
+  const manual = finding.repairability === "manual";
+  const message = manual
+    ? "缺少可用的复现检查，请人工核对检查配置后重试。"
+    : "已核实 Jenkins 失败构建和提交，等待执行器复现。";
+  if (manual) {
+    entry.status = {
+      ...entry.status,
+      status: "failed",
+      completedAt: at,
+      message,
+    };
+    entry.executionPhase = "done";
+    entry.result = failureResult(entry, "TRIAGE_MANUAL_REQUIRED", message, at);
+  }
+  audit(
+    state,
+    "repair-triage",
+    message,
+    actor,
+    at,
+    entry.task.id,
+    manual ? "warning" : "info",
+    finding.ruleId,
+  );
+}
+
 export function validateStoredState(state) {
   object(state);
   validateWorkbenchRecords(state.workbenchRecords);
@@ -675,6 +766,11 @@ export function validateStoredState(state) {
     if (!Array.isArray(entry.trace) || !Array.isArray(entry.diff)) invalid();
     object(entry.routingRule);
     object(entry.safety);
+    if (
+      entry.findings !== undefined &&
+      !isDeepStrictEqual(entry.findings, repairFindings(entry))
+    )
+      invalid();
     member(
       entry.executionPhase,
       new Set(["diagnose", "review", "execute", "done"]),
@@ -845,6 +941,7 @@ export function publicTask(entry) {
     revision: entry.revision,
     title: entry.title,
     engineId: entry.engineId,
+    ...(entry.findings ? { findings: copy(entry.findings) } : {}),
     status: copy(entry.status),
     trace: copy(entry.trace),
     diff: copy(entry.diff),
