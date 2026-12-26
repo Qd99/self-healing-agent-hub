@@ -11,7 +11,7 @@ function machine(request,token,other){
 export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl,clock}){
   const advanced=service.advanced;
   const external=createAdvancedExternal({service,env,fetchImpl,clock});
-  const machineRoutes=new Set(["/advanced/otlp/v1/traces","/advanced/runner/claim","/advanced/runner/complete","/advanced/runner/abort","/advanced/runner/status"]);
+  const machineRoutes=new Set(["/advanced/otlp/v1/traces","/advanced/runner/claim","/advanced/runner/complete","/advanced/runner/abort","/advanced/runner/status","/advanced/runner/test-retention"]);
   const managerRoutes=new Set(["/advanced/profiles","/advanced/trace","/advanced/jobs","/advanced/job","/advanced/evidence","/advanced/effects","/advanced/samples","/advanced/alerts","/advanced/enqueue","/advanced/zentao-sync","/advanced/zentao-bug","/advanced/zentao-retest","/advanced/radar-register","/advanced/reconcile-job","/advanced/cancel-job","/advanced/reconcile-effect"]);
   return {
     async machine(route,req,res){
@@ -19,7 +19,12 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
       const otlp=route==="/advanced/otlp/v1/traces";
       machine(req,otlp?env.HUB_OTLP_TOKEN:env.HUB_QA_RUNNER_TOKEN,[consoleToken,workerToken,otlp?env.HUB_QA_RUNNER_TOKEN:env.HUB_OTLP_TOKEN]);
       requireMethod(req,"POST");
-      const body=await readBody(req),project=await service.advancedProject();
+      const body=await readBody(req);
+      if(route==="/advanced/runner/test-retention"){
+        json(res,200,await service.testRetention.submit(body));
+        return true;
+      }
+      const project=await service.advancedProject();
       let value;
       if(otlp){
         const snapshot=await service.snapshot();
@@ -32,6 +37,20 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
       json(res,200,value);return true;
     },
     async manager(route,req,res,identity){
+      if(route==="/advanced/test-retention"){
+        requireMethod(req,"GET");
+        req.resume();
+        const id=new URL(req.url,"http://localhost").searchParams.get("id");
+        json(res,200,await service.testRetention.read(id??undefined));
+        return true;
+      }
+      if(route==="/advanced/test-retention/policy" || route==="/advanced/test-retention/decision"){
+        requireMethod(req,"POST");
+        auth.assertWrite(req,identity);
+        const operation=route.endsWith("/policy")?"propose":"decide";
+        json(res,200,await service.testRetention[operation](await readBody(req),identity.actor));
+        return true;
+      }
       if(!managerRoutes.has(route))return false;
       const p=new URL(req.url,"http://localhost").searchParams,project=await service.advancedProject();
       let value;

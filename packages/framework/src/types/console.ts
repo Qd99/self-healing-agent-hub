@@ -183,6 +183,7 @@ export interface ConsoleActivity {
     failedChecks: number;
     files: number;
   };
+  retentionId?: string;
   id: string;
   at: string;
   action: string;
@@ -378,6 +379,13 @@ export type ConsoleMonitoringSaveRequest = ConsoleConfigRevisionRequest & {
 };
 
 export interface ConsoleSnapshot {
+  testRetentionError?:
+    | "STORE_INVALID"
+    | "STORE_READ_ERROR"
+    | "STORE_LOCKED"
+    | "STORE_LOCK_LOST"
+    | "STORE_CLOSE_ERROR"
+    | "STORE_CLOSED";
   apiVersion: 1;
   mode: "live" | "demo";
   generatedAt: string;
