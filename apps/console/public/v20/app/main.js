@@ -116,6 +116,7 @@ export function mountConsole({
       JSON.stringify([
         snapshot.project.id,
         snapshot.project.repo,
+        snapshot.auth?.actor,
         route.page,
         route.record,
         readCycle,
@@ -185,6 +186,7 @@ export function mountConsole({
           requirementsSelection(route.record),
           s,
           localTask,
+          sessionState.status === "ready" && !sessionState.writePending,
         );
       case "trace":
         return renderTrace(ws, { ...route, views: autoloopViews });
