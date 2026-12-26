@@ -96,6 +96,32 @@ function moveBase(f) {
   f.claim.task.task.payload.context.source.commitSha =
     f.claim.task.task.payload.context.commitSha;
 }
+test("oversized check output keeps the failure marker and the tail before budgeting", async (t) => {
+  let output;
+  const f = await fixture(t, {
+    runCheck: async ({ cwd }) => ({
+      exitCode:
+        (await readFile(join(cwd, "value.txt"), "utf8")) === "fixed\n" ? 0 : 1,
+      stderr:
+        "HEAD" +
+        "中".repeat(20000) +
+        "\nERROR: missing value\n" +
+        "a".repeat(8000) +
+        "TAIL",
+    }),
+    generate: async (input) => {
+      output = input.failures[0].stderr;
+      return {
+        summary: "Fix value",
+        changes: [{ path: "value.txt", content: "fixed\n" }],
+      };
+    },
+  });
+  await f.engine.diagnose(f.claim);
+  assert.ok(output.length <= 8192);
+  assert.match(output, /^HEAD.*ERROR: missing value.*TAIL$/s);
+});
+
 test("exact base, canonical patch and fresh replay produce same files without touching source", async (t) => {
   const f = await fixture(t);
   const d = await f.engine.diagnose(f.claim);

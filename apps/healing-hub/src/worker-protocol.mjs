@@ -13,6 +13,8 @@ import {
   actionDiff,
   activeLease,
   branchName,
+  budgetLease,
+  budgetMessage,
   candidateHash,
   commandFingerprint,
   conflict,
@@ -25,6 +27,7 @@ import {
   hasRepairBaseline,
   hasSideEffects,
   invalid,
+  isNewBudgetReport,
   object,
   proposalKind,
   publicTask,
@@ -423,6 +426,30 @@ export function createWorkerProtocol({
       });
     },
 
+    contextBudget(id, body, actor) {
+      return workerMutation(actor, (state, config, identity, time) => {
+        const entry = budgetLease(state, id, body, identity);
+        const { budget } = body;
+        const reports = (entry.lease.contextBudget ??= []);
+        const changed = isNewBudgetReport(entry, reports, budget);
+        const value = { taskId: id, phase: budget.phase };
+        if (!changed) return { changed, value };
+        reports.push(copy(budget));
+        audit(
+          state,
+          `context-budget-${budget.phase}`,
+          budgetMessage(reports[0], budget),
+          identity,
+          time.toISOString(),
+          id,
+          budget.phase === "blocked" ? "warning" : "info",
+          undefined,
+          budget,
+        );
+        return { changed, value };
+      });
+    },
+
     proposal(id, body, actor) {
       return workerMutation(actor, (state, config, identity, time) => {
         object(body);
@@ -447,6 +474,13 @@ export function createWorkerProtocol({
           }
         }
         const entry = activeLease(state, id, body, identity, "diagnose");
+        const reports = entry.lease.contextBudget;
+        if (reports && reports.at(-1).phase !== "compacted")
+          fail(
+            422,
+            "EVIDENCE_REQUIRED",
+            "上下文预算检查未通过，不能提交候选。",
+          );
         const candidate =
           body.candidate === undefined
             ? undefined

@@ -8,6 +8,10 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  budgetTriggers,
+  validContextLimits,
+} from "../../../packages/framework/src/context-budget.mjs";
+import {
   hashCandidateV2,
   matchesProtectedPath,
 } from "../../../packages/framework/src/candidate.mjs";
@@ -188,6 +192,109 @@ export function activeLease(
   if (!permitCancellation && entry.cancellationRequested)
     conflict("任务已请求取消，请确认取消，不再提交执行结果。");
   return entry;
+}
+
+const budgetFields = [
+  "phase",
+  "maxInputTokens",
+  "maxMessages",
+  "tokens",
+  "messages",
+  "bytes",
+  "failedChecks",
+  "files",
+];
+
+function exactFields(value, fields) {
+  if (
+    Object.keys(object(value)).length !== fields.length ||
+    fields.some((key) => !Object.hasOwn(value, key))
+  )
+    invalid();
+}
+
+export function budgetLease(state, id, body, identity) {
+  exactFields(body, ["leaseId", "workerId", "budget"]);
+  if (
+    text(body.leaseId, 100) !== body.leaseId ||
+    text(body.workerId, 120) !== body.workerId
+  )
+    invalid();
+  const entry = activeLease(state, id, body, identity, "diagnose");
+  if (entry.lease.workerId !== body.workerId)
+    fail(403, "WORKER_ID_MISMATCH", "预算上报的执行器与租约不一致。");
+  if (
+    entry.executionPhase !== "diagnose" ||
+    entry.task.payload.context.source?.kind !== "jenkins" ||
+    entry.routingRule.processor.action !== "create-pr"
+  )
+    conflict("仅 Jenkins 修复任务的诊断租约可上报上下文预算。");
+  return entry;
+}
+
+function validateBudget(budget, entry) {
+  exactFields(budget, budgetFields);
+  const checks = entry.safety.requiredChecks?.length;
+  if (
+    !checks ||
+    !["started", "compacted", "blocked"].includes(budget.phase) ||
+    !validContextLimits(budget) ||
+    integer(budget.tokens) < 1 ||
+    budget.bytes !== budget.tokens ||
+    integer(budget.failedChecks, checks) < 1
+  )
+    invalid();
+  integer(budget.files, 20);
+  if (budget.phase === "started") {
+    if (budget.messages !== 2 + checks || !budgetTriggers(budget).length)
+      invalid();
+    return;
+  }
+  const outcome =
+    budget.tokens > budget.maxInputTokens ? "blocked" : "compacted";
+  if (budget.messages !== 2 || budget.phase !== outcome) invalid();
+}
+
+export function isNewBudgetReport(entry, reports, budget) {
+  validateBudget(budget, entry);
+  const previous = reports.find((item) => item.phase === budget.phase);
+  if (previous) {
+    if (budgetFields.some((key) => previous[key] !== budget[key]))
+      conflict("同一预算阶段已记录不同的统计。");
+    return false;
+  }
+  const [started] = reports;
+  if (
+    budget.phase !== "started" &&
+    (reports.length !== 1 ||
+      started.maxInputTokens !== budget.maxInputTokens ||
+      started.maxMessages !== budget.maxMessages ||
+      started.failedChecks !== budget.failedChecks ||
+      started.files !== budget.files)
+  )
+    conflict("预算上报必须与开始记录一致，且只能结束一次。");
+  return true;
+}
+
+export function budgetMessage(started, budget) {
+  const reason = budgetTriggers(started).join("、");
+  const label = {
+    started: "开始压缩",
+    compacted: "压缩完成",
+    blocked: "压缩后仍超出输入上限，已阻止模型请求",
+  }[budget.phase];
+  const stats = budgetFields.slice(1).map((key) => `${key}=${budget[key]}`);
+  return `上下文预算触发（${reason} 达到或超过 90%），${label}。${stats.join("，")}。`;
+}
+
+function validateStoredBudget(lease, entry) {
+  if (lease.contextBudget === undefined) return;
+  if (lease.phase !== "diagnose" || !lease.contextBudget?.length) invalid();
+  const reports = [];
+  list(lease.contextBudget, 2, (budget) => {
+    if (!isNewBudgetReport(entry, reports, budget)) invalid();
+    reports.push(budget);
+  });
 }
 
 export function createApprovalGates() {
@@ -784,6 +891,7 @@ export function validateStoredState(state) {
       text(entry.lease.workerId, 120);
       text(entry.lease.actorId, 160);
       if (!Number.isFinite(Date.parse(entry.lease.expiresAt))) invalid();
+      validateStoredBudget(entry.lease, entry);
     } else if (entry.status.status === "running") invalid();
     if (entry.interruption !== undefined)
       member(entry.interruption, new Set(["cancelled", "lease-expired"]));
@@ -802,6 +910,7 @@ export function validateStoredState(state) {
       member(lease.phase, new Set(["diagnose", "execute"]));
       text(lease.actorId, 160);
       text(lease.workerId, 120);
+      validateStoredBudget(lease, entry);
       if (
         !Number.isFinite(Date.parse(lease.claimedAt)) ||
         !Number.isFinite(Date.parse(lease.expiresAt))
@@ -871,13 +980,19 @@ export function validateStoredState(state) {
       validateProposal(entry);
     }
   });
-  if (
-    new Set(state.tasks.map((entry) => entry.task.id)).size !==
-    state.tasks.length
-  )
-    invalid();
+  const tasksById = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
+  if (tasksById.size !== state.tasks.length) invalid();
   list(state.activity, MAX_EVENTS, (item) => {
     object(item);
+    if (item.contextBudget !== undefined) {
+      const entry = tasksById.get(item.taskId);
+      if (
+        !entry ||
+        item.action !== "context-budget-" + item.contextBudget?.phase
+      )
+        invalid();
+      validateBudget(item.contextBudget, entry);
+    }
     if (!UUID.test(item.id) || !Number.isFinite(Date.parse(item.at))) invalid();
     text(item.action, 120);
     text(item.message, 500);

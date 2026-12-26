@@ -120,7 +120,9 @@ test("Jenkins findings only compact oversized failure logs within 192 KiB", asyn
   const generate = createModelClient({ endpoint, model: "fixture" });
   const limit = 192 * 1024;
   const input = jenkinsFailureInput();
-  await generate(input);
+  const reports = [];
+  const audit = { onContextBudget: async (report) => reports.push(report) };
+  await generate(input, audit);
   assert.deepEqual(input, jenkinsFailureInput());
   const body = JSON.parse(requests[0]);
   const sent = JSON.parse(body.messages[1].content);
@@ -151,21 +153,26 @@ test("Jenkins findings only compact oversized failure logs within 192 KiB", asyn
   }
 
   input.context[0].content = "x".repeat(128 * 1024 - (fullBytes - limit));
-  await generate(input);
+  await generate(input, audit);
   assert.equal(Buffer.byteLength(requests[1]), limit);
   assert.deepEqual(
     JSON.parse(JSON.parse(requests[1]).messages[1].content),
     input,
   );
 
-  const oversized = { message: "Model request exceeded context limit" };
   input.context[0].content = "\n".repeat(1024) + "x".repeat(127 * 1024);
   await assert.rejects(
-    generate({ ...input, findings: [], hubFindings: [] }),
-    oversized,
+    generate({ ...input, findings: [], hubFindings: [] }, audit),
+    { message: "Missing reproduction findings" },
   );
   input.context[0].content = "\n".repeat(128 * 1024);
-  await assert.rejects(generate(input), oversized);
+  await assert.rejects(generate(input, audit), {
+    message: "Context budget exceeded",
+  });
+  assert.deepEqual(
+    reports.map((r) => r.phase),
+    ["started", "compacted", "started", "compacted", "started", "blocked"],
+  );
   assert.equal(requests.length, 2);
 });
 
