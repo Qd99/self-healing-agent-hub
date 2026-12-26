@@ -14,42 +14,99 @@ function audit(state, item, action, details = {}) {
   state.activity.push({ scope: item.scope, at: item.at, action, ...details });
 }
 
-function advance(state, run, policy) {
-  const last = state.tasks.findLast((task) => task.group === run.group);
+const modelStep = ({ stage }) => stage === "model" || stage === "model-usage";
+
+function failedStage(run) {
+  if (run.truncated || run.usage || run.steps.some(modelStep)) return;
+  // Worker reports an interrupted tool as tool/start followed by worker/error.
+  const step = run.steps.findLast(
+    ({ stage }) => stage !== "worker" && stage !== "worker-resource",
+  );
+  if (
+    step &&
+    (step.state === "error" ||
+      (step.state === "start" && run.result === "failed")) &&
+    ["base-check", "checkout", "prepare", "baseline-checks"].includes(
+      step.stage,
+    )
+  )
+    return step.stage;
+}
+
+function coversFailure(state, task, run) {
+  const modelIndex = run.steps.findIndex(modelStep);
+  return task.evidence.every(({ runId }) => {
+    const stage = failedStage(state.runs.findLast((row) => row.id === runId));
+    if (!stage) return run.group === task.group;
+    const index = run.steps.findLastIndex((step) => step.stage === stage);
+    return (
+      index >= 0 &&
+      run.steps[index].state === "returned" &&
+      (modelIndex < 0 || index < modelIndex) &&
+      !run.steps.some((step) => step.stage === stage && step.state === "error")
+    );
+  });
+}
+
+function recover(state, last, run, policy) {
   const now = Date.parse(run.at);
   const healthy =
     run.score !== null &&
     run.score >= policy.minScore &&
     ["proposed", "succeeded"].includes(run.result) &&
     !run.truncated;
+  if (
+    last.model === null &&
+    (healthy || last.group !== run.group) &&
+    !coversFailure(state, last, run)
+  )
+    return;
+  if (!healthy) {
+    last.recovery = null;
+    audit(state, run, "alert", { taskId: last.id, runId: run.id });
+    return;
+  }
+  if (last.status !== "monitoring") return;
+  // Prior observations cannot certify a new policy. A quiet interval is not a sample.
+  if (
+    !last.recovery ||
+    last.recovery.policyId !== run.policyId ||
+    now - Date.parse(last.recovery.lastAt) > policy.windowMs
+  ) {
+    last.recovery = { since: run.at, count: 0, policyId: run.policyId };
+  }
+  const progress = last.recovery;
+  progress.count++;
+  progress.lastAt = run.at;
+  if (
+    progress.count >= policy.minRuns &&
+    now - Date.parse(progress.since) >= policy.windowMs
+  ) {
+    last.status = "closed";
+    last.closedAt = run.at;
+    last.closedSequence = run.sequence;
+    last.alert = "resolved";
+    last.recoveredBy = link(run);
+    audit(state, run, "closed", { taskId: last.id, runId: run.id });
+  }
+}
+
+function advance(state, run, policy) {
+  const last = state.tasks.findLast((task) => task.group === run.group);
+  const now = Date.parse(run.at);
+  if (run.model !== null) {
+    const pending = state.tasks.findLast(
+      (task) =>
+        task.model === null &&
+        task.status === "monitoring" &&
+        task.scope === run.scope &&
+        task.taskType === run.taskType &&
+        task.phase === run.phase,
+    );
+    if (pending) recover(state, pending, run, policy);
+  }
   if (last && last.status !== "closed") {
-    if (!healthy) {
-      last.recovery = null;
-      audit(state, run, "alert", { taskId: last.id, runId: run.id });
-    } else if (last.status === "monitoring") {
-      // Prior observations cannot certify a new policy. A quiet interval is not a sample.
-      if (
-        !last.recovery ||
-        last.recovery.policyId !== run.policyId ||
-        now - Date.parse(last.recovery.lastAt) > policy.windowMs
-      ) {
-        last.recovery = { since: run.at, count: 0, policyId: run.policyId };
-      }
-      const progress = last.recovery;
-      progress.count++;
-      progress.lastAt = run.at;
-      if (
-        progress.count >= policy.minRuns &&
-        now - Date.parse(progress.since) >= policy.windowMs
-      ) {
-        last.status = "closed";
-        last.closedAt = run.at;
-        last.closedSequence = run.sequence;
-        last.alert = "resolved";
-        last.recoveredBy = link(run);
-        audit(state, run, "closed", { taskId: last.id, runId: run.id });
-      }
-    }
+    recover(state, last, run, policy);
     return;
   }
   const rows = state.runs.filter(
@@ -205,8 +262,20 @@ export function createTraceQuality({ dataDir, enabled, env, clock, primary }) {
       const result = operation?.(state);
       return { changed: changed || result?.changed, value: result?.value };
     });
-    if (delivered.size)
-      await primary.transact((state) => clearDelivered(state, delivered));
+    if (delivered.size) {
+      // The ledger has committed. A pending copy is safe to drain again by run ID.
+      try {
+        await primary.transact((state) => clearDelivered(state, delivered));
+      } catch {
+        const affected = new Set(
+          outcome.state.runs
+            .filter((run) => delivered.has(run.id))
+            .map((run) => run.scope),
+        );
+        for (const scope of affected)
+          missed.set(scope, (missed.get(scope) ?? 0) + 1);
+      }
+    }
     return outcome;
   }
 

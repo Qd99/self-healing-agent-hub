@@ -15,12 +15,13 @@ const configured = {
   minRuns: 2,
   failureCount: 2,
 };
-async function fixture(t, overrides = {}) {
+async function fixture(t, overrides = {}, primary) {
   const dataDir = await mkdtemp(join(tmpdir(), "hub-trace-quality-"));
   let time = 1000000;
   const create = () =>
     createTraceQuality({
       dataDir,
+      primary,
       enabled: true,
       env: {
         HUB_TRACE_QUALITY_JSON: JSON.stringify({ ...configured, ...overrides }),
@@ -78,6 +79,49 @@ async function fixture(t, overrides = {}) {
     },
   };
 }
+
+test("a full primary store cannot hide committed evidence or report a false merge failure", async (t) => {
+  const state = {};
+  let full = true;
+  const primary = {
+    read: async () => structuredClone(state),
+    async transact(operation) {
+      const next = structuredClone(state);
+      const result = operation(next);
+      if (full) throw Object.assign(new Error("full"), { code: "STORE_FULL" });
+      if (result.changed) state.pendingTraceScores = next.pendingTraceScores;
+    },
+  };
+  const f = await fixture(t, { failureCount: 1 }, primary);
+  f.service.enqueue(state, {
+    scope: projectScope(project),
+    taskId: "t1",
+    taskType: "ci-failure",
+    workerId: "w",
+    phase: "diagnose",
+    leaseId: "L1",
+    retryCount: 0,
+    result: "failed",
+    qualityTrace: {
+      version: 1,
+      model: null,
+      steps: [{ stage: "checkout", state: "error" }],
+      usage: null,
+      truncated: false,
+    },
+  });
+  await f.service.flushAfterReceipt(projectScope(project));
+  const { tasks, runs } = await f.service.read(project);
+  assert.equal(tasks.length, 1);
+  assert.equal((await f.service.read(project, runs[0].id)).run.id, runs[0].id);
+  assert.equal((await f.merge(tasks[0].id)).task.status, "monitoring");
+  assert.ok(state.pendingTraceScores);
+  full = false;
+  const saved = await f.service.read(project);
+  assert.equal(saved.runs.length, 1);
+  assert.equal(saved.activity.filter((e) => e.action === "merged").length, 1);
+  assert.equal(state.pendingTraceScores, undefined);
+});
 
 test("trace quality isolates tenants and phases, deduplicates receipts and links durable evidence", async (t) => {
   const f = await fixture(t);
