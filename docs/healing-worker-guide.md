@@ -36,6 +36,24 @@ Jenkins 构建必须已经结束且失败。适配器要求唯一 Git BuildData�
 
 `healing-config.json` 的 `safety.requiredChecks` 必须与 Worker `checks.commands` 的键完全对应。除内置 Git、CI 和锁文件保护外，请追加项目专用 CI 定义、测试断言及禁止模型修改的文件。[清单变更需要管理者审批](console-api.md#保护路径和清单审批)。已有任务继续遵守创建时的规则，并在提交、审批和领取执行租约时叠加当前保护。重试继承来源仓库、分支和核验 policy。更改核验 policy 后需导入新的来源任务。
 
+### 自动修复前的故障分诊
+
+先更新 Worker，再更新 Hub。Jenkins 任务仅向声明 `triageVersion: 1` 和候选版本 2 的 Worker 签发诊断或执行租约。旧版已在运行的工作应先停止或等其完成。缺少分诊记录的旧候选无法继续通过审批或领取执行租约，请拒绝或取消后重试。历史记录仍可查看。
+
+Hub 先核对 Jenkins 构建与 Git 来源，再去重。新导入任务和重试任务的 `findings` 记录规则编号、故障类型、证据、置信度和可修复性。旧版尚未领取的任务在首次诊断前补分诊。手动任务不能通过请求体伪造 Jenkins 来源或结论。
+
+| 规则 | 处理 |
+| --- | --- |
+| `jenkins.unverified-source.v1` | 来源不唯一或缺少可信提交，返回原来的 422，记录人工核对原因，不建修复任务。 |
+| `jenkins.no-checks.v1` | 没有可用的复现检查，任务直接转为失败，修正配置后由管理者重试。 |
+| `jenkins.verified-failure.v1` | 确认指定提交的构建失败，允许领取诊断。此时仍无法判断是否为代码缺陷。 |
+| `worker.baseline-reproduced.v1` | 至少一个基线检查退出码在 1–124，且没有执行异常。模型只接收失败检查、结构化结论及允许的上下文，返回摘要和候选修改。 |
+| `worker.baseline-execution-error.v1` | 已核验的基线进程以 125–255 退出或容器报告 OOM 时，按执行异常转人工，优先于其他检查失败。保留 Docker 启动失败、清理未确认和全部检查通过的原有处理。 |
+| `worker.invalid-triage-input.v1` | Worker 发现输入证据与任务不一致，在检出代码前停止并转人工。 |
+| `jenkins.unverified-baseline.v1` | 旧候选缺少分诊记录或可复现的检查结果，停止签发执行租约。 |
+
+在操作记录中用任务 ID 查 `repair-triage` 和 `ruleId`。成功提交的候选在任务轨迹中保留复现规则，检查名和退出码在 `evidence.beforeState.summary`。模型无权回传分诊结论。低置信度事件在模型请求前停止。此流程适用于已接入的 Jenkins 自动修复链路，未增加告警接收端或计费服务。
+
 ## 3. 配置 Worker 与检查镜像
 
 复制 `configs/healing-worker.example.json` 为 `configs/healing-worker.json`。关键关系如下：
@@ -66,6 +84,16 @@ Jenkins 构建必须已经结束且失败。适配器要求唯一 Git BuildData�
 候选摘要及证据文本在保存 artifact 和首次提交前使用 Hub/Worker 共享规则规范化，首尾空白不再造成 ACK hash 失配。文件路径是精确身份：合法内部空格和 Unicode 保持原样；新候选拒绝首尾空白、控制字符、冒号、反斜杠、路径逃逸、大小写变体 `.git` 和超过 500 字符的路径，不会静默改名。
 
 每次检查按「持久保存工作区与容器创建意图 → `docker create` → 保存完整容器 ID → `docker start --attach`」启动。新容器使用 `--restart=no`，保留执行元数据直到核验检查确实运行并退出，然后显式清理，不使用 `--rm` 自动删除该证据。恢复清理也支持容器已经不存在的情况。容器带有唯一运行标识和所有者 label，journal 保存相同身份；删除目标始终是经核验的完整容器 ID。
+
+### 模型输入预算
+
+在 Worker 的 `model.contextBudget` 中设置 `maxInputTokens`（1,024–196,608，默认 196,608）和 `maxMessages`（2–1,024，默认 64）。省略任一字段会使用该字段的默认值。先更新 Hub，再使用启用预算的 Worker。
+
+Worker 以最终请求体的 UTF-8 字节数保守估算输入 token。实际模型分词和账单用量以网关回报为准。消息阈值计算打包前的系统指令、任务和每项基线检查记录，打包后发送系统和用户两条消息。此协议每次诊断只有一次模型请求。
+
+任一指标达到上限的 90%，或单个失败输出流超过 8192 个 UTF-8 字节时，Worker 先计量未裁剪的请求并记录触发原因，再对检查日志做一次本地摘要。摘要保留首尾，优先选取含文件位置的诊断，跳过通过的用例和零错误统计。源码路径推断单独使用有界摘录，不改写计量输入。任务、检查名和退出码、源码上下文、已有分诊与知识字段保持原样。短日志无需裁剪时请求大小可能不变。指定源码依旧受 128 KiB 读取限制。模型请求的 192 KiB 硬上限不变。
+
+在操作记录按任务查 `context-budget-started` 和 `context-budget-compacted` 或 `context-budget-blocked`。每个 started 代表一次压缩尝试。记录仅含计量、限额、文件和失败检查数量。超限返回 `CONTEXT_BUDGET_EXCEEDED`，记录未获确认返回 `CONTEXT_BUDGET_AUDIT_FAILED`，均停止且不自动重试。排查时先检查 Hub 协议与租约，再缩小文件范围或检查输出。预算记录供成本统计使用，不代表已发生计费。
 
 ## 4. 启动与操作
 
@@ -120,7 +148,7 @@ npm run worker -- --config configs/healing-worker.json
 
 历史路径不规范或保存的 body/artifact 不一致时，记录进入 `candidate-blocked`（`CANDIDATE_RECONCILIATION_REQUIRED`），不会重放、重新生成、确认另一份候选或继续领取。保留记录，在 Hub 核对原提案/审批/外部结果后由部署者处理，不通过放宽 hash 校验绕过。
 
-不要删除 journal 来跳过候选、审批或外部结果核对。远端 GitHub 与本地文件不构成分布式事务；提案被明确拒绝时会转为失败或取消回执；仍无法确认的提案请求、无法获得确认的终态回执会阻塞后续领取，需要保留记录人工排查。单进程文件存储适用于当前首版；高可用、多副本、队列归档仍属后续工作。
+不要删除 journal 来跳过候选、审批或外部结果核对。远端 GitHub 与本地文件不构成分布式事务；提案被明确拒绝时会转为失败或取消回执；仍无法确认的提案请求、无法获得确认的终态回执会阻塞后续领取，需要保留记录人工排查。每个 Worker 独占自己的 journal。Hub 支持[同机多进程共享状态](console-api.md#状态持久化与运维)，跨主机高可用与队列归档仍属后续工作。
 
 ## 验收范围
 

@@ -19,7 +19,7 @@ Authorization: Bearer <Worker 令牌>
 ```
 
 ```json
-{ "engineId": "fast", "workerId": "agent-host-01" }
+{ "engineId": "fast", "workerId": "agent-host-01", "candidateVersions": [2], "triageVersion": 1 }
 ```
 
 engineId 必须是服务端已配置引擎，目前配置投影支持 `fast` 和 `complex`。无可执行任务返回 `{ "task": null }`，Worker 可稍后再领。成功领取返回：
@@ -38,7 +38,17 @@ engineId 必须是服务端已配置引擎，目前配置投影支持 `fast` 和
 
 `context.safety.protectedPaths` 是不可编辑范围。`editOnlyPaths` 标记未被项目额外指定的内置编辑限制，读取上下文时仍执行原有的凭据、Git 元数据和项目读取限制。旧 Hub 缺少此字段时沿用原清单。领取响应超过 1 MiB 时返回 413 和 `CLAIM_TOO_LARGE`，不签发租约。诊断阶段拦截且无外部操作时无需核对。发放执行租约后，单凭 Worker 的错误码不能证明没有发生外部操作，失败回执仍须核对。
 
+Jenkins 诊断领取响应的 `task.findings` 来自服务端校验。Worker 对照来源事件、构建号与提交校验该结论，明确为空、低置信度或不匹配时停止。旧 Hub 省略字段时仍需本机复现，基线全绿不会请求模型。具体分诊规则见[运行指南](healing-worker-guide.md#自动修复前的故障分诊)。
+
+### 诊断阶段的上下文预算
+
+触发压缩的 Worker 使用 `POST /api/healing/worker/tasks/:id/context-budget`，携带当前 `leaseId`、`workerId` 和 `budget`。只接受当前 Jenkins 修复任务的有效诊断租约。预算字段包括 `phase`、`maxInputTokens`、`maxMessages`、`tokens`、`messages`、`bytes`、`failedChecks`、`files`。计量与限制见[模型输入预算](healing-worker-guide.md#模型输入预算)。
+
+先提交 `started`，再提交一次 `compacted` 或 `blocked`。单个失败输出流超过 8192 个 UTF-8 字节时，在 `started` 中附加 `oversizedLog: true`，以裁剪前的完整请求计量。响应只含 `taskId` 和 `phase`。同一阶段相同内容重放不会增加操作记录。收到确认后才可请求模型，缺少结束记录或已被阻止的租约无法提交候选。操作记录的 `contextBudget` 保留相应阶段的统计值，禁止传入源码、提示词或日志正文。
+
 ## 2. 维持续租与取消
+
+Jenkins Worker 必须声明 `triageVersion: 1`。请求限定 Jenkins 来源但版本不匹配时返回 `task: null` 和 `reason: "TRIAGE_VERSION_REQUIRED"`。候选的 `evidence.beforeState.commitSha` 必须与已核验的构建提交一致。`summary` 为 JSON 数组，按冻结检查顺序包含每项检查的 `id`、`exitCode`。至少一项退出码为 1–124，其他必须为 0–124。Hub 在接收、审批和签发执行租约前复核该证据。诊断失败也保留已完成的基线检查事实，全部通过仍判定为未复现，失败回执不会据此宣称完成了候选检查。
 
 默认租约 60 秒；建议每 15–20 秒发送：
 

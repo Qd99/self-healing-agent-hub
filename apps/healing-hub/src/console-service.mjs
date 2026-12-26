@@ -1,3 +1,4 @@
+import { idempotent, previousRequest } from "./console-requests.mjs";
 import { createAdvancedStore } from "./advanced-store.mjs";
 import {
   createObservationBuffer,
@@ -29,12 +30,12 @@ import {
   branchName,
   checkConfigRevision,
   checkRevision,
-  commandFingerprint,
   conflict,
   copy,
   createApprovalGates,
   fail,
   failureResult,
+  requireRepairBaseline,
   hasSideEffects,
   integer,
   invalid,
@@ -42,6 +43,7 @@ import {
   member,
   object,
   publicTask,
+  recordRepairTriage,
   requireReconciliation,
   retryAncestors,
   taskFor,
@@ -93,6 +95,7 @@ export function createHealingService({
       "leaseMs must be a positive duration of at most one hour.",
     );
   const store = createConsoleStore({
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
     dataDir: dataDir ?? join(root, ".healing"),
     maxBytes,
     initialState: {
@@ -218,6 +221,7 @@ export function createHealingService({
     taskId,
     level = "info",
     ruleId,
+    contextBudget,
   ) {
     if (state.activity.length >= MAX_EVENTS)
       fail(503, "STORE_FULL", "操作记录已达到存储上限。");
@@ -230,6 +234,7 @@ export function createHealingService({
       level,
       ...(taskId ? { taskId } : {}),
       ...(ruleId ? { ruleId } : {}),
+      ...(contextBudget ? { contextBudget: copy(contextBudget) } : {}),
     });
   }
   function holdRetryDescendants(
@@ -470,34 +475,19 @@ export function createHealingService({
     };
   }
   const workerMutation = (actor, operation) => mutate(actor, operation, false);
-  function idempotent(state, command, body, identity, operation) {
-    object(body);
-    if (body.requestId === undefined) return operation();
+  async function replayRequest(body, actor, matches) {
+    const identity = actorIdentity(actor);
     const id = text(body.requestId, 128);
-    const fingerprint = commandFingerprint(command, body);
-    const previous = state.requests.find(
-      (item) => item.id === id && item.actorId === identity.id,
-    );
-    if (previous) {
-      if (previous.command !== command || previous.fingerprint !== fingerprint)
-        fail(
-          409,
-          "IDEMPOTENCY_CONFLICT",
-          "此请求标识已用于其他操作或内容，请勿重复使用。",
-        );
-      return { changed: false, value: copy(previous.result) };
-    }
-    if (state.requests.length >= 50000)
-      fail(503, "STORE_FULL", "请求历史已达到存储上限。");
-    const result = operation();
-    state.requests.push({
-      id,
-      actorId: identity.id,
-      command,
-      fingerprint,
-      result: copy(result.value),
-    });
-    return { ...result, changed: true };
+    const { state, storage } = await store.inspect();
+    const previous = previousRequest(state, id, identity);
+    if (!previous) return;
+    const config = await loadConfig();
+    config.integrations = await integrations();
+    if (!matches(previous, state, config)) return;
+    return {
+      ...previous.result,
+      snapshot: snapshotFor(config, state, now(), storage),
+    };
   }
   function route(config, state, type, retryCount) {
     const rule = rulesFor(config, state).find((item) => {
@@ -540,6 +530,11 @@ export function createHealingService({
       : 0;
     integer(retryCount, 10000);
     const rule = route(config, state, type, retryCount);
+    if (
+      retryOf?.task.payload.context.source &&
+      rule.processor.action !== "create-pr"
+    )
+      fail(422, "INVALID_ROUTE", "Jenkins 修复重试需要 create-pr 路由。");
     const id = randomUUID();
     const entry = {
       task: {
@@ -617,6 +612,7 @@ export function createHealingService({
       at,
       id,
     );
+    recordRepairTriage(state, entry, actor, at, audit);
     return entry;
   }
   function actionOn(state, config, id, action, body, actor, time) {
@@ -679,7 +675,9 @@ export function createHealingService({
     return { message: entry.status.message, taskId: id };
   }
   const ciVerification = createCiVerificationService({
-    clock,
+    idempotent,
+    replayRequest,
+    clock: now,
     loadConfig,
     integrations,
     mutate,
@@ -1037,6 +1035,7 @@ export function createHealingService({
         if (decision === "resubmit") {
           if (flow.status !== "rejected" || entry.status.status !== "cancelled")
             conflict("只有已拒绝的方案可以重新发起审批。");
+          requireRepairBaseline(entry);
           flow.round += 1;
           flow.status = "pending";
           flow.gates = createApprovalGates();
@@ -1065,6 +1064,7 @@ export function createHealingService({
               .some((gate) => gate.status !== "approved")
           )
             conflict("审批节点已变化或尚未解锁。");
+          if (decision === "approve") requireRepairBaseline(entry);
           if (
             decision === "approve" &&
             index === flow.gates.length - 1 &&

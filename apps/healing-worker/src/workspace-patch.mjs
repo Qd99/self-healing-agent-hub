@@ -258,9 +258,10 @@ export async function measureCandidate(cwd, base, safety, git, signal) {
   };
 }
 
-export function buildEvidence(before, after) {
+export function buildEvidence(before, after, commitSha) {
   return {
     beforeState: {
+      ...(commitSha ? { commitSha } : {}),
       summary: JSON.stringify(
         before.map(({ id, exitCode }) => ({ id, exitCode })),
       ),

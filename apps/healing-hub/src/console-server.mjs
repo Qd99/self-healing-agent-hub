@@ -69,7 +69,11 @@ export function createConsoleServer({
     clock,
   });
   const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
-  const issueDrafts=createIssueDraftStore({dataDir:storageRoot,clock});
+  const issueDrafts = createIssueDraftStore({
+    dataDir: storageRoot,
+    clock,
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+  });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
@@ -135,7 +139,7 @@ export function createConsoleServer({
       if (route.startsWith("/worker/")) {
         const identity = auth.authenticateWorker(request);
         const target =
-          /^\/worker\/tasks\/([^/]+)\/(heartbeat|proposal|complete|cancelled|observe|quality-gate)$/.exec(
+          /^\/worker\/tasks\/([^/]+)\/(heartbeat|context-budget|proposal|complete|cancelled|observe|quality-gate)$/.exec(
             route,
           );
         if (route !== "/worker/claim" && !target)
@@ -152,6 +156,7 @@ export function createConsoleServer({
             : await service[
                 {
                   heartbeat: "heartbeat",
+                  "context-budget": "contextBudget",
                   observe: "observe",
                   "quality-gate": "checkAdvancedGate",
                   proposal: "proposal",

@@ -105,6 +105,7 @@ export function createHubClient(
     "cancelled",
     "observe",
     "quality-gate",
+    "context-budget",
   ])
     client[method] = (id, body, options) =>
       request(
