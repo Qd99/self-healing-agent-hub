@@ -15,12 +15,14 @@ import {
   taskOffers,
 } from "../domains/tasks/index.js";
 import {
+  projectScope,
   renderAudit,
   renderDelivery,
   renderHealing,
   renderJenkins,
   renderSettings,
   renderWorkers,
+  retainDeliveryExpansion,
 } from "../domains/operations/index.js";
 import * as autoloopViews from "../domains/autoloop/index.js";
 import {
@@ -55,7 +57,10 @@ export function mountConsole({
   let route = parseRoute(host.location.hash),
     query = "",
     page = 1,
-    auditQuery = "";
+    auditQuery = "",
+    deliveryQuery = "",
+    deliveryStatus = "all",
+    expandedDelivery = new Set();
   let sessionState = { status: "loading", snapshot: null, error: null };
   let creating = false,
     disposed = false,
@@ -119,9 +124,22 @@ export function mountConsole({
       workspaceRequests(route, snapshot),
     );
   }
+  function resetDelivery() {
+    deliveryQuery = "";
+    deliveryStatus = "all";
+    expandedDelivery.clear();
+    for (const detail of root.querySelectorAll("details[data-delivery-id][open]"))
+      detail.open = false;
+  }
   function onSession(next) {
     const previous = sessionState;
     sessionState = next;
+    if (
+      !next.snapshot ||
+      projectScope(next.snapshot.project) !== projectScope(previous.snapshot?.project) ||
+      next.snapshot.auth?.actor !== previous.snapshot?.auth?.actor
+    )
+      resetDelivery();
     if (!next.snapshot) {
       creating = false;
       selected.clear();
@@ -173,7 +191,7 @@ export function mountConsole({
       case "tests":
         return renderTests(ws, advancedPage(route.record));
       case "delivery":
-        return renderDelivery(s, context);
+        return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded: expandedDelivery });
       case "jenkins":
         return renderJenkins(s, { ...context, draft: draft("jenkinsImport") });
       case "monitor":
@@ -243,6 +261,13 @@ export function mountConsole({
       form.dataset.command === "monitoringUpdate"
     )
       return;
+    for (const detail of root.querySelectorAll("details[data-delivery-id]")) {
+      if (detail.open) expandedDelivery.add(detail.dataset.deliveryId);
+      else expandedDelivery.delete(detail.dataset.deliveryId);
+    }
+    if (!snapshot) expandedDelivery.clear();
+    else if (expandedDelivery.size)
+      expandedDelivery = retainDeliveryExpansion(snapshot, expandedDelivery);
     root.innerHTML = renderShell({
       route,
       snapshot,
@@ -301,6 +326,7 @@ export function mountConsole({
     if (!detailDialog.open) detailDialog.showModal();
   }
   function setRoute(next, writeHash = true) {
+    if (next.scope !== route.scope) resetDelivery();
     if (next.page !== route.page || next.scope !== route.scope) {
       page = 1;
       query = "";
@@ -359,6 +385,11 @@ export function mountConsole({
     if (form.dataset?.local && sessionState.snapshot) {
       const value = values(form);
       const local = form.dataset.local;
+      if (local === "delivery" && isTab("delivery")) {
+        deliveryQuery = (value.deliveryQuery ?? "").slice(0, 200);
+        deliveryStatus = value.deliveryStatus || "all";
+        return render();
+      }
       if (local === "audit" && isTab("audit")) {
         auditQuery = String(value.query ?? "").slice(0, 200);
         return render();
@@ -458,6 +489,10 @@ export function mountConsole({
       if (name === "confirm-logout")
         return session.logout({ currentSession: true });
       if (name === "close-detail") return closeDetail();
+      if (name === "clear-delivery" && isTab("delivery")) {
+        resetDelivery();
+        return render();
+      }
       if (name === "open-create" && can("taskCreate")) {
         creating = true;
         feedback = {};

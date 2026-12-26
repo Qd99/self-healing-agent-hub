@@ -166,25 +166,8 @@ export function renderAudit(s, { taskHref, auditQuery = "", autoloop, views = {}
     )
   );
 }
-export function renderDelivery(s, { taskHref }) {
-  const rows = s.tasks.filter((x) => x.result?.changes?.pr || x.verification);
-  return panel(
-    "PR 与 CI 核验记录",
-    listTable(
-      ["任务", "PR 编号", "提交", "CI 核验"],
-      rows.map((x) => [
-        taskLink(x, taskHref),
-        text(x.result?.changes?.pr),
-        text(x.result?.changes?.commit),
-        text(x.verification?.status, "未核验"),
-      ]),
-      "当前项目没有可查的 PR／CI 核验",
-    ) +
-      notConnected(
-        "未接可信部署回执、实际版本或制品，PR／CI 通过不代表部署完成。",
-      ),
-  );
-}
+export { projectScope, retainDeliveryExpansion } from "./delivery-model.js";
+export { renderDelivery } from "./delivery-views.js";
 export function renderHealing(s, { taskHref, autoloop, views = {} } = {}) {
   const rows = s.tasks;
   return (
