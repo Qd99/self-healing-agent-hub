@@ -549,6 +549,21 @@ def activate(bundle, release, root=ROOT, *, production_gate=False):
             return prepare(bundle, release, root, Path(work), journal, production_gate)
 
 
+def verify_heartbeat(old_dir, fresh_dir, old_files, fresh_files):
+    # A claim with an empty queue updates the registered worker timestamps.
+    require(old_files.keys() == fresh_files.keys() and
+            {key for key in old_files if old_files[key] != fresh_files[key]} == {STATE}
+            and old_files[STATE][:-1] == fresh_files[STATE][:-1], "live-drift")
+    old, fresh = [json.loads(read(folder / STATE)) for folder in (old_dir, fresh_dir)]
+    require(fresh.pop("revision") > old.pop("revision"), "live-drift")
+    updates = 0
+    for before, after in zip(old.get("workers", []), fresh.get("workers", [])):
+        if before != after:
+            require(before.pop("lastSeenAt") < after.pop("lastSeenAt"), "live-drift")
+            updates += 1
+    require(updates and old == fresh, "live-drift")
+
+
 def prepare(bundle, release, root, work, journal, production_gate):
     original = directory(root)
     require(original.st_dev == work.stat().st_dev and
@@ -570,18 +585,23 @@ def prepare(bundle, release, root, work, journal, production_gate):
         require(running(root) == runtime, "process-drift")
     backup = work / "data"
     baseline = inventory(data, dest=backup, pid=runtime.pid)
-    identity = state_identity(backup)
-    with tempfile.TemporaryDirectory(dir=work) as probe:
-        inventory(backup, dest=Path(probe))
-        candidate, mandatory = preflight(stage, Path(probe), runtime)
-    check_identity(candidate, identity)
-    require(running(root) == runtime, "process-drift")
-    current = health(root, PORT, runtime.token)
-    check_identity(current, identity)
-    check_safety(current["safety"], candidate["safety"], mandatory)
-    for key in ("project", "configSource", "rulesSource", "configRevisions",
-                "rulesVersion", "rules", "monitoring", "triggers"):
-        require(candidate[key] == current[key], "incompatible-snapshot")
+    def validate_backup(backup):
+        identity = state_identity(backup)
+        with tempfile.TemporaryDirectory(dir=work) as probe:
+            inventory(backup, dest=Path(probe))
+            candidate, mandatory = preflight(stage, Path(probe), runtime)
+        check_identity(candidate, identity)
+        require(running(root) == runtime, "process-drift")
+        current = health(root, PORT, runtime.token)
+        check_identity(current, identity)
+        check_safety(current["safety"], candidate["safety"], mandatory)
+        for key in ("project", "configSource", "rulesSource", "configRevisions",
+                    "rulesVersion", "rules", "monitoring", "triggers"):
+            require(candidate[key] == current[key], "incompatible-snapshot")
+
+        return current
+
+    current = validate_backup(backup)
 
     def unchanged(pid):
         require(os.path.samestat(original, directory(root)) and
@@ -591,6 +611,12 @@ def prepare(bundle, release, root, work, journal, production_gate):
 
     if production_gate:
         assert_target(release["sha"])
+        if inventory(data, pid=runtime.pid) != baseline:
+            fresh = work / "current"
+            latest = inventory(data, dest=fresh, pid=runtime.pid)
+            verify_heartbeat(backup, fresh, baseline, latest)
+            current = validate_backup(fresh)
+            baseline, backup = latest, fresh
     unchanged(runtime.pid)
     require(running(root) == runtime, "process-drift")
     if old.get("sha") == release["sha"]:

@@ -172,7 +172,12 @@ assert sys.argv[1:] == ['--assert-target', %r]
 with Path('events').open('a') as out: print('gate',file=out)
 print('sensitive-child-output')
 if Path('refuse').exists(): sys.exit(1)
-Path('state/console-state.json').write_text(json.dumps({'revision':2,'tasks':[]}))
+v={'revision':2,'tasks':[]}
+if Path('heartbeat').exists():
+    n=Path('events').read_text().count('gate')
+    v.update(revision=n+1,workers=[{'workerId':'w','lastSeenAt':'2026-12-26T12:00:0'+str(n)+'Z'}])
+    if n==2 and Path('alter').exists(): v['workers'][0]['workerId']='different'
+Path('state/console-state.json').write_text(json.dumps(v))
 """ % self.sha)
 
     def invoke(self, *args, point="", code=0):
@@ -305,6 +310,19 @@ sys.exit(a.main(sys.argv[2:]))
         self.invoke(*self.args, "--production-gate")
         self.assertEqual(self.events.read_text().splitlines(), ["gate", "probe", "gate", "stop", "start"])
         self.assertEqual(json.loads(self.primary.read_text())["revision"], 2)
+
+    def test_gate_heartbeat_backs_up_fresh_verified_snapshot(self):
+        (self.parent/"heartbeat").touch()
+        out = self.invoke(*self.args,"--production-gate")
+        self.assertEqual((self.parent/out["backup"]/"data"/a.STATE).read_bytes(), self.primary.read_bytes())
+        self.assertEqual(json.loads(self.primary.read_text())["revision"],3)
+
+    def test_gate_heartbeat_cannot_change_identity(self):
+        (self.parent/"heartbeat").touch()
+        (self.parent/"alter").touch()
+        result = self.invoke(*self.args,"--production-gate",code=1)
+        self.assertEqual(result["reason"],"live-drift")
+        self.assertNotIn("stop",self.events.read_text().splitlines())
 
     def test_change_during_preflight_is_rejected(self):
         result = self.invoke(*self.args, "--production-gate", point="advance", code=1)
