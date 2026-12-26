@@ -25,7 +25,7 @@ function summarize(text, limit) {
   const diagnostics = new Set();
   const causes = new Set();
   const frames = new Set();
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(/\r\n|[\r\n]/)) {
     if (/^\s*PASS\b/i.test(line)) continue;
     const location = line.match(
       /(?:^|[\s(])[^\s()]{1,500}\.\w{1,16}(?:\(\d+,\d+\)|:\d+(?::\d+)?)/,

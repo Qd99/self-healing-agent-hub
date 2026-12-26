@@ -345,6 +345,25 @@ for (const [label, lines, cause] of [
   });
 }
 
+test("carriage-return progress updates cannot bury a later compiler failure", async (t) => {
+  const noise = "x".repeat(6000);
+  const stdout = [
+    noise,
+    "src/old.ts:1:1 warning",
+    noise,
+    "src/cart.ts(7,2): error TS2322",
+    noise,
+  ].join("\r");
+  const f = capture(t, { maxInputTokens: 2048, maxMessages: 64 });
+  await f.generate({ failures: [{ ...check, stdout }] }, f);
+  for (const log of [
+    boundedCheckLog(stdout),
+    JSON.parse(JSON.parse(f.bodies[0]).messages[1].content).failures[0].stdout,
+  ]) {
+    assert.match(log, /src\/cart\.ts\(7,2\): error TS2322/);
+  }
+});
+
 test("path inference excerpts bound multibyte output and preserve diagnostic context", () => {
   assert.ok(Buffer.byteLength(boundedCheckLog("中".repeat(8000))) <= 8192);
   const detail =
