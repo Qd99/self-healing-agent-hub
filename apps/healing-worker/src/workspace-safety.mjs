@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { TextDecoder } from "node:util";
 import {
+  MANDATORY_CONTEXT_PATHS,
   isProtectedEditPath,
   matchesProtectedPath,
   validateCandidatePathV2,
@@ -95,7 +96,7 @@ export function textFile(buffer) {
   }
 }
 
-export function safePath(path, safety = {}) {
+function validateWorkspacePath(path) {
   try {
     validateCandidatePathV2(path);
   } catch {
@@ -107,6 +108,17 @@ export function safePath(path, safety = {}) {
     /(^|\/)\.config\/gcloud(\/|$)/.test(lowerPath)
   )
     throw new Error("Protected credential file path");
+}
+
+export function validateContextPath(path, safety = {}) {
+  validateWorkspacePath(path);
+  const patterns = safety.contextProtectedPaths ?? safety.protectedPaths ?? [];
+  if (matchesProtectedPath(path, [...MANDATORY_CONTEXT_PATHS, ...patterns]))
+    throw new Error("Protected file path");
+}
+
+export function safePath(path, safety = {}) {
+  validateWorkspacePath(path);
   if (isProtectedEditPath(path, safety.protectedPaths ?? []))
     throw new Error("Protected file path");
   return path;

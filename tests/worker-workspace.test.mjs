@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { applyChanges } from "../apps/healing-worker/src/workspace-patch.mjs";
+import {
+  applyChanges,
+  collectContext,
+} from "../apps/healing-worker/src/workspace-patch.mjs";
 const modulePath = "../apps/healing-worker/src/workspace.mjs";
 async function fixture(t, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), "worker-engine-"));
@@ -210,6 +213,60 @@ test("rejects malformed, unsafe, duplicate and protected model changes", async (
       generate: async () => ({ summary: "bad", changes }),
     });
     await assert.rejects(f.engine.diagnose(f.claim));
+  }
+});
+test("context can read edit-only lockfiles from configuration and failure output", async (t) => {
+  const f = await fixture(t);
+  const path = "package-lock.json";
+  const content = "{}\n";
+  await writeFile(join(f.repo, path), content);
+  f.git("add", path);
+  const safety = { protectedPaths: [path], contextProtectedPaths: [] };
+  for (const policy of [safety, { protectedPaths: ["deploy/"] }]) {
+    assert.deepEqual(
+      await collectContext(f.repo, { configPaths: [path], safety: policy }),
+      [{ path, content }],
+    );
+  }
+  assert.deepEqual(
+    await collectContext(f.repo, {
+      failures: [{ exitCode: 1, stderr: "./package-lock.json:1" }],
+      git: (_, args) => f.git(...args),
+      safety,
+    }),
+    [{ path, content }],
+  );
+  await assert.rejects(
+    applyChanges(f.repo, [{ path, content: "changed" }], safety),
+    /Protected file path/,
+  );
+});
+test("context keeps original exclusions and honors both Hub policy formats", async (t) => {
+  const f = await fixture(t);
+  const read = (path, safety) =>
+    collectContext(f.repo, { configPaths: [path], safety });
+  for (const path of [
+    ".git/config",
+    "nested/.GiT/HEAD",
+    ".env",
+    ".gitattributes",
+    ".gitmodules",
+    "Jenkinsfile",
+    ".github/workflows/ci.yml",
+  ]) {
+    await assert.rejects(
+      read(path, { protectedPaths: [], contextProtectedPaths: [] }),
+      /(?:Unsafe|Protected(?: credential)?) file path/,
+      path,
+    );
+  }
+  const protectedPaths = ["deploy/", "package-lock.json"];
+  for (const path of ["deploy/release.yml", "package-lock.json"]) {
+    await assert.rejects(read(path, { protectedPaths }), /Protected file path/);
+    await assert.rejects(
+      read(path, { protectedPaths, contextProtectedPaths: protectedPaths }),
+      /Protected file path/,
+    );
   }
 });
 test("workspace edits enforce mandatory and additional protected paths", async (t) => {

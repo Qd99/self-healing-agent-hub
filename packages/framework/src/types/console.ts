@@ -200,6 +200,8 @@ export interface ConsoleRule {
 export interface ConsoleSafety {
   maxFilesPerFix?: number;
   protectedPaths?: string[];
+  /** Additional repository rules for model reads, excluding edit-only defaults. */
+  contextProtectedPaths?: string[];
   requiredChecks?: string[];
   circuitBreaker?: {
     enabled?: boolean;

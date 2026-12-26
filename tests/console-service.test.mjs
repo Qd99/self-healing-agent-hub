@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { validateResponse } from "../packages/contract/src/validate.mjs";
 
 const manager = { id: "local-admin", name: "Local administrator" };
 const worker = { id: "worker-key-a", name: "Build worker" };
@@ -111,12 +112,13 @@ async function fixture(t) {
   );
   let time = Date.parse("2026-11-10T12:00:00.000Z");
   const services = [];
-  const open = () => {
+  const open = (options = {}) => {
     const service = createHealingService({
       rootDir,
       dataDir,
       clock: () => new Date(time),
       leaseMs: 1000,
+      ...options,
     });
     services.push(service);
     return service;
@@ -422,7 +424,116 @@ test("upgrading legacy tasks preserves their last path policy until approval", a
   assert.ok(second.context.safety.protectedPaths.includes("deploy/"));
   assert.ok(second.context.safety.protectedPaths.includes(".git"));
   assert.ok(second.context.safety.protectedPaths.includes("package-lock.json"));
+  assert.deepEqual(
+    second.context.safety.contextProtectedPaths,
+    config.safety.protectedPaths,
+  );
 });
+
+async function legacyPolicies(t, paths) {
+  const f = await fixture(t);
+  const { taskId } = await f.service.trigger(input, manager);
+  await f.service.taskAction(
+    taskId,
+    "cancel",
+    { expectedRevision: 1 },
+    manager,
+  );
+  await f.service.trigger(input, manager);
+  await f.service.close();
+  const filename = join(f.dataDir, "console-state.json");
+  const state = JSON.parse(await readFile(filename, "utf8"));
+  delete state.pathPolicies;
+  state.tasks[0].safety.protectedPaths = paths;
+  state.tasks[1].safety.protectedPaths = [];
+  await writeFile(filename, JSON.stringify(state));
+  return { ...f, taskId };
+}
+
+test("retry in another project cannot replace a legacy repository's latest policy", async (t) => {
+  const { taskId, rootDir, open } = await legacyPolicies(t, ["deploy/"]);
+  await writeFile(
+    join(rootDir, "configs/healing-config.json"),
+    JSON.stringify({
+      ...config,
+      project: { ...config.project, repo: "owner/second" },
+      safety: { ...config.safety, protectedPaths: ["other/"] },
+    }),
+  );
+  const service = open();
+  const task = entry(await service.snapshot(), taskId);
+  await service.taskAction(
+    taskId,
+    "retry",
+    { expectedRevision: task.revision },
+    manager,
+  );
+  await editPaths(rootDir, ["deploy/"]);
+  const snapshot = await service.snapshot();
+  assert.ok(snapshot.safety.protectedPaths.includes("deploy/"));
+  assert.ok(!snapshot.safety.protectedPaths.includes("other/"));
+  assert.equal(snapshot.protectedPathChange, undefined);
+});
+
+test("duplicate configured paths cannot conceal removal of another rule", async (t) => {
+  const { rootDir, open } = await legacyPolicies(t, ["deploy/", "release/"]);
+  await editPaths(rootDir, ["deploy/", "deploy/"]);
+  const snapshot = await open().snapshot();
+  assert.ok(snapshot.safety.protectedPaths.includes("release/"));
+  assert.deepEqual(snapshot.protectedPathChange.protectedPaths, ["deploy/"]);
+});
+
+test("legacy duplicate rules do not produce an empty approval", async (t) => {
+  const { rootDir, open } = await legacyPolicies(t, ["deploy/", "deploy/"]);
+  await editPaths(rootDir, ["deploy/"]);
+  assert.equal((await open().snapshot()).protectedPathChange, undefined);
+});
+
+test("read-only upgrades still project the frozen rules and pending change", async (t) => {
+  const { rootDir, open } = await legacyPolicies(t, ["deploy/"]);
+  await editPaths(rootDir, []);
+  const snapshot = await open({ maxBytes: 1 }).snapshot();
+  assert.equal(snapshot.storage.status, "read-only");
+  assert.ok(snapshot.safety.protectedPaths.includes("deploy/"));
+  assert.deepEqual(snapshot.protectedPathChange.previousPaths, ["deploy/"]);
+  assert.equal(snapshot.capabilities.approveProtectedPaths, false);
+});
+
+for (const paths of [
+  Array.from({ length: 1001 }, (_, i) => "dir-" + i),
+  ["a".repeat(501)],
+]) {
+  test(`legacy rules outside new limits remain reviewable (${paths.length} entries)`, async (t) => {
+    const { rootDir, open } = await legacyPolicies(t, paths);
+    await editPaths(rootDir, ["src/"]);
+    const service = open();
+    const pending = await service.snapshot();
+    assert.deepEqual(pending.protectedPathChange.previousPaths, paths);
+    const browser = {
+      ...pending,
+      auth: { required: true, actor: "Manager" },
+      csrfToken: "fixture",
+    };
+    validateResponse("snapshotRead", browser);
+    assert.throws(() =>
+      validateResponse("snapshotRead", {
+        ...browser,
+        protectedPathChange: {
+          ...pending.protectedPathChange,
+          protectedPaths: paths,
+        },
+      }),
+    );
+    await service.trigger(input, manager);
+    const { changeId } = pending.protectedPathChange;
+    const { snapshot } = await service.approveProtectedPaths(
+      { changeId },
+      manager,
+    );
+    assert.equal(snapshot.protectedPathChange, undefined);
+    assert.ok(snapshot.safety.protectedPaths.includes("src/"));
+  });
+}
 
 test("a failed policy save commits neither approval nor rules", async (t) => {
   const { service, rootDir, dataDir } = await fixture(t);

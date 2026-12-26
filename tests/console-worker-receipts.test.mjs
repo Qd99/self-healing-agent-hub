@@ -235,6 +235,9 @@ for (const path of [
   ".git/config",
   "nested/.Git/hooks/post-commit",
   ".GitHub/Workflows/build.yml",
+  "subproject/.GitHub/Workflows/build.yml",
+  "subproject/.github/actions/build/action.yaml",
+  "subproject/.circleci/config.yml",
   "Jenkinsfile",
   "packages/app/package-lock.json",
   "deploy/publish.sh",
@@ -280,6 +283,42 @@ for (const path of [
     assert.equal((await task(restored, taskId)).reviewState, "pending");
   });
 }
+
+test("oversized diffs are rejected before approval and leave a bounded audit", async (t) => {
+  const { service } = await fixture(t, "auto-commit");
+  const { taskId } = await create(service);
+  const { lease } = await claim(service);
+  const diff = Array.from({ length: 101 }, (_, i) => ({
+    ...candidate.diff[0],
+    path: i === 100 ? "yarn.lock" : "src/item" + i,
+  }));
+  await assert.rejects(
+    service.proposal(taskId, { ...candidate, leaseId: lease.id, diff }, worker),
+    { status: 400, code: "INVALID_REQUEST" },
+  );
+  const snapshot = await service.snapshot();
+  assert.equal(snapshot.tasks[0].proposal, undefined);
+  assert.equal(snapshot.activity[0].action, "proposal-limit-denied");
+});
+
+test("a worker error label cannot clear reconciliation after an execution lease", async (t) => {
+  const { service } = await fixture(t);
+  const { id, lease } = await execute(service);
+  await service.complete(
+    id,
+    {
+      leaseId: lease.id,
+      result: {
+        success: false,
+        action: "failed",
+        evidence,
+        error: { code: "PROTECTED_PATH", message: "Stopped" },
+      },
+    },
+    worker,
+  );
+  assert.equal((await task(service, id)).reconciliation.status, "required");
+});
 
 test("committed results reject unrelated PR and Issue artifacts without ending the lease", async (t) => {
   const { service } = await fixture(t, "auto-commit");

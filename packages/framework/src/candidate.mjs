@@ -249,15 +249,18 @@ export function matchesProtectedPath(path, patterns = []) {
 }
 
 // These rules apply to live edits only. Historical v2 hashes must stay readable.
-export const MANDATORY_EDIT_PATHS = Object.freeze([
+export const MANDATORY_CONTEXT_PATHS = Object.freeze([
   ".git",
   ".gitmodules",
   ".gitattributes",
   ".github/workflows/",
+  "Jenkinsfile",
+]);
+export const MANDATORY_EDIT_PATHS = Object.freeze([
+  ...MANDATORY_CONTEXT_PATHS,
   ".github/actions/",
   ".gitlab-ci.yml",
   ".circleci/",
-  "Jenkinsfile",
   "Jenkinsfile.*",
   "azure-pipelines.yml",
   "bitbucket-pipelines.yml",
@@ -280,8 +283,12 @@ const mandatoryPatterns = MANDATORY_EDIT_PATHS.map((path) =>
 );
 
 export function isProtectedEditPath(path, patterns = []) {
+  const lower = path.toLowerCase();
   return (
-    matchesProtectedPath(path.toLowerCase(), mandatoryPatterns) ||
+    matchesProtectedPath(lower, mandatoryPatterns) ||
+    mandatoryPatterns.some(
+      (pattern) => pattern.endsWith("/") && lower.includes("/" + pattern),
+    ) ||
     matchesProtectedPath(path, patterns)
   );
 }

@@ -193,6 +193,8 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 2. 管理者核对后向 `POST /api/healing/safety/protected-paths/approve` 发送仅含 `changeId` 的 JSON 对象。沿用管理鉴权，会话和本机模式须带 CSRF。过期或重复批准返回 409。审批与 `approve-protected-paths` 操作记录在同一事务保存。现有管理身份为单一操作者。
 3. Hub 在提交、审批和签发执行租约前同时检查任务冻结规则与当前保护。命中时写入 `protected-path-denied`，已批准但尚未领取的违规候选转为失败。已签发的执行租约不会被追溯撤销。单独修改路由或任务审批状态无法关闭保护。
 
+内置 CI 目录在任意层级生效，项目追加的目录仍从仓库根匹配。新配置最多 1,000 条，每条最多 500 个字符。旧任务冻结的清单即使超出这些限制也保留原值供审批，重复规则只展示一次。
+
 ### 规则与监控
 
 规则修改是显式设置 enabled，不是无条件翻转。新版配置写入发送 `expectedConfigRevision`，分别使用 `snapshot.configRevisions.rules` 或 `.monitoring`，同资源的过期版本返回 409，Worker 心跳和空领取不使其失效。没有提供新字段时，继续用旧 `expectedRevision` 校验全局 `snapshot.revision`。规则开关和监控配置保存在状态文档，并被后续快照及任务路由实际读取；不改写原配置文件中的凭据。

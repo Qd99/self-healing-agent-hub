@@ -11,35 +11,48 @@ import {
 } from "./console-domain.mjs";
 import { HealingError } from "./console-store.mjs";
 
-function policyFor(state, repo) {
+function savedPolicy(state, repo) {
   return state.pathPolicies.find(
     (policy) => policy.repo === repo.toLowerCase(),
   );
 }
 
-export function initializePathPolicy(state, config) {
-  const repo = config.project.repo.toLowerCase();
-  if (policyFor(state, repo)) return false;
-  // Tasks are newest first. An upgrade must not silently adopt an edited file
-  // over the most recent policy that this repository actually used.
+// Before the first approval the newest frozen task is the legacy baseline,
+// including for read-only snapshots and retries initiated from another repo.
+function policyFor(state, repository) {
+  const repo = repository.toLowerCase();
+  const saved = savedPolicy(state, repo);
+  if (saved) return saved;
   const latest = state.tasks.find(
     (entry) => entry.task.payload.repo.toLowerCase() === repo,
   );
+  if (!latest) return;
+  return {
+    repo,
+    revision: 0,
+    protectedPaths: [...new Set(latest.safety.protectedPaths ?? [])],
+  };
+}
+
+export function initializePathPolicy(state, config) {
+  const repo = config.project.repo.toLowerCase();
+  if (policyFor(state, repo)) return false;
   state.pathPolicies.push({
     repo,
     revision: 0,
-    protectedPaths:
-      (latest ? latest.safety : config.safety).protectedPaths ?? [],
+    protectedPaths: config.safety.protectedPaths ?? [],
   });
   return true;
 }
 
 function pendingChange(config, policy) {
   const protectedPaths = config.safety.protectedPaths ?? [];
+  if (!policy) return;
+  const previous = new Set(policy.protectedPaths);
+  const proposed = new Set(protectedPaths);
   if (
-    !policy ||
-    (protectedPaths.length === policy.protectedPaths.length &&
-      protectedPaths.every((path) => policy.protectedPaths.includes(path)))
+    previous.size === proposed.size &&
+    protectedPaths.every((path) => previous.has(path))
   )
     return;
   return {
@@ -53,14 +66,8 @@ function pendingChange(config, policy) {
   };
 }
 
-function effectivePaths(policy, frozen = []) {
-  return [
-    ...new Set([
-      ...MANDATORY_EDIT_PATHS,
-      ...frozen,
-      ...(policy?.protectedPaths ?? []),
-    ]),
-  ];
+function effectivePaths(patterns = []) {
+  return [...new Set([...MANDATORY_EDIT_PATHS, ...patterns])];
 }
 
 export function pathSnapshot(state, config) {
@@ -69,7 +76,7 @@ export function pathSnapshot(state, config) {
   return {
     safety: {
       ...config.safety,
-      protectedPaths: effectivePaths(policy),
+      protectedPaths: effectivePaths(policy?.protectedPaths),
     },
     ...(change ? { protectedPathChange: change } : {}),
   };
@@ -80,20 +87,31 @@ export function taskSafety(state, config, retryOf) {
     state,
     retryOf?.task.payload.repo ?? config.project.repo,
   );
-  if (!policy && !retryOf) conflict("保护清单尚未初始化，请刷新后重试。");
+  if (!policy) conflict("保护清单尚未初始化，请刷新后重试。");
   return {
     ...config.safety,
-    protectedPaths: (policy ?? retryOf.safety).protectedPaths ?? [],
+    protectedPaths: policy.protectedPaths,
   };
 }
 
 // Only live decisions overlay current rules. Never rewrite the policy used
 // to verify an existing proposal's identity when reading historical state.
+function taskPatterns(state, entry) {
+  const current = policyFor(state, entry.task.payload.repo);
+  return [
+    ...new Set([
+      ...(entry.safety.protectedPaths ?? []),
+      ...(current?.protectedPaths ?? []),
+    ]),
+  ];
+}
+
 export function taskProtection(state, entry) {
-  return effectivePaths(
-    policyFor(state, entry.task.payload.repo),
-    entry.safety.protectedPaths,
-  );
+  const contextProtectedPaths = taskPatterns(state, entry);
+  return {
+    protectedPaths: effectivePaths(contextProtectedPaths),
+    contextProtectedPaths,
+  };
 }
 
 export function createPathProtection({ audit, mutate }) {
@@ -107,6 +125,7 @@ export function createPathProtection({ audit, mutate }) {
         conflict("保护清单已变化或已处理，请重新核对。");
       policy.protectedPaths = change.protectedPaths;
       policy.revision += 1;
+      if (!savedPolicy(state, policy.repo)) state.pathPolicies.push(policy);
       const message = `已批准 ${policy.repo} 保护清单第 ${policy.revision} 版，变更 ${change.changeId}。`;
       audit(
         state,
@@ -121,8 +140,24 @@ export function createPathProtection({ audit, mutate }) {
 
   function denyProtectedEdit(state, entry, actor, at, phase, submission) {
     const diff = submission ? submission.diff : entry.diff;
-    if (!Array.isArray(diff) || diff.length > 100) return;
-    const patterns = taskProtection(state, entry);
+    if (!Array.isArray(diff)) return;
+    if (diff.length > 100) {
+      const message = "候选方案超过 100 个文件，已拒绝。";
+      audit(
+        state,
+        "proposal-limit-denied",
+        message,
+        actor,
+        at,
+        entry.task.id,
+        "warning",
+      );
+      return {
+        changed: true,
+        value: new HealingError(400, "INVALID_REQUEST", message),
+      };
+    }
+    const patterns = taskPatterns(state, entry);
     const blocked = diff.find(
       (item) =>
         typeof item?.path === "string" &&
@@ -143,7 +178,7 @@ export function createPathProtection({ audit, mutate }) {
     // Keep the v2 protocol's invalid-path response, including .git components.
     if (submission?.candidate) {
       try {
-        validateCandidatePathV2(blocked.path);
+        for (const item of diff) validateCandidatePathV2(item?.path);
       } catch {
         return {
           changed: true,

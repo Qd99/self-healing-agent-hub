@@ -256,8 +256,13 @@ export function createWorkerRuntime(
       // Timeouts, aborts and invalid ACKs may hide a committed submission. Preserve
       // its exact identity. Auth and infrastructure errors cannot disprove a prior
       // acceptance; only recognized Hub rejection status/code pairs are terminal.
+      if (!isDefinitiveProposalRejection(error)) return { status: "ambiguous" };
       return {
-        status: isDefinitiveProposalRejection(error) ? "rejected" : "ambiguous",
+        status: "rejected",
+        reason:
+          error.code === "PROTECTED_PATH"
+            ? "Protected file path"
+            : "Proposal rejected",
       };
     }
   }
@@ -277,7 +282,7 @@ export function createWorkerRuntime(
       failure(
         record.known,
         record.artifact?.evidence,
-        Error(cancelRequested ? "Cancellation requested" : "Proposal rejected"),
+        Error(cancelRequested ? "Cancellation requested" : outcome.reason),
       ),
     );
     return { stopped: true };

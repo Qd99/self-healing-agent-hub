@@ -380,6 +380,7 @@ for (const path of [".git/config", "Jenkinsfile", "app/yarn.lock"]) {
     assert.equal(f.bodies.length, 0);
     assert.equal(f.publishes, 0);
     assert.equal((await f.task()).result.error.code, "PROTECTED_PATH");
+    assert.equal((await f.task()).reconciliation, undefined);
     const { activity } = await f.service.snapshot();
     const failure = activity.find(
       (event) => event.action === "failed" && event.taskId === f.taskId,
@@ -428,6 +429,38 @@ test("Jenkins v2 protected paths are audited before a candidate can enter review
     activity.filter((event) => event.action === "protected-path-denied").length,
     4,
   );
+});
+
+test("v2 invalid paths take priority over edit restrictions in either order", async (t) => {
+  const f = await fixture(t);
+  const claim = await f.client.claim({
+    engineId: "fast",
+    workerId: f.config.workerId,
+    candidateVersions: [2],
+  });
+  const output = await f.engine.diagnose(claim);
+  for (const paths of [
+    ["yarn.lock", ".git/config"],
+    [".git/config", "yarn.lock"],
+  ]) {
+    await assert.rejects(
+      f.service.proposal(
+        f.taskId,
+        {
+          workerId: f.config.workerId,
+          leaseId: claim.lease.id,
+          submissionId: "mixed",
+          summary: output.summary,
+          candidate: output.candidate,
+          evidence: output.evidence,
+          diff: paths.map((path) => ({ ...output.diff[0], path })),
+        },
+        f.actor,
+      ),
+      { code: "INVALID_REQUEST", status: 400 },
+    );
+  }
+  assert.equal((await f.task()).proposal, undefined);
 });
 
 test("real Hub rejects v2 path aliases without silently changing the reviewed path", async (t) => {

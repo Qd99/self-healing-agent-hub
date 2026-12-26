@@ -312,7 +312,7 @@ export function createWorkerProtocol({
               context: {
                 safety: {
                   ...copy(entry.safety),
-                  protectedPaths: taskProtection(state, entry),
+                  ...taskProtection(state, entry),
                 },
                 rule: copy(entry.routingRule),
                 monitoring: monitoringFor(config, state),
