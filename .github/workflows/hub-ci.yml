@@ -25,4 +25,8 @@ jobs:
       - run: npm run lint
       - run: node scripts/generate-contract.mjs --check
       - run: npm run build
+      - name: Exercise paired behavior gate offline
+        run: |
+          npm run eval:gate -- --self-test --report "$RUNNER_TEMP/behavior.json"
+          cat "$RUNNER_TEMP/behavior.json" >> "$GITHUB_STEP_SUMMARY"
       - run: npm test

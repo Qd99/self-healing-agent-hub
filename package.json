@@ -29,6 +29,7 @@
     "worker": "node apps/healing-worker/src/index.mjs",
     "workbench:test": "node scripts/workbench-test-runner.mjs",
     "workbench:advanced": "node scripts/advanced-runner.mjs",
+    "eval:gate": "node scripts/behavior-eval.mjs",
     "fault:drill": "node scripts/fault-drill.mjs"
   },
   "keywords": [
