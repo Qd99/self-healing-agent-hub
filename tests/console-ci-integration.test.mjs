@@ -481,6 +481,41 @@ test("a replica importing #9 remembers #8 even when #7 later reports #6", async 
   }
 });
 
+test("a recovery suppresses older failures only under the same SCM binding", async (t) => {
+  const options = structuredClone(integrationsConfig);
+  const failure = structuredClone(build);
+  const { service } = await fixture(t, {
+    integrationsConfig: options,
+    clock: () => new Date(now),
+    integrationsFetch: async (url) => {
+      if (url.includes("?tree="))
+        return Response.json({ lastStableBuild: null });
+      if (url.includes("/8/"))
+        return Response.json({
+          number: 8,
+          building: false,
+          result: "SUCCESS",
+          timestamp: now,
+        });
+      return Response.json({ ...failure, timestamp: now });
+    },
+  });
+  await service.importJenkinsBuild({ sourceId: "ci", buildNumber: 8 }, manager);
+  const before = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(before.outcome, "ignored");
+  assert.match(before.message, /#7.*#8/);
+
+  options.jenkins.scmRemoteUrls = ["https://mirror.example/owner/repo.git"];
+  failure.actions[0].remoteUrls = options.jenkins.scmRemoteUrls;
+  const after = await service.importJenkinsBuild(importRequest, manager);
+  assert.equal(after.outcome, "created");
+  assert.equal(after.snapshot.tasks.length, 1);
+  assert.equal(
+    after.snapshot.tasks[0].task.payload.context.source.buildNumber,
+    7,
+  );
+});
+
 test("a future success cannot suppress a real failure or leave recovery evidence", async (t) => {
   const { service } = await fixture(t, {
     clock: () => new Date(now),

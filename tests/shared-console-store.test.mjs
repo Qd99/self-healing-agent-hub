@@ -277,6 +277,55 @@ test("reading legacy state protects against loss without rewriting business data
   await assert.rejects(readFile(filename), { code: "ENOENT" });
 });
 
+for (const fault of ["marker close", "lock check", "lock replacement"]) {
+  test(`first save fails safely on ${fault} before rename`, async (t) => {
+    const { store, dataDir, filename, lock } = await fixture(t);
+    const marker = join(dataDir, "console-state.initialized");
+    const { open, lstat } = fs;
+    const ioError = Object.assign(new Error(fault), { code: "EIO" });
+    let failLockCheck = false;
+    t.mock.method(fs, "lstat", async (path, ...args) => {
+      if (path === lock && failLockCheck) {
+        failLockCheck = false;
+        throw ioError;
+      }
+      return lstat(path, ...args);
+    });
+    t.mock.method(fs, "open", async (path, ...args) => {
+      const handle = await open(path, ...args);
+      if (path !== marker) return handle;
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        if (fault === "marker close") throw ioError;
+        if (fault === "lock replacement") await writeFile(lock, "foreign");
+        if (fault === "lock check") failLockCheck = true;
+      };
+      return handle;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(store().transact(changed), {
+        code:
+          fault === "lock replacement"
+            ? "STORE_LOCK_LOST"
+            : "STORE_WRITE_ERROR",
+      });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    await assert.rejects(readFile(filename), { code: "ENOENT" });
+    if (fault === "lock replacement") {
+      assert.equal(await readFile(lock, "utf8"), "foreign");
+      await unlink(lock);
+      await assert.rejects(store().read(), { code: "STORE_READ_ERROR" });
+      return;
+    }
+    assert.equal((await store().transact(changed)).state.revision, 1);
+  });
+}
+
 test("a failed first rename leaves a new store usable after repair", async (t) => {
   const { store, filename } = await fixture(t);
   await assert.rejects(

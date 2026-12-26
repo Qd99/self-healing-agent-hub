@@ -120,14 +120,23 @@ test("ignored builds expose the exact Jenkins result without a recovery read", a
   }
 });
 
-test("timed failures must match the build and Git binding before recovery is checked", async () => {
-  for (const fields of [{ number: 8 }, { actions: [] }]) {
+test("a mismatched build number is rejected before Git or recovery checks", async () => {
+  for (const result of ["FAILURE", "SUCCESS"]) {
     const calls = [];
-    await assert.rejects(readFixture({ timestamp, ...fields }, null, calls), {
-      code: "SCM_PROVENANCE_UNSUPPORTED",
-    });
+    await assert.rejects(
+      readFixture({ timestamp, result, number: 8 }, null, calls),
+      { status: 502, code: "BUILD_NUMBER_MISMATCH", message: /构建编号.*不一致/ },
+    );
     assert.equal(calls.length, 1);
   }
+});
+
+test("timed failures must match the Git binding before recovery is checked", async () => {
+  const calls = [];
+  await assert.rejects(readFixture({ timestamp, actions: [] }, null, calls), {
+    code: "SCM_PROVENANCE_UNSUPPORTED",
+  });
+  assert.equal(calls.length, 1);
 });
 
 test("timed failures share one reader with the bound Job and preserve the manual source", async () => {

@@ -980,6 +980,36 @@ test("at most three different reads run together while identical requests join",
   }
 });
 
+test("HTTP build number mismatch leaves no Git warning or replay receipt", async (t) => {
+  let number = 42;
+  const hub = await connected(t, {
+    respond: () => Response.json(buildData(number)),
+    clock: () => time + 86_400_000,
+  });
+  const send = () =>
+    hub.get(existingOperations.jenkinsImport.path, {
+      method: "POST",
+      body: {
+        sourceId: config.sourceId,
+        buildNumber: 41,
+        requestId: "wrong-number",
+      },
+      headers: { "X-Heal-Csrf": hub.csrf, Origin: hub.base },
+    });
+  const before = await (await hub.get(snapshotPath)).json();
+  const rejected = await send();
+  assert.equal(rejected.status, 502);
+  assert.equal((await rejected.json()).error.code, "BUILD_NUMBER_MISMATCH");
+  const after = await (await hub.get(snapshotPath)).json();
+  assert.equal(after.revision, before.revision);
+  assert.deepEqual(after.activity, before.activity);
+  number = 41;
+  const retry = await send();
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).outcome, "ignored");
+  assert.equal(hub.calls.length, 2);
+});
+
 test("HTTP replays an expired import without a task or a second Jenkins read", async (t) => {
   const hub = await connected(t, {
     clock: () => time + 86_400_000,

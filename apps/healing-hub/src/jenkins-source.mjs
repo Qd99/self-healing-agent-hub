@@ -233,7 +233,13 @@ export function createJenkinsSource(
       const reader = readerFor(headers);
       try {
         const { data: b } = await reader.get(buildUrl + "api/json");
-        if (b.number !== buildNumber || typeof b.building !== "boolean") rejectUnverifiedSource();
+        if (b?.number !== buildNumber)
+          throw new HealingError(
+            502,
+            "BUILD_NUMBER_MISMATCH",
+            "Jenkins 返回的构建编号与请求不一致，不能导入。",
+          );
+        if (typeof b.building !== "boolean") rejectUnverifiedSource();
         if (b.building)
           throw new HealingError(
             409,

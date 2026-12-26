@@ -127,7 +127,11 @@ export function createCiVerificationService({
         fail(409, "SOURCE_CONFLICT", "同一构建事件的来源发生冲突。");
     }
     // A delayed Jenkins response must not undo recovery observed by another replica.
-    const scope = config.integrations.jenkins.sourceFingerprint;
+    const { sourceFingerprint, scmScope } = config.integrations.jenkins;
+    const scope = commandFingerprint("jenkins.recovery.v1", {
+      sourceFingerprint,
+      scmScope,
+    });
     const latest = state.jenkinsRecoveries?.[scope] ?? 0;
     const confirmed =
       read.result === "SUCCESS"

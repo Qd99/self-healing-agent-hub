@@ -124,10 +124,9 @@ export function createConsoleStore({
     }
   }
 
-  async function markInitialized() {
+  async function createMarker() {
     if (sharedState) await assertLock();
-    const marker = await open(markerPath, "wx", 0o600);
-    await marker.close();
+    return open(markerPath, "wx", 0o600);
   }
 
   async function initialize() {
@@ -157,7 +156,10 @@ export function createConsoleStore({
           "持久状态无效，请恢复或修复后再启动服务。",
         );
       }
-      if (info && !marker) await markInitialized();
+      if (info && !marker) {
+        const created = await createMarker();
+        await created.close();
+      }
     } catch (error) {
       await finishOperation();
       if (error instanceof HealingError) throw error;
@@ -180,12 +182,13 @@ export function createConsoleStore({
       await file.close();
       file = undefined;
       // Mark before the first rename so a committed file can never look like a new store.
-      if (bytes === 0) await markInitialized();
-      if (sharedState) await assertLock();
+      const marker = bytes === 0 ? await createMarker() : undefined;
       try {
+        if (marker) await marker.close();
+        if (sharedState) await assertLock();
         await rename(temporary, filename);
       } catch (error) {
-        if (bytes === 0) {
+        if (marker) {
           await assertLock();
           await unlink(markerPath);
         }
