@@ -78,7 +78,8 @@ test("two services serialize concurrent triggers and see each other's latest rev
   const { service, filename } = await fixture(t);
   const a = service(),
     b = service();
-  await Promise.all([a.snapshot(), b.snapshot()]);
+  const [initial, other] = await Promise.all([a.snapshot(), b.snapshot()]);
+  assert.equal(initial.revision, other.revision);
   const results = await Promise.all(
     [a, b, a, b].map((hub, i) =>
       hub.trigger({ ...task, requestId: "req-" + i }, actor),
@@ -88,12 +89,15 @@ test("two services serialize concurrent triggers and see each other's latest rev
   assert.equal(new Set(ids).size, 4);
   for (const hub of [a, b]) {
     const snapshot = await hub.snapshot();
-    assert.equal(snapshot.revision, 4);
+    assert.equal(snapshot.revision, initial.revision + 4);
     assert.deepEqual(snapshot.tasks.map((entry) => entry.task.id).sort(), ids);
   }
   await a.close();
   await b.trigger(task, actor);
-  assert.equal(JSON.parse(await readFile(filename, "utf8")).revision, 5);
+  assert.equal(
+    JSON.parse(await readFile(filename, "utf8")).revision,
+    initial.revision + 5,
+  );
 });
 
 test("advanced reservations have one winner and reads see both writers", async (t) => {
@@ -149,8 +153,11 @@ test("legacy revisions migrate once on commit across repeated starts and reads",
   await a.trigger(task, actor);
   await b.trigger(task, actor);
   const saved = JSON.parse(await readFile(filename, "utf8"));
-  assert.deepEqual(saved.configRevisions, { rules: 1, monitoring: 1 });
-  assert.equal(saved.revision, 3);
+  assert.deepEqual(saved.configRevisions, {
+    rules: legacy.revision,
+    monitoring: legacy.revision,
+  });
+  assert.equal(saved.revision, legacy.revision + 2);
 });
 
 test("inspect refreshes bytes and invalid or missing documents cannot be overwritten", async (t) => {
@@ -281,7 +288,7 @@ test("two Node processes commit to both files while a third service stays open",
   const { dataDir, service } = await fixture(t);
   const reader = service();
   const project = await reader.advancedProject();
-  await reader.snapshot();
+  const initial = await reader.snapshot();
   await reader.advanced.list(project, "effects");
   const script = `
     import { createHealingService } from "./apps/healing-hub/src/console-service.mjs";
@@ -306,7 +313,7 @@ test("two Node processes commit to both files while a third service stays open",
   await Promise.all([run(), run()]);
   const snapshot = await reader.snapshot();
   const effects = await reader.advanced.effectsFor(project, "test");
-  assert.equal(snapshot.revision, 8);
+  assert.equal(snapshot.revision, initial.revision + 8);
   assert.equal(snapshot.tasks.length, 8);
   assert.deepEqual(
     effects.map((e) => e.key).sort(),
