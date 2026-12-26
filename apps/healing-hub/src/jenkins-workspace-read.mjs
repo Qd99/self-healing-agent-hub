@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import {
   jenkinsBuildResults,
   maxJenkinsStages,
@@ -8,6 +9,8 @@ import {
 } from "../../../packages/contract/src/validate.mjs";
 import { upstreamError } from "./bounded-json.mjs";
 import { HealingError } from "./console-store.mjs";
+
+const joinedRead = channel("healing.jenkins.workspace.join");
 
 const {
   parts,
@@ -608,7 +611,10 @@ export function createJenkinsWorkspaceRead(clock) {
       runtime && query.view !== "queue" && capacityApproved,
       detail && query.part === "parameters" && scmScope,
     ]);
-    if (active.has(key)) return active.get(key);
+    if (active.has(key)) {
+      joinedRead.publish(operation);
+      return active.get(key);
+    }
     if (active.size >= maxActiveReads)
       throw new HealingError(
         429,
