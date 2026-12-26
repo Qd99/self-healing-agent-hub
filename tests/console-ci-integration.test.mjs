@@ -516,6 +516,46 @@ test("a recovery suppresses older failures only under the same SCM binding", asy
   );
 });
 
+for (const evidence of ["recovery", "receipt"]) {
+  test(`reordering SCM aliases preserves the Jenkins ${evidence}`, async (t) => {
+    const options = structuredClone(integrationsConfig);
+    const urls = options.jenkins.scmRemoteUrls;
+    urls.push("https://mirror.example/owner/repo.git");
+    const failure = structuredClone(build);
+    failure.actions[0].remoteUrls = [...urls];
+    let reads = 0;
+    const { service } = await fixture(t, {
+      integrationsConfig: options,
+      clock: () => new Date(now),
+      integrationsFetch: async (url) => {
+        reads++;
+        if (url.includes("?tree="))
+          return Response.json({ lastStableBuild: null });
+        return Response.json(
+          url.includes("/8/")
+            ? { number: 8, building: false, result: "SUCCESS", timestamp: now }
+            : { ...failure, timestamp: now },
+        );
+      },
+    });
+    const success = { sourceId: "ci", buildNumber: 8, requestId: "stable" };
+    const receipt = await service.importJenkinsBuild(success, manager);
+    options.jenkins.scmRemoteUrls = Object.freeze([...urls].reverse());
+    if (evidence === "receipt") {
+      assert.deepEqual(
+        await service.importJenkinsBuild(success, manager),
+        receipt,
+      );
+      assert.equal(reads, 1);
+    } else {
+      const result = await service.importJenkinsBuild(importRequest, manager);
+      assert.equal(result.outcome, "ignored");
+      assert.match(result.message, /#7.*#8/);
+      assert.equal(result.snapshot.tasks.length, 0);
+    }
+  });
+}
+
 test("a future success cannot suppress a real failure or leave recovery evidence", async (t) => {
   const { service } = await fixture(t, {
     clock: () => new Date(now),
@@ -547,30 +587,36 @@ test("a future success cannot suppress a real failure or leave recovery evidence
   );
 });
 
-test("the import window and audit use the clock under the shared lock", async (t) => {
-  // Advance one millisecond only when the transaction owns the lock.
-  const { service, rootDir } = await fixture(t, {
-    integrationsEnv: { HEALING_SHARED_STATE: "1" },
-    clock: () =>
-      new Date(
-        existsSync(join(rootDir, ".healing/console-state.lock"))
-          ? now + 1
-          : now,
-      ),
-    integrationsFetch: async (url) =>
-      Response.json(
-        url.includes("?tree=")
-          ? { lastStableBuild: null }
-          : { ...build, timestamp: now - day },
-      ),
+for (const [phase, readAt, lockedAt, expectedQueries] of [
+  ["under the shared lock", now, now + 1, 1],
+  ["before a clock rollback", now + 1, now - 1, 0],
+]) {
+  test(`a failure expired ${phase} stays ignored`, async (t) => {
+    let queries = 0;
+    const { service, rootDir } = await fixture(t, {
+      integrationsEnv: { HEALING_SHARED_STATE: "1" },
+      clock: () =>
+        new Date(
+          existsSync(join(rootDir, ".healing/console-state.lock"))
+            ? lockedAt
+            : readAt,
+        ),
+      integrationsFetch: async (url) => {
+        if (!url.includes("?tree="))
+          return Response.json({ ...build, timestamp: now - day });
+        queries++;
+        return Response.json({ lastStableBuild: null });
+      },
+    });
+    const result = await service.importJenkinsBuild(importRequest, manager);
+    assert.equal(queries, expectedQueries);
+    assert.equal(result.outcome, "ignored");
+    assert.equal(result.snapshot.tasks.length, 0);
+    const event = result.snapshot.activity[0];
+    assert.equal(event.ruleId, "jenkins.expired.v1");
+    assert.equal(event.at, new Date(lockedAt).toISOString());
   });
-  const result = await service.importJenkinsBuild(importRequest, manager);
-  assert.equal(result.outcome, "ignored");
-  assert.equal(result.snapshot.tasks.length, 0);
-  const event = result.snapshot.activity[0];
-  assert.equal(event.ruleId, "jenkins.expired.v1");
-  assert.equal(event.at, new Date(now + 1).toISOString());
-});
+}
 
 test("persisted receipts replay offline by actor, request and Jenkins binding", async (t) => {
   const options = structuredClone(integrationsConfig);

@@ -141,7 +141,8 @@ export function createCiVerificationService({
     const recoveredBy = state.jenkinsRecoveries?.[scope];
     const recovered =
       read.result === "SUCCESS" || (source && recoveredBy >= buildNumber);
-    const expired = expiredBuild(read.completedAtMs, time.getTime());
+    const expired =
+      read.expiredAtRead || expiredBuild(read.completedAtMs, time.getTime());
     let ignoredReason;
     if (recovered || expired) {
       const reason =

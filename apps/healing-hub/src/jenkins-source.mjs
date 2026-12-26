@@ -126,7 +126,7 @@ export function createJenkinsSource(
     config.sourceId, config.generation, config.repo, config.branch, jobUrl,
   ])).digest("hex");
   const scmScope = config && createHash("sha256").update(JSON.stringify([
-    config.scmBranch, config.scmRemoteUrls,
+    config.scmBranch, [...config.scmRemoteUrls].sort(),
   ])).digest("hex");
   const matchesProject = (project) => config.repo === project.repo && config.branch === project.defaultBranch;
   const readScope = (project, headers) => createHash("sha256").update(JSON.stringify([
@@ -283,7 +283,7 @@ export function createJenkinsSource(
         const completedAtMs = completionTime(b, observedAt.getTime());
         if (completedAtMs === undefined) return read;
         if (expiredBuild(completedAtMs, observedAt.getTime()))
-          return { ...read, completedAtMs, recoveredBy: null };
+          return { ...read, completedAtMs, recoveredBy: null, expiredAtRead: true };
         // Jenkins lastSuccessfulBuild also accepts UNSTABLE.
         const last = await readJobBuild(reader, "lastStableBuild");
         if (last && (last.result !== "SUCCESS" || last.number === buildNumber))
