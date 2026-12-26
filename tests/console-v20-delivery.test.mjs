@@ -4,9 +4,13 @@ import { routeHref } from "../apps/console/public/v20/app/routes.js";
 import { renderDelivery } from "../apps/console/public/v20/domains/operations/index.js";
 import {
   entryCandidateHash,
+  hasSideEffects,
   publicTask,
   readEvidence,
   readResult,
+  requireReconciliation,
+  validateProposal,
+  validateSuccessfulResult,
 } from "../apps/healing-hub/src/console-domain.mjs";
 import {
   normalizeVerificationPolicy,
@@ -147,7 +151,17 @@ function recordText(html) {
     .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-const ciPass = /\bpassed\b|(?:CI|核验)\s*(?:检查|状态|核验|已|[:：·\s])*通过/i;
+function stageText(html, title) {
+  const marker = "<h3>" + title + "</h3>";
+  assert.ok(html.includes(marker), "missing stage: " + title);
+  return recordText(html.split(marker)[1].split(/<h3>|<\/details>/)[0]);
+}
+
+function currentCiText(html) {
+  const value = /<dt>当前 CI<\/dt>\s*<dd>([\s\S]*?)<\/dd>/.exec(html)?.[1];
+  assert.ok(value !== undefined, "missing current CI conclusion");
+  return recordText(value);
+}
 const unresolved = /未核验|待核验|尚未核验|未确认|未验证|无法确认|缺少|缺失|不匹配|不一致|过期|重新核验|待核对|未绑定|未提供|stale|mismatch|unverified/i;
 
 test("publicTask projects the current scope and validated policy hash without publishing the policy", () => {
@@ -175,7 +189,7 @@ for (const policyState of ["missing", "inconsistent hash"]) {
     assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: null });
     const html = render([item]);
     assert.ok(listed(html, item));
-    assert.match(recordText(html), unresolved);
+    assert.match(currentCiText(html), unresolved);
     assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "unbound policy passed CI");
   });
 }
@@ -207,7 +221,7 @@ test("a current GitHub verification with all four checks passing is visible as C
   const item = verified(1);
   const html = render([item], { deliveryStatus: "passed" });
   assert.ok(listed(html, item), "current matching verification must survive the passed filter");
-  assert.match(recordText(html), ciPass);
+  assert.equal(currentCiText(html), "CI 通过");
 });
 
 for (const [key, replacement] of [
@@ -223,7 +237,7 @@ for (const [key, replacement] of [
     else item.verification.target[key] = replacement;
     const html = render([item]);
     assert.ok(listed(html, item), "retain the delivery record");
-    assert.match(recordText(html), unresolved, "show that current CI evidence is unconfirmed");
+    assert.match(currentCiText(html), unresolved, "show that current CI evidence is unconfirmed");
     assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item),
       "a historical pass must be excluded from current CI passes");
   });
@@ -234,7 +248,7 @@ test("a receipt without a target policy hash cannot pass under the current polic
   delete item.verification.target.policyHash;
   const html = render([item]);
   assert.ok(listed(html, item));
-  assert.match(recordText(html), unresolved);
+  assert.match(currentCiText(html), unresolved);
   assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "missing policy hash passed CI");
 });
 
@@ -254,7 +268,7 @@ for (const [outcome, label] of [
     const item = verified(1, undefined, outcome);
     const html = render([item]);
     assert.ok(listed(html, item));
-    assert.match(recordText(html), label);
+    assert.match(currentCiText(html), label);
     assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item),
       `${outcome} appeared in the passed filter`);
   });
@@ -273,7 +287,7 @@ test("a PR receipt without GitHub verification labels the missing CI evidence", 
   const item = delivered();
   const html = render([item]);
   assert.ok(listed(html, item));
-  assert.match(recordText(html), unresolved);
+  assert.match(currentCiText(html), unresolved);
   assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "PR alone passed CI");
 });
 
@@ -307,6 +321,111 @@ test("ordinary tasks and free-text diagnostic evidence are outside the delivery 
   assert.ok(listed(html, anchor));
   assert.ok(!listed(html, plain));
   assert.ok(!listed(html, diagnostic));
+});
+
+function failedFileResult(n, files) {
+  const entry = ordinary(n, "报告实际文件但执行失败");
+  const lease = { phase: "diagnose", claimedAt: at };
+  entry.result = readResult({
+    success: false, action: "failed", changes: { files },
+    evidence: { testsRun: ["partial"], checksPass: ["partial"] },
+  }, entry, lease, at);
+  validateSuccessfulResult(entry.result, entry, lease);
+  assert.equal(hasSideEffects(entry.result), files.length > 0);
+  entry.status = { ...entry.status, status: "failed", message: "执行器已报告失败。" };
+  entry.executionPhase = "done";
+  if (hasSideEffects(entry.result))
+    requireReconciliation(entry, "执行中断或失败，外部操作结果需要核对。", at);
+  return entry;
+}
+
+function formalAction(n, completed = false) {
+  const entry = ordinary(n, "跟踪已校验诊断结果");
+  entry.routingRule = { processor: { action: "create-issue" } };
+  entry.evidence = readEvidence({
+    testsRun: ["diagnose"], checksPass: ["diagnose"],
+  });
+  entry.proposal = {
+    id: uuid(n + 1000), kind: "action", summary: "登记待跟进问题", submittedAt: at,
+  };
+  entry.proposal.contentHash = entryCandidateHash(entry);
+  validateProposal(entry);
+  entry.executionPhase = "review";
+  entry.reviewState = "pending";
+  entry.status = { ...entry.status, status: "running", message: "等待审批" };
+  if (completed) {
+    const lease = { phase: "execute", claimedAt: at };
+    entry.result = readResult({
+      success: true, action: "issue-created", changes: { files: [], issue: 42 },
+      evidence: entry.evidence,
+    }, entry, lease, at);
+    validateSuccessfulResult(entry.result, entry, lease);
+    assert.ok(hasSideEffects(entry.result));
+    entry.status = { ...entry.status, status: "completed", progress: 100 };
+    entry.executionPhase = "done";
+    entry.reviewState = "approved";
+  }
+  return entry;
+}
+
+function assertDeliveryWithoutVerification(item) {
+  const html = render([item]);
+  assert.ok(listed(html, item), "retain actual delivery: " + item.title);
+  assert.match(currentCiText(html), /未核验/);
+  const review = stageText(html, "独立 QA / Review");
+  assert.match(review, /独立 QA\s+未核验/);
+  assert.match(review, /独立 Review\s+未核验/);
+  assert.match(stageText(html, "制品"), /^未核验/);
+  assert.match(stageText(html, "发布"), /^未核验/);
+  assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item));
+  return html;
+}
+
+test("actual files reported on failure qualify for delivery and require reconciliation", () => {
+  const item = publicTask(failedFileResult(91, ["src/actual-change.js"]));
+  assert.equal(item.reconciliation.status, "required");
+  const html = assertDeliveryWithoutVerification(item);
+  const development = stageText(html, "开发");
+  assert.match(development, /failed|失败/);
+  assert.match(development, /src\/actual-change\.js/);
+  assert.match(development, /(?:人工|需要|待).*核对/);
+  assert.match(stageText(html, "独立 QA / Review"), /执行结果自报检查.*partial/);
+});
+
+test("a validated action proposal without PR or result qualifies for delivery", () => {
+  const item = publicTask(formalAction(92));
+  assert.equal(item.proposal.kind, "action");
+  assert.equal(item.result, undefined);
+  const html = assertDeliveryWithoutVerification(item);
+  assert.match(stageText(html, "开发"), /登记待跟进问题/);
+  assert.match(stageText(html, "开发"), /尚无执行回执/);
+});
+
+test("a validated issue-created receipt displays its issue even without PR or commit", () => {
+  const complete = publicTask(formalAction(93, true));
+  const sparse = structuredClone(complete);
+  delete sparse.proposal;
+  delete sparse.evidence;
+  for (const item of [complete, sparse]) {
+    const html = assertDeliveryWithoutVerification(item);
+    const development = stageText(html, "开发");
+    assert.match(development, /issue-created|已创建(?:Issue|议题|工单)/i);
+    assert.match(development, /(?:Issue|议题|工单|问题)[^#\d]{0,30}#?42\b/i);
+  }
+});
+
+test("the receipt expansion preserves scope and excludes empty side effects", () => {
+  const empty = publicTask(failedFileResult(94, []));
+  const foreignFailure = failedFileResult(95, ["src/foreign.js"]);
+  const foreignAction = formalAction(96, true);
+  for (const entry of [foreignFailure, foreignAction])
+    entry.projectScope = JSON.stringify(["other", "qa/console"]);
+  const excluded = [empty, publicTask(foreignFailure), publicTask(foreignAction)];
+  assert.match(recordText(render(excluded)), /当前项目暂无交付记录/);
+  const anchor = verified(97);
+  const html = render([anchor, ...excluded]);
+  assert.ok(listed(html, anchor));
+  for (const item of excluded) assert.ok(!listed(html, item));
 });
 
 function searchTasks() {

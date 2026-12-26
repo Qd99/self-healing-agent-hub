@@ -1,5 +1,5 @@
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
-const prNumber = (value) => Number.isSafeInteger(value) && value > 0;
+const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 
@@ -26,7 +26,7 @@ function currentTarget(entry) {
 
 export const targetFields = [
   ["repo", "仓库", nonempty],
-  ["prNumber", "PR", prNumber],
+  ["prNumber", "PR", positiveInteger],
   ["headCommitSha", "Head SHA", gitSha],
   ["baseCommitSha", "Base SHA", gitSha],
   ["expectedTreeSha", "Tree SHA", gitSha],
@@ -35,19 +35,25 @@ export const targetFields = [
   ["policyHash", "冻结策略哈希", digest],
 ];
 
-function hasDelivery(entry) {
+function deliveryActivity(entry) {
   const { proposal, result, verification } = entry;
-  const codeProposal = nonempty(proposal?.id) && (
+  const changes = result?.changes;
+  const files = Array.isArray(changes?.files) ? changes.files.filter(nonempty) : [];
+  const issue = positiveInteger(changes?.issue) ? changes.issue : null;
+  const hasProposal = nonempty(proposal?.id) && (
     proposal.kind === "code-change" ||
+    (proposal.kind === "action" && digest(proposal.contentHash)) ||
     (proposal.kind == null && (proposal.candidate || entry.diff?.length))
   );
   return (
-    codeProposal ||
-    prNumber(result?.changes?.pr) ||
-    nonempty(result?.changes?.commit) ||
+    hasProposal ||
+    files.length ||
+    issue !== null ||
+    positiveInteger(changes?.pr) ||
+    nonempty(changes?.commit) ||
     nonempty(verification?.status) ||
     nonempty(verification?.provider)
-  );
+  ) ? { files, issue } : null;
 }
 
 function plausibleTime(checkedAt, entry, generatedAt) {
@@ -106,22 +112,24 @@ export function deliveryList(snapshot, { deliveryQuery = "", deliveryStatus = "a
   const rows = [];
   let total = 0;
   for (const entry of snapshot.tasks ?? []) {
-    if (!scope || entry.deliveryBinding?.projectScope !== scope || !hasDelivery(entry)) continue;
+    if (!scope || entry.deliveryBinding?.projectScope !== scope) continue;
+    const activity = deliveryActivity(entry);
+    if (!activity) continue;
     total++;
     const target = currentTarget(entry);
     const ci = verificationState(entry, target, snapshot.generatedAt);
     if (deliveryStatus !== "all" && deliveryStatus !== ci.state) continue;
-    if (prNumber(queryPr)) {
+    if (positiveInteger(queryPr)) {
       if (target.prNumber !== queryPr) continue;
     } else if (query) {
       const fields = [
         entry.title, entry.task.id, target.repo,
-        prNumber(target.prNumber) ? "#" + target.prNumber : "",
+        positiveInteger(target.prNumber) ? "#" + target.prNumber : "",
         target.headCommitSha, target.baseCommitSha, target.expectedTreeSha, target.proposalHash,
       ];
       if (!fields.some((value) => nonempty(value) && value.toLowerCase().includes(query))) continue;
     }
-    rows.push({ entry, target, ci });
+    rows.push({ entry, target, ci, activity });
   }
   return { total, rows };
 }

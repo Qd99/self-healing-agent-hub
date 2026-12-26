@@ -38,7 +38,7 @@ function requirement(entry, taskHref) {
   ]);
 }
 
-function development({ entry, target }) {
+function development({ entry, target, activity }) {
   return properties([
     ["候选摘要", text(entry.proposal?.summary)],
     ["候选 ID", text(target.proposalId)],
@@ -47,6 +47,9 @@ function development({ entry, target }) {
     ["执行器结果", text(entry.result?.action, "尚无执行回执")],
     ["执行器记录的提交", text(target.headCommitSha)],
     ["执行器记录的 PR", text(target.prNumber)],
+    ...(activity.issue !== null ? [["执行器记录的 Issue", "#" + text(activity.issue)]] : []),
+    ...(activity.files.length ? [["执行器报告的文件", text(activity.files.join("、"))]] : []),
+    ...(entry.reconciliation?.status === "required" ? [["外部操作", "待人工核对"]] : []),
   ]);
 }
 
