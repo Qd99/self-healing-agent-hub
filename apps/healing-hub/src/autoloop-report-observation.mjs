@@ -384,6 +384,7 @@ export function createReportObservation(observer, { store, loadConfig, now, audi
     if (checkStorage) await checkStorage();
     if (closed) return;
     if (maintenance) await maintain();
+    runningMaintenance = false;
     if (closed || !observer || !observeReports) return;
     const active = controller = new AbortController();
     const { signal } = active;

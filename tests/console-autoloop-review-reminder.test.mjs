@@ -618,3 +618,63 @@ for (const failFirstWrite of [false, true]) {
     }
   });
 }
+
+test("explicit reminder requests coalesce before the scan and share one local follow-up after the scan", async (t) => {
+  const { createReportObservation } = await import("../apps/healing-hub/src/autoloop-report-observation.mjs");
+  const { scanDocumentReviewReminders } = await import("../apps/healing-hub/src/autoloop-dispatch.mjs");
+  for (const phase of ["before-scan", "after-scan"]) {
+    const id = randomUUID(), binding = { projectScope: scope(), sourceId, expectedRule,
+      engineInstanceId: randomUUID(), generation: 1, ruleDigest: "a".repeat(64) };
+    const entered = gate(), release = gate();
+    let time = instant + due - 1, scans = 0, reads = 0;
+    let state = { tasks: [{
+      projectScope: scope(), task: { id, type: "doc-outdated", payload: { repo: project.repo } },
+      status: { status: "failed" }, reconciliation: { status: "required", updatedAt: iso(), reason: "synthetic" },
+      documentReviewReminder: marker(),
+    }], activity: [] };
+    const store = {
+      async hasPersistedState() {
+        if (phase === "before-scan" && scans === 0) { entered.resolve(); await release.promise; }
+        return true;
+      },
+      async transact(operation) {
+        const next = structuredClone(state), outcome = await operation(next);
+        if (outcome.changed) state = next;
+        return { value: outcome.value, state: structuredClone(state) };
+      },
+    };
+    const scheduler = createReportObservation({
+      binding, attest: async () => ({ ...binding }),
+      read: async (path) => {
+        assert.equal(path, "/healthz"); reads++;
+        if (phase === "after-scan" && reads === 1) { entered.resolve(); await release.promise; }
+        return { ok: true, commit: "a".repeat(40) };
+      },
+    }, {
+      store, loadConfig: async () => ({ project }), now: () => new Date(time),
+      audit: (s, action, message, identity, at, taskId, level) =>
+        s.activity.unshift({ action, message, actor: identity.name, at, taskId, level }),
+      scanDocumentReviewReminders(...args) { scans++; return scanDocumentReviewReminders(...args); },
+    });
+    try {
+      const first = scheduler.tick();
+      await entered.promise;
+      assert.equal(scans, phase === "before-scan" ? 0 : 1);
+      assert.deepEqual(warnings(state), []);
+      time = instant + due;
+      const manual = Array.from({ length: 2 }, () => scheduler.tick().then(() => warnings(state).length));
+      release.resolve();
+      const [, ...served] = await Promise.all([first, ...manual]);
+      const actual = { scans, reads, served, warnings: warnings(state).length };
+      t.diagnostic(phase + ": " + JSON.stringify(actual));
+      assert.deepEqual(actual, {
+        scans: phase === "before-scan" ? 1 : 2, reads: 1, served: [1, 1], warnings: 1,
+      });
+      checkWarning(warnings(state)[0], id, due);
+      assert.deepEqual(find(state, id).documentReviewReminder, marker(0, due));
+    } finally {
+      release.resolve();
+      await scheduler.close();
+    }
+  }
+});
