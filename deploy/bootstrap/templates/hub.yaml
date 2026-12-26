@@ -15,12 +15,12 @@ metadata:
   namespace: healing-hub-test
 spec:
   hard:
-    pods: "1"
+    pods: {{ if .Values.snapshot }}"2"{{ else }}"1"{{ end }}
     requests.cpu: 100m
     requests.memory: 128Mi
-    limits.cpu: 300m
-    limits.memory: 256Mi
-    services: "0"
+    limits.cpu: 400m
+    limits.memory: 352Mi
+    services: {{ if .Values.snapshot }}"1"{{ else }}"0"{{ end }}
     persistentvolumeclaims: "0"
 ---
 apiVersion: networking.k8s.io/v1
@@ -40,7 +40,11 @@ metadata:
 spec:
   description: Isolated Hub test only
   sourceRepos:
+    {{- if .Values.snapshot }}
+    - http://hub-chart.healing-hub-test.svc:8080
+    {{- else }}
     - https://github.com/Qd99/self-healing-agent-hub.git
+    {{- end }}
   destinations:
     - namespace: healing-hub-test
       server: https://kubernetes.default.svc
@@ -57,9 +61,18 @@ metadata:
 spec:
   project: healing-hub
   source:
+    {{- if .Values.snapshot }}
+    {{- if or (ne .Values.snapshot (trunc 12 .Values.revision)) (not (regexMatch "^[a-f0-9]{64}$" .Values.chartDigest)) }}
+    {{- fail "Snapshot revision or digest mismatch" }}
+    {{- end }}
+    repoURL: http://hub-chart.healing-hub-test.svc:8080
+    chart: hub-preview
+    targetRevision: "0.1.0-g{{ .Values.snapshot }}"
+    {{- else }}
     repoURL: https://github.com/Qd99/self-healing-agent-hub.git
     path: deploy/test
     targetRevision: {{ .Values.revision | quote }}
+    {{- end }}
   destination:
     server: https://kubernetes.default.svc
     namespace: healing-hub-test
@@ -69,6 +82,8 @@ spec:
       selfHeal: false
     syncOptions:
       - FailOnSharedResource=true
+      - ServerSideApply=true
+      - DisableClientSideApplyMigration=true
     retry:
       limit: 2
   revisionHistoryLimit: 3
