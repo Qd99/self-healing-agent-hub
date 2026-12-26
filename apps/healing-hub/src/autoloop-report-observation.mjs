@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { invalid, UUID } from "./console-domain.mjs";
 import { projectOf } from "./workbench-records.mjs";
 
@@ -22,6 +22,12 @@ const keys = (value, expected) => !!value && typeof value === "object" &&
   expected.every((key) => Object.hasOwn(value, key));
 const validCommit = (value) => typeof value === "string" && /^(?:dev|[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const validRuns = (value) => keys(value, runStates) && runStates.every((state) => nonnegative(value[state]));
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const validDigest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const canonicalTime = (value) => timestamp(value) && new Date(value).toISOString() === value;
+const receiptIdFor = (eventId, taskId) => "hub-report:" + sha256(JSON.stringify([eventId, taskId]));
+const conclusionFor = (outdatedCount) => outdatedCount ? "outdated" : "up-to-date";
+export const reportRunKey = (mapping, runId) => JSON.stringify([mapping.engineInstanceId, runId]);
 
 function validScope(scope) {
   if (typeof scope !== "string") return false;
@@ -38,8 +44,7 @@ function validBinding(binding) {
   return keys(binding, bindingKeys) && validScope(binding.projectScope) &&
     typeof binding.sourceId === "string" && /^[a-z][a-z0-9-]*$/.test(binding.sourceId) &&
     nonempty(binding.expectedRule) && uuid(binding.engineInstanceId) &&
-    positive(binding.generation) && typeof binding.ruleDigest === "string" &&
-    /^[a-f0-9]{64}$/.test(binding.ruleDigest);
+    positive(binding.generation) && validDigest(binding.ruleDigest);
 }
 
 export function sameReportBinding(actual, expected) {
@@ -96,6 +101,21 @@ function validateRecord(record, validValue) {
   if (result?.reason === null && result.at !== lastSuccess?.at) invalid();
 }
 
+function validateTerminal(mapping) {
+  const receipt = mapping.terminal;
+  const observed = mapping.observation;
+  if (!keys(receipt, ["schemaVersion", "receiptId", "sourceRunId", "sourceFinishedAt",
+      "conclusion", "checkedCount", "outdatedCount", "evidenceSha256", "observedAt"]) ||
+      receipt.schemaVersion !== 1 || receipt.receiptId !== receiptIdFor(mapping.eventId, mapping.taskId) ||
+      !positive(receipt.sourceRunId) || !canonicalTime(receipt.sourceFinishedAt) ||
+      !positive(receipt.checkedCount) || !nonnegative(receipt.outdatedCount) ||
+      receipt.outdatedCount > receipt.checkedCount || receipt.conclusion !== conclusionFor(receipt.outdatedCount) ||
+      !validDigest(receipt.evidenceSha256) || !canonicalTime(receipt.observedAt) ||
+      observed?.result?.reason !== null || observed.result.id !== observed.attempt.id ||
+      observed.result.at !== receipt.observedAt || observed.lastSuccess?.at !== receipt.observedAt ||
+      !runStates.every((state) => observed.lastSuccess.value[state] === (state === "done" ? 1 : 0))) invalid();
+}
+
 export function validateReportObservation(mapping) {
   const binding = Object.fromEntries(bindingKeys.map((key) => [key, mapping[key]]));
   if (!validBinding(binding)) invalid();
@@ -103,6 +123,7 @@ export function validateReportObservation(mapping) {
     if (!positive(mapping.sourceSeq)) invalid();
     validateRecord(mapping.observation, validRuns);
   }
+  if (mapping.mappingStatus === "completed") validateTerminal(mapping);
 }
 
 export function validateReportHealth(state) {
@@ -148,6 +169,43 @@ function checkedOutcome(raw, seq, expectedRule) {
   return counts;
 }
 
+// Native Result.events links only newly emitted events of this run. No free
+// text, run status alone or receipt from a different original event is proof.
+function checkedReceipt(raw, item) {
+  if (raw.runs.length !== 1) return null;
+  const [run] = raw.runs;
+  if (run.state !== "done" || run.error !== null || !canonicalTime(run.finishedAt) ||
+      !Array.isArray(run.events) || run.events.length !== 1) return null;
+  const [event] = run.events;
+  const receiptId = receiptIdFor(item.eventId, item.taskId);
+  if (!event || event.id !== receiptId || event.type !== "hub.doc-report.receipt.v1" ||
+      event.subject !== item.taskId || typeof event.detail !== "string" || [...event.detail].length > 4000)
+    return null;
+  let detail;
+  try { detail = JSON.parse(event.detail); } catch { return null; }
+  if (!keys(detail, ["schemaVersion", "eventId", "taskId", "conclusion", "documents"]) ||
+      detail.schemaVersion !== 1 || detail.eventId !== item.eventId || detail.taskId !== item.taskId ||
+      !Array.isArray(detail.documents) || !detail.documents.length) return null;
+  for (const [index, doc] of detail.documents.entries()) {
+    if (!keys(doc, ["documentIdSha256", "contentSha256", "outdated"]) ||
+        !validDigest(doc.documentIdSha256) || !validDigest(doc.contentSha256) ||
+        typeof doc.outdated !== "boolean" ||
+        (index > 0 && detail.documents[index - 1].documentIdSha256 >= doc.documentIdSha256))
+      return null;
+  }
+  const documents = detail.documents.map(({ documentIdSha256, contentSha256, outdated }) => ({
+    documentIdSha256, contentSha256, outdated,
+  }));
+  const outdatedCount = documents.filter((doc) => doc.outdated).length;
+  const conclusion = conclusionFor(outdatedCount);
+  const canonical = { schemaVersion: 1, eventId: item.eventId, taskId: item.taskId, conclusion, documents };
+  if (event.detail !== JSON.stringify(canonical)) return null;
+  return {
+    schemaVersion: 1, receiptId, sourceRunId: run.run, sourceFinishedAt: run.finishedAt,
+    conclusion, checkedCount: documents.length, outdatedCount, evidenceSha256: sha256(JSON.stringify(documents)),
+  };
+}
+
 async function readOne(observer, item, signal) {
   try {
     if (signal.aborted) return { reason: "connection" };
@@ -156,7 +214,10 @@ async function readOne(observer, item, signal) {
     const value = item.seq === null
       ? (raw?.ok === true && validCommit(raw.commit) ? raw.commit : null)
       : checkedOutcome(raw, item.seq, observer.binding.expectedRule);
-    return value === null ? { reason: "response" } : { reason: null, value };
+    return value === null ? { reason: "response" } : {
+      reason: null, value,
+      ...(item.seq === null ? {} : { receipt: checkedReceipt(raw, item) }),
+    };
   } catch {
     return { reason: "connection" };
   }
@@ -210,10 +271,28 @@ function reportView(mapping, binding, time) {
       rollback ? "本地时钟回退，观察时间未确认。" :
       result?.reason ? reasons[result.reason] : mapping.sourceSeq === null ? "未确认收件序号。" : null,
     runs: result?.reason === "binding" || rollback ? null : success?.value ?? null,
+    ...(mapping.terminal ? { receipt: mapping.terminal } : {}),
   };
 }
 
-export function createReportObservation(observer, { store, loadConfig, now }) {
+function completeReport(state, entry, receipt, time, audit) {
+  const mapping = entry.engineDispatch;
+  if (!receipt || mapping.mappingStatus !== "received" || entry.reconciliation) return;
+  const runKey = reportRunKey(mapping, receipt.sourceRunId);
+  if (state.tasks.some((row) => row.engineDispatch?.terminal &&
+      reportRunKey(row.engineDispatch, row.engineDispatch.terminal.sourceRunId) === runKey)) return;
+  const at = time.toISOString();
+  mapping.terminal = { ...receipt, observedAt: at };
+  mapping.mappingStatus = "completed";
+  const message = "已核验只读文档报告。此回执不代表代码变更或部署通过。";
+  entry.status = { ...entry.status, status: "completed", progress: 100, completedAt: at, message };
+  entry.executionPhase = "done";
+  entry.revision += 1;
+  audit(state, "autoloop-report-completed", message, { name: "管理服务" }, at, entry.task.id);
+  state.activity[0].projectScope = mapping.projectScope;
+}
+
+export function createReportObservation(observer, { store, loadConfig, now, audit }) {
   const binding = observer?.binding;
   let running, controller, timer, closed = false;
   async function currentProject() {
@@ -239,11 +318,11 @@ export function createReportObservation(observer, { store, loadConfig, now }) {
       }
       for (const entry of state.tasks) {
         const mapping = entry.engineDispatch;
-        if (!boundMapping(mapping, binding) || !positive(mapping.sourceSeq)) continue;
+        if (!boundMapping(mapping, binding) || !positive(mapping.sourceSeq) || mapping.mappingStatus === "completed") continue;
         const next = reserve(mapping.observation, time, eventPeriod);
         if (!next) continue;
         mapping.observation = next;
-        items.push({ seq: mapping.sourceSeq, dispatchId: mapping.dispatchId,
+        items.push({ seq: mapping.sourceSeq, dispatchId: mapping.dispatchId, eventId: mapping.eventId,
           taskId: mapping.taskId, taskAttempt: mapping.attempt, attempt: next.attempt });
       }
       return { changed: items.length > 0, value: items };
@@ -259,17 +338,22 @@ export function createReportObservation(observer, { store, loadConfig, now }) {
       const time = now();
       let changed = false;
       for (const [index, item] of items.entries()) {
-        let record;
+        let record, entry;
         if (item.seq === null) {
           const health = state.autoloopReportHealth;
           if (sameReportBinding(health?.binding, binding)) record = health.observation;
         } else {
-          const mapping = state.tasks.find((entry) => entry.task.id === item.taskId)?.engineDispatch;
-          if (boundMapping(mapping, binding) && mapping.dispatchId === item.dispatchId &&
+          entry = state.tasks.find((row) => row.task.id === item.taskId);
+          const mapping = entry?.engineDispatch;
+          if (boundMapping(mapping, binding) && mapping.mappingStatus !== "completed" &&
+              mapping.dispatchId === item.dispatchId && mapping.eventId === item.eventId &&
               mapping.attempt === item.taskAttempt && mapping.sourceSeq === item.seq)
             record = mapping.observation;
         }
-        changed = accept(record, item.attempt, results[index], time) || changed;
+        if (accept(record, item.attempt, results[index], time)) {
+          changed = true;
+          if (entry) completeReport(state, entry, results[index].receipt, time, audit);
+        }
       }
       return { changed };
     });
