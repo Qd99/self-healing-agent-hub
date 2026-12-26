@@ -12,7 +12,7 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
   const advanced=service.advanced;
   const external=createAdvancedExternal({service,env,fetchImpl,clock});
   const machineRoutes=new Set(["/advanced/otlp/v1/traces","/advanced/runner/claim","/advanced/runner/complete","/advanced/runner/abort","/advanced/runner/status","/advanced/runner/test-retention"]);
-  const managerRoutes=new Set(["/advanced/profiles","/advanced/trace","/advanced/jobs","/advanced/job","/advanced/evidence","/advanced/effects","/advanced/samples","/advanced/alerts","/advanced/enqueue","/advanced/zentao-sync","/advanced/zentao-bug","/advanced/zentao-retest","/advanced/radar-register","/advanced/reconcile-job","/advanced/cancel-job","/advanced/reconcile-effect"]);
+  const managerRoutes=new Set(["/advanced/profiles","/advanced/trace","/advanced/jobs","/advanced/job","/advanced/evidence","/advanced/effects","/advanced/samples","/advanced/alerts","/advanced/trace-quality/merged","/advanced/enqueue","/advanced/zentao-sync","/advanced/zentao-bug","/advanced/zentao-retest","/advanced/radar-register","/advanced/reconcile-job","/advanced/cancel-job","/advanced/reconcile-effect"]);
   return {
     async machine(route,req,res){
       if(!machineRoutes.has(route))return false;
@@ -44,13 +44,6 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
         json(res,200,await service.traceQuality.read(await service.advancedProject(),id??undefined));
         return true;
       }
-      if(route==="/advanced/trace-quality/merged"){
-        requireMethod(req,"POST");
-        auth.assertWrite(req,identity);
-        const body=await readBody(req);
-        json(res,200,await service.traceQuality.merged(await service.advancedProject(),body,identity.actor));
-        return true;
-      }
       if(route==="/advanced/test-retention"){
         requireMethod(req,"GET");
         req.resume();
@@ -68,7 +61,7 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
       if(!managerRoutes.has(route))return false;
       const p=new URL(req.url,"http://localhost").searchParams,project=await service.advancedProject();
       let value;
-      if(["/advanced/enqueue","/advanced/zentao-sync","/advanced/zentao-bug","/advanced/zentao-retest","/advanced/radar-register","/advanced/reconcile-job","/advanced/cancel-job","/advanced/reconcile-effect"].includes(route)){
+      if(["/advanced/trace-quality/merged","/advanced/enqueue","/advanced/zentao-sync","/advanced/zentao-bug","/advanced/zentao-retest","/advanced/radar-register","/advanced/reconcile-job","/advanced/cancel-job","/advanced/reconcile-effect"].includes(route)){
         requireMethod(req,"POST");auth.assertWrite(req,identity);
         const body=await readBody(req);
         if(!advanced.enabled)throw new HealingError(403,"ADVANCED_DISABLED","高级工作区未启用。");
@@ -76,7 +69,8 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
         if(current.storage?.status==="read-only"&&!route.startsWith("/advanced/reconcile-")&&route!=="/advanced/cancel-job")throw new HealingError(503,"STORE_READ_ONLY","主任务存储只读，暂停高级工作区新操作。");
         const latest=await service.advancedProject();
         if(latest.id!==project.id||latest.repo!==project.repo)throw new HealingError(409,"ADVANCED_CONFLICT","当前项目已变化。");
-        if(route==="/advanced/enqueue")value=await service.enqueueAdvanced(body);
+        if(route==="/advanced/trace-quality/merged")value=await service.traceQuality.merged(project,body,identity.actor);
+        else if(route==="/advanced/enqueue")value=await service.enqueueAdvanced(body);
         else if(route==="/advanced/zentao-sync")value=await external.syncCase(project,body);
         else if(route==="/advanced/zentao-bug")value=await external.linkBug(project,body);
         else if(route==="/advanced/zentao-retest")value=await external.retest(project,body);

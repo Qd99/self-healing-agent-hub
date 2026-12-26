@@ -18,14 +18,16 @@ const modelStep = ({ stage }) => stage === "model" || stage === "model-usage";
 
 function failedStage(run) {
   if (run.truncated || run.usage || run.steps.some(modelStep)) return;
-  // Worker reports an interrupted tool as tool/start followed by worker/error.
+  // Baseline processes may return normally but fail to reproduce the CI error.
   const step = run.steps.findLast(
     ({ stage }) => stage !== "worker" && stage !== "worker-resource",
   );
   if (
     step &&
     (step.state === "error" ||
-      (step.state === "start" && run.result === "failed")) &&
+      (run.result === "failed" &&
+        (step.state === "start" ||
+          (step.stage === "baseline-checks" && step.state === "returned")))) &&
     ["base-check", "checkout", "prepare", "baseline-checks"].includes(
       step.stage,
     )
@@ -33,22 +35,104 @@ function failedStage(run) {
     return step.stage;
 }
 
-function coversFailure(state, task, run) {
+const groupFor = ({ scope, taskType, phase }, model) =>
+  digest([scope, taskType, phase, model]);
+
+const windowKey = (run) => run.group + ":" + run.policyId;
+
+function indexLedger(state, batch) {
+  const latest = new Map(state.tasks.map((task) => [task.group, task]));
+  const policies = new Set(state.policies.map((row) => row.id));
+  const runs = new Map();
+  const windows = new Map();
+  for (const run of batch) {
+    const key = windowKey(run);
+    if (!windows.has(key)) windows.set(key, { times: new Set(), rows: [] });
+    windows.get(key).times.add(Date.parse(run.at));
+  }
+  for (const run of state.runs) {
+    runs.set(run.id, run);
+    const window = windows.get(windowKey(run));
+    if (!window) continue;
+    // A monitoring task can close mid-batch. Its entire history then predates closure.
+    const last = latest.get(run.group);
+    if (
+      !last ||
+      (last.status === "closed" && run.sequence > last.closedSequence)
+    )
+      window.rows.push(run);
+  }
+  return { latest, policies, runs, windows };
+}
+
+// Receipt order determines which runs are visible, but clocks can move back.
+// A Fenwick tree counts contributions to the batch's sorted window ends.
+// A run at t contributes to every end <= t + windowMs, including ties.
+function windowStats(window, policy) {
+  const ends = [...window.times].sort((a, b) => a - b);
+  const buckets = ends.map(() => ({
+    samples: 0,
+    failures: 0,
+    scored: 0,
+    sum: 0,
+  }));
+  function upperBound(time) {
+    let lo = 0,
+      hi = ends.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (ends[mid] <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function add(row, at) {
+    const end = upperBound(at + policy.windowMs);
+    for (let i = end; i > 0; i -= i & -i) {
+      const bucket = buckets[i - 1];
+      bucket.samples++;
+      if (row.result === "failed") bucket.failures++;
+      if (row.score !== null) {
+        bucket.scored++;
+        bucket.sum += row.score;
+      }
+    }
+  }
+  for (const row of window.rows) add(row, Date.parse(row.at));
+  return (run, now) => {
+    window.rows.push(run);
+    add(run, now);
+    let samples = 0,
+      failures = 0,
+      scored = 0,
+      sum = 0;
+    for (let i = upperBound(now); i > 0 && i <= ends.length; i += i & -i) {
+      const bucket = buckets[i - 1];
+      samples += bucket.samples;
+      failures += bucket.failures;
+      scored += bucket.scored;
+      sum += bucket.sum;
+    }
+    return { samples, failures, scored, average: scored ? sum / scored : null };
+  };
+}
+
+function coversFailure(index, task, run) {
   const modelIndex = run.steps.findIndex(modelStep);
   return task.evidence.every(({ runId }) => {
-    const stage = failedStage(state.runs.findLast((row) => row.id === runId));
+    const stage = failedStage(index.runs.get(runId));
     if (!stage) return run.group === task.group;
-    const index = run.steps.findLastIndex((step) => step.stage === stage);
+    const position = run.steps.findLastIndex((step) => step.stage === stage);
     return (
-      index >= 0 &&
-      run.steps[index].state === "returned" &&
-      (modelIndex < 0 || index < modelIndex) &&
+      position >= 0 &&
+      run.steps[position].state === "returned" &&
+      (modelIndex < 0 || position < modelIndex) &&
       !run.steps.some((step) => step.stage === stage && step.state === "error")
     );
   });
 }
 
-function recover(state, last, run, policy) {
+function recover(state, index, last, run, policy) {
   const now = Date.parse(run.at);
   const healthy =
     run.score !== null &&
@@ -58,7 +142,7 @@ function recover(state, last, run, policy) {
   if (
     last.model === null &&
     (healthy || last.group !== run.group) &&
-    !coversFailure(state, last, run)
+    !coversFailure(index, last, run)
   )
     return;
   if (!healthy) {
@@ -91,49 +175,36 @@ function recover(state, last, run, policy) {
   }
 }
 
-function advance(state, run, policy) {
-  const last = state.tasks.findLast((task) => task.group === run.group);
+function advance(state, index, run, policy) {
+  const last = index.latest.get(run.group);
   const now = Date.parse(run.at);
   if (run.model !== null) {
-    const pending = state.tasks.findLast(
-      (task) =>
-        task.model === null &&
-        task.status === "monitoring" &&
-        task.scope === run.scope &&
-        task.taskType === run.taskType &&
-        task.phase === run.phase,
-    );
-    if (pending) recover(state, pending, run, policy);
+    const pending = index.latest.get(groupFor(run, null));
+    if (pending?.status === "monitoring")
+      recover(state, index, pending, run, policy);
   }
   if (last && last.status !== "closed") {
-    recover(state, last, run, policy);
+    recover(state, index, last, run, policy);
     return;
   }
-  const rows = state.runs.filter(
-    (row) =>
-      row.group === run.group &&
-      row.policyId === run.policyId &&
-      Date.parse(row.at) >= now - policy.windowMs &&
-      (!last || row.sequence > last.closedSequence),
-  );
-  const failures = rows.filter((row) => row.result === "failed");
-  const scored = rows.filter((row) => row.score !== null);
-  const average = scored.length
-    ? scored.reduce((sum, row) => sum + row.score, 0) / scored.length
-    : null;
-  const clustered = failures.length >= policy.failureCount;
-  if (
-    !clustered &&
-    !(scored.length >= policy.minRuns && average < policy.minScore)
-  )
+  const window = index.windows.get(windowKey(run));
+  window.include ??= windowStats(window, policy);
+  const { samples, failures, scored, average } = window.include(run, now);
+  const clustered = failures >= policy.failureCount;
+  if (!clustered && !(scored >= policy.minRuns && average < policy.minScore))
     return;
   if (last && now - Date.parse(last.closedAt) < policy.cooldownMs) {
     audit(state, run, "cooldown", { taskId: last.id, runId: run.id });
     return;
   }
-  const representative = clustered
-    ? failures
-    : scored.filter((row) => row.score < policy.minScore);
+  // Evidence is only needed once, when this group opens a task.
+  const representative = window.rows.filter(
+    (row) =>
+      Date.parse(row.at) >= now - policy.windowMs &&
+      (clustered
+        ? row.result === "failed"
+        : row.score !== null && row.score < policy.minScore),
+  );
   const task = {
     id: randomUUID(),
     scope: run.scope,
@@ -147,23 +218,27 @@ function advance(state, run, policy) {
     openedAt: run.at,
     trigger: clustered ? "cluster" : "score",
     average,
-    failures: failures.length,
-    samples: rows.length,
+    failures,
+    samples,
     policyId: run.policyId,
     evidence: representative.slice(-3).map(link),
   };
   state.tasks.push(task);
+  index.latest.set(task.group, task);
   audit(state, run, "opened", { taskId: task.id, runId: run.id });
 }
 
-function append(state, run, policy) {
-  if (state.runs.some((row) => row.id === run.id)) return false;
-  if (!state.policies.some((row) => row.id === run.policyId))
+function append(state, index, run, policy) {
+  if (index.runs.has(run.id)) return false;
+  index.runs.set(run.id, run);
+  if (!index.policies.has(run.policyId)) {
+    index.policies.add(run.policyId);
     state.policies.push({ id: run.policyId, policy });
+  }
   run.sequence = state.runs.length + 1;
   state.runs.push(run);
   audit(state, run, "scored", { runId: run.id, score: run.score });
-  advance(state, run, policy);
+  advance(state, index, run, policy);
   return true;
 }
 
@@ -237,7 +312,7 @@ export function createTraceQuality({ dataDir, enabled, env, clock, primary }) {
       workerId,
       phase,
       attempt: digest(leaseId).slice(0, 24),
-      group: digest([scope, taskType, phase, grade.model]),
+      group: groupFor(input, grade.model),
       at: stamp(),
       result,
       retryCount,
@@ -250,15 +325,20 @@ export function createTraceQuality({ dataDir, enabled, env, clock, primary }) {
   // merges see one committed prefix, even if a worker lost its ACK or crashed
   // between the ledger commit and cleanup. Never wait on the ledger in a
   // primary transaction.
-  async function transact(operation) {
+  async function transact(operation, direct) {
     const delivered = new Set();
     const outcome = await store.transact(async (state) => {
       const pending = (await primary?.read())?.pendingTraceScores;
+      const queued = pending?.runs ?? [];
+      const batch = direct ? [...queued, direct] : queued;
+      const index = batch.length ? indexLedger(state, batch) : null;
       let changed = false;
-      for (const run of pending?.runs ?? []) {
-        if (append(state, run, pending.policies[run.policyId])) changed = true;
+      for (const run of queued) {
+        if (append(state, index, run, pending.policies[run.policyId]))
+          changed = true;
         delivered.add(run.id);
       }
+      if (direct && append(state, index, direct, policy)) changed = true;
       const result = operation?.(state);
       return { changed: changed || result?.changed, value: result?.value };
     });
@@ -297,8 +377,7 @@ export function createTraceQuality({ dataDir, enabled, env, clock, primary }) {
     },
     async record(input) {
       requireEnabled();
-      const run = score(input);
-      await transact((state) => ({ changed: append(state, run, policy) }));
+      await transact(undefined, score(input));
     },
     async read(project, runId) {
       requireEnabled();

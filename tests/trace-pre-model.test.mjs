@@ -78,6 +78,24 @@ async function fixture(t) {
   };
 }
 
+test("baseline checks returning before a failed diagnosis still need successful baseline coverage", async (t) => {
+  const f = await fixture(t);
+  const checked = [
+    ...base,
+    step("baseline-checks", "start"),
+    step("baseline-checks", "returned"),
+  ];
+  await f.open([...checked, step("worker", "error")]);
+  await f.report([...base, ...model]);
+  f.tick(1000);
+  await f.report([...base, ...model]);
+  assert.equal((await f.read()).tasks[0].status, "monitoring");
+  await f.report([...checked, ...model]);
+  f.tick(1000);
+  await f.report([...checked, ...model]);
+  assert.equal((await f.read()).tasks[0].status, "closed");
+});
+
 test("one receipt can prove base recovery and its own model's recovery only", async (t) => {
   const f = await fixture(t);
   await f.open();
