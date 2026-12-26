@@ -1,0 +1,21 @@
+[Unit]
+Description=Check the protected Hub main branch and reconcile the approved release
+After=network-online.target healing-hub.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/healing-hub-release
+Environment=HOME=/root
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=GH_PROMPT_DISABLED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+TimeoutStartSec=25min
+TimeoutStopSec=120s
+ExecStart=/usr/bin/python3 -u /opt/healing-hub-release/release.py --live
+ExecStopPost=/usr/bin/python3 /opt/healing-hub-release/activate.py --recover

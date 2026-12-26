@@ -1,0 +1,81 @@
+"""The cluster publishes the release decision. Only the host owns live data."""
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+from source import ROOT, check
+
+NAME = "healing-hub-live"
+
+
+def kube(kind, name, ns=NAME):
+    raw = subprocess.run(["kubectl","get",kind,name,"-n",ns,"--ignore-not-found",
+                          "--request-timeout=12s","-o","json"],capture_output=True,timeout=16,check=True)
+    return json.loads(raw.stdout or b"{}")
+
+
+def chart(decision):
+    tag = f'1.0.{decision["build"]}-g{decision["sha"][:12]}' if decision else "0.0.0"
+    files={"Chart.yaml":{"apiVersion":"v2","name":"hub-release","type":"application","version":tag},
+           "templates/release.yaml":{"apiVersion":"v1","kind":"ConfigMap",
+           "metadata":{"name":"hub-approved","namespace":NAME},
+           "data":{"release.json":json.dumps(decision,sort_keys=True)}}}
+    buf=io.BytesIO()
+    with tarfile.open(fileobj=buf,mode="w") as tar:
+        for path,content in files.items():
+            raw=json.dumps(content).encode()
+            item=tarfile.TarInfo("hub-release/"+path)
+            item.size=len(raw)
+            tar.addfile(item,io.BytesIO(raw))
+    return tag,gzip.compress(buf.getvalue(),mtime=0)
+
+
+def publish(candidate,decision,dry=False):
+    bundle=ROOT/"snapshots"/candidate["sha"]/"input.tgz"
+    check(hashlib.sha256(bundle.read_bytes()).hexdigest()==candidate["sha256"],"input changed")
+    tag,raw=chart(decision)
+    values={"approved":bool(decision),"bundle":candidate["sha256"],"chartHash":hashlib.sha256(raw).hexdigest(),
+            "chartData":base64.b64encode(raw).decode(),"tag":tag}
+    if not dry:
+        deployment=kube("deployment","hub-packages")
+        meta=deployment.get("spec",{}).get("template",{}).get("metadata",{}).get("annotations",{})
+        if meta.get("hub.release/bundle")==values["bundle"] and meta.get("hub.release/chart")==values["chartHash"]:
+            return
+    with tempfile.NamedTemporaryFile(mode="w") as f:
+        json.dump(values,f)
+        f.flush()
+        cmd=[str(ROOT/"helm"),"upgrade","--install",NAME,str(ROOT/"chart"),"-n","argocd",
+             "-f",f.name,"--post-renderer",str(ROOT/"inject.py"),"--skip-crds","--history-max","4",
+             "--wait","--timeout","4m"]
+        if dry: cmd.extend(["--dry-run=server","--hide-secret"])
+        proc=subprocess.run(cmd,env=dict(os.environ,HUB_ARCHIVE=str(bundle),HUB_DIGEST=candidate["sha256"]),
+                            capture_output=True,timeout=265)
+        if proc.returncode:
+            raise RuntimeError("Helm failed: "+proc.stderr.decode(errors="replace")[:230])
+        if dry:
+            for row in proc.stdout.decode().splitlines():
+                if row.startswith(("kind:", "  namespace:", "  name:","    targetRevision:")):print(row)
+        print("Hub source release",tag,values["bundle"])
+
+
+def synced(decision):
+    app=kube("application",NAME,"argocd")
+    status=app.get("status",{})
+    sync=status.get("sync",{})
+    tag,_=chart(decision)
+    spec=app.get("spec",{})
+    source={"chart":"hub-release","repoURL":"http://hub-packages.healing-hub-live.svc:8080","targetRevision":tag}
+    dest={"namespace":NAME,"server":"https://kubernetes.default.svc"}
+    if (spec.get("project")!=NAME or spec.get("source")!=source or spec.get("destination")!=dest
+       or sync.get("comparedTo")!={"source":source,"destination":dest}
+       or status.get("operationState",{}).get("syncResult",{}).get("revision")!=tag
+       or sync.get("status")!="Synced"
+       or sync.get("revision")!=tag or status.get("health",{}).get("status")!="Healthy"
+       or status.get("operationState",{}).get("phase")!="Succeeded"):return False
+    cm=kube("configmap","hub-approved")
+    return json.loads(cm.get("data",{}).get("release.json","null"))==decision

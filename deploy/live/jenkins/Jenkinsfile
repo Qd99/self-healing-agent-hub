@@ -1,0 +1,132 @@
+if (env.JOB_NAME != 'healing-hub-release') {
+    error 'Only healing-hub-release is allowed'
+}
+
+timeout(time: 10, unit: 'MINUTES') {
+    podTemplate(inheritFrom: '', podRetention: never(), activeDeadlineSeconds: 600,
+        workspaceVolume: emptyDirWorkspaceVolume(memory: false), yaml: '''
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    healing-hub-job: release
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: jnlp
+      image: docker.io/jenkins/inbound-agent:3391.va_37fa_a_305d6d-1-jdk25
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 128Mi}
+        limits: {cpu: 500m, memory: 512Mi, ephemeral-storage: 512Mi}
+    - name: hub
+      image: docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+      command: [sleep]
+      args: ["600"]
+      workingDir: /home/jenkins/agent
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources:
+        requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi}
+        limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi}
+''') {
+        node(POD_LABEL) {
+            container('hub') {
+                stage('Verify runtime and smoke test Hub') {
+                    sh '''#!/bin/sh
+set -eu
+umask 077
+env -i PATH="$PATH" SOURCE_SHA="$SOURCE_SHA" TREE_SHA="$TREE_SHA" BUNDLE_SHA="$BUNDLE_SHA" node --input-type=module <<'VERIFY'
+import { createHash } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+
+for (const [key, size] of [['SOURCE_SHA', 40], ['TREE_SHA', 40], ['BUNDLE_SHA', 64]]) {
+  const value = process.env[key]
+  if (value.length !== size || /[^a-f0-9]/i.test(value)) throw Error('Invalid ' + key)
+}
+const response = await fetch('http://hub-packages.healing-hub-live.svc:8080/runtime.tgz', {
+  redirect: 'error', signal: AbortSignal.timeout(30000)
+})
+if (response.status !== 200) throw Error('Package HTTP ' + response.status)
+const bytes = Buffer.from(await response.arrayBuffer())
+const digest = createHash('sha256').update(bytes).digest('hex')
+if (digest !== process.env.BUNDLE_SHA.toLowerCase()) throw Error('SHA-256 mismatch')
+writeFileSync('runtime.tgz', bytes, { flag: 'wx' })
+
+// Reject unsafe names and links before extracting even a correctly hashed archive.
+function list(flags) {
+  return execFileSync('tar', [flags, 'runtime.tgz'], { encoding: 'utf8' }).trimEnd().split('\\n')
+}
+const paths = list('-tzf')
+const entries = list('-tvzf')
+if (paths.length !== entries.length || paths.some((path, i) =>
+  !/^[a-zA-Z0-9_./-]+$/.test(path) || path.startsWith('/') || path.split('/').includes('..') ||
+  !/^[-d]/.test(entries[i]) || !entries[i].endsWith(path) || entries[i].includes(' link to '))) {
+  throw Error('Unsafe runtime entry')
+}
+mkdirSync('runtime')
+execFileSync('tar', ['-xzf', 'runtime.tgz', '-C', 'runtime'])
+VERIFY
+
+(
+  cd runtime
+  env -i PATH="$PATH" HOME="$PWD" node --input-type=module <<'SMOKE'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { cp, readFile } from 'node:fs/promises'
+import { createConsoleServer } from './apps/healing-hub/src/console-server.mjs'
+import { validateResponse } from './packages/contract/src/validate.mjs'
+
+// The runtime omits scripts/build-console.mjs. Its live build copies public unchanged.
+await cp('apps/console/public', 'dist', { recursive: true, force: false, errorOnExist: true })
+const html = await readFile('dist/index.html', 'utf8')
+assert.ok(html.includes('name="console-default-mode" content="live"'), 'Expected live UI')
+const server = createConsoleServer({ publicDir: 'dist' })
+server.listen(0, '127.0.0.1')
+await once(server, 'listening')
+try {
+  async function get(path) {
+    const reply = await fetch('http://127.0.0.1:' + server.address().port + path, {
+      redirect: 'error', signal: AbortSignal.timeout(10000)
+    })
+    assert.equal(reply.status, 200, path)
+    console.log(path, reply.status)
+    return reply
+  }
+  assert.equal(await (await get('/')).text(), html)
+  validateResponse('snapshotRead', await (await get('/api/healing/snapshot')).json())
+} finally {
+  await server.shutdown()
+}
+SMOKE
+)
+
+env -i PATH="$PATH" SOURCE_SHA="$SOURCE_SHA" TREE_SHA="$TREE_SHA" BUNDLE_SHA="$BUNDLE_SHA" node <<'RELEASE'
+const fs = require('node:fs')
+const { SOURCE_SHA: sha, TREE_SHA: tree, BUNDLE_SHA } = process.env
+const sha256 = require('node:crypto').createHash('sha256').update(fs.readFileSync('runtime.tgz')).digest('hex')
+if (sha256 !== BUNDLE_SHA.toLowerCase()) throw Error('Archive changed during smoke test')
+fs.writeFileSync('release.json', JSON.stringify({ sha, tree, sha256 }), { flag: 'wx' })
+RELEASE
+'''
+                }
+                stage('Archive verified release') {
+                    archiveArtifacts artifacts: 'runtime.tgz,release.json', fingerprint: true,
+                        followSymlinks: false, allowEmptyArchive: false, onlyIfSuccessful: true
+                }
+            }
+        }
+    }
+}
