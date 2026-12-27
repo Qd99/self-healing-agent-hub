@@ -148,7 +148,8 @@ const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => typeof v === "string";
 const nonempty = (v) => text(v) && v.length > 0;
 const integer = (v) => Number.isSafeInteger(v) && v >= 0;
-const date = (v) => text(v) && Number.isFinite(Date.parse(v));
+const positiveInteger = (value) => integer(value) && value > 0;
+const boundedText = (value, limit) => text(value) && value.length <= limit;
 const one = (v, values) => values.includes(v);
 const check = (condition) => {
   if (!condition)
@@ -156,6 +157,7 @@ const check = (condition) => {
       code: "INVALID_RESPONSE",
     });
 };
+const date = (v) => text(v) && Number.isFinite(Date.parse(v));
 
 function task(item) {
   check(
@@ -378,7 +380,6 @@ export function validEvidenceFields(detail) {
 
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
-const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
 export const githubWorkspace = Object.freeze({
@@ -406,7 +407,6 @@ export const isGithubWorkspaceRepo = (value) =>
   ![".", ".."].includes(value.split("/")[1]);
 
 const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
-const boundedText = (value, limit) => text(value) && value.length <= limit;
 const boundedGitHubPage = (items, validate) =>
   Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
 
