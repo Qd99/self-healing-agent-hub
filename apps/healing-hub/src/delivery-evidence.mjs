@@ -53,7 +53,7 @@ function checkArchive(members, build, target, checkedAt) {
   let inventory;
   try { inventory = decode(members.SHA256SUMS); } catch { return "checksum-inventory"; }
   for (const line of inventory.replace(/\n$/, "").split("\n")) {
-    const match = /^([0-9a-f]{64})  ([A-Za-z0-9./_]+)$/.exec(line);
+    const match = /^([0-9a-f]{64}) {2}([A-Za-z0-9./_]+)$/.exec(line);
     if (!match || !files.includes(match[2]) || sums.has(match[2])) return "checksum-inventory";
     sums.set(match[2], match[1]);
   }

@@ -84,7 +84,7 @@ test("each archive member, checksum inventory, behavior report and independent b
       delete members["release/deploy.yaml"]; members.SHA256SUMS = sums(members);
     }],
     ["missing checksum", "checksum-inventory", ({ archive: { members } }) => {
-      members.SHA256SUMS = Buffer.from(members.SHA256SUMS.toString().replace(/^.*  TREE\n/m, ""));
+      members.SHA256SUMS = Buffer.from(members.SHA256SUMS.toString().replace(/^.* {2}TREE\n/m, ""));
     }],
     ["duplicate checksum", "checksum-inventory", ({ archive: { members } }) => {
       members.SHA256SUMS = Buffer.concat([members.SHA256SUMS, Buffer.from(sha256(members.SHA) + "  SHA\n")]);
