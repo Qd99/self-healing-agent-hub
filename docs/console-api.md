@@ -201,6 +201,8 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 ### 规则与监控
 
+Grafana 签名通知使用单独的 `POST /api/healing/webhooks/grafana`。人工分诊使用管理接口 `GET /api/healing/monitoring/findings` 和 `POST /api/healing/monitoring/findings/{id}/repair`。见[签名配置、告警生命周期与任务关联](monitoring-integration.md#grafana-告警接入)。
+
 规则修改是显式设置 enabled，不是无条件翻转。新版配置写入发送 `expectedConfigRevision`，分别使用 `snapshot.configRevisions.rules` 或 `.monitoring`，同资源的过期版本返回 409，Worker 心跳和空领取不使其失效。没有提供新字段时，继续用旧 `expectedRevision` 校验全局 `snapshot.revision`。规则开关和监控配置保存在状态文档，并被后续快照及任务路由实际读取；不改写原配置文件中的凭据。
 
 服务每次仍读取 `configs/healing-config.json` / `healing-rules.json`；不存在才使用对应 example。真实文件损坏不能回退示例。逐层白名单过滤 API key、GitHub 私钥、Webhook secret 和未知嵌套字段。

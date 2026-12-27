@@ -15,7 +15,14 @@ import {
   section,
   uiStatus,
 } from "./workbench-view-kit.js";
-import { uiMetric } from "./ui.js";
+import { uiButton, uiField, uiMetric } from "./ui.js";
+import {
+  findingEvents,
+  findingGroups,
+  repairBlock,
+  repairOutcomes,
+} from "./monitoring-findings.js";
+import { workspaceExecution } from "./workspace-model.js";
 import { localPage, matchingText, metricPlot } from "./workbench-model.js";
 
 const containers = {
@@ -367,6 +374,130 @@ function projectPanel(w, message) {
   );
 }
 
+function findingHistory(row, w) {
+  const details = props([
+    ["告警指纹", row.fingerprint],
+    ["分组哈希", row.groupKeyHash],
+    ["首次接收", time(row.firstSeenAt)],
+    ["最近接收", time(row.lastSeenAt)],
+  ]);
+  const events = row.events.length
+    ? table(
+        ["时间（北京时间）", "事件", "次数"],
+        row.events.map(({ at, kind, count }) => [
+          time(at),
+          findingEvents[kind],
+          count,
+        ]),
+      )
+    : note("暂无事件记录");
+  const open = w.openFindingHistory?.has(row.id) ? " open" : "";
+  return `<details data-finding-history="${e(row.id)}"${open}><summary>投递 ${row.deliveries} 次 · 查看历史</summary>${details}${events}</details>`;
+}
+
+function findingTask(s, id) {
+  return s.snapshot.tasks?.some(({ task }) => task.id === id)
+    ? button("查看任务", "open-task", `data-id="${e(id)}"`, "default")
+    : note("当前快照未包含此任务") +
+        button("刷新任务快照", "refresh", "", "default", s.refreshing);
+}
+
+function findingAction(s, w, row) {
+  if (row.taskId) {
+    const label = workspaceExecution({
+      status: { status: row.taskStatus },
+    }).label;
+    const build = row.buildNumber ? ` · #${row.buildNumber}` : "";
+    return `<div>已关联 · ${e(label)}${build}${note(row.taskId)}</div>${findingTask(s, row.taskId)}`;
+  }
+  const reason = repairBlock(s, w, row);
+  if (row.status === "resolved") return note(reason);
+  if (w.findingDraft?.id === row.id && !reason) return "";
+  return (
+    (reason ? note(reason) : "") +
+    button(
+      "转修复",
+      "wb-finding-repair",
+      `data-id="${e(row.id)}" aria-label="将 ${e(row.alertName)} 转修复"`,
+      "default",
+      Boolean(reason),
+    )
+  );
+}
+
+function findingForm(s, w, row) {
+  const draft = w.findingDraft;
+  if (draft?.id !== row.id || repairBlock(s, w, row)) return "";
+  const source = s.snapshot.integrations.jenkins;
+  const field = uiField({
+    id: "wb-finding-build",
+    name: "buildNumber",
+    label: "Jenkins 失败构建号",
+    required: true,
+    value: draft.buildNumber,
+    error: draft.error,
+    attrs:
+      'inputmode="numeric" pattern="[0-9]+" maxlength="16" autocomplete="off"',
+  });
+  return `<form class="wb-form wm-repair" id="wb-finding-form" data-id="${e(row.id)}">
+    <strong>${e(row.namespace)} / ${e(row.alertName)} · Jenkins ${e(source.jobName || source.sourceId)}</strong>
+    ${field}
+    <label><input type="checkbox" name="confirm" required> 我已核对该失败构建与本次告警相关，确认发起修复。</label>
+    <div class="row">${uiButton({ label: "确认转修复", type: "submit", variant: "primary" })}${button("取消", "wb-finding-cancel")}</div>
+  </form>`;
+}
+
+function findingPanel(s, w, namespace, message) {
+  const feedback = w.findingFeedback;
+  const receipt = !feedback
+    ? ""
+    : feedback.error
+      ? `<div class="wb-error" role="alert">${e(feedback.error)}</div>`
+      : `<div class="wb-tools" role="status">${uiStatus({ label: repairOutcomes[feedback.outcome], tone: feedback.outcome === "created" ? "success" : "neutral" })}${e(feedback.message)}
+      ${
+        feedback.taskId &&
+        !w.data?.items.some((row) => row.taskId === feedback.taskId)
+          ? e(feedback.taskId) + findingTask(s, feedback.taskId)
+          : ""
+      }</div>`;
+  const header = head("Grafana 人工分诊队列", namespace) + receipt;
+  if (message) return header + message;
+  const { enabled, items, page, total, pageSize } = w.data;
+  const info = enabled
+    ? "接入签名已配置"
+    : "未配置接入签名，无法接收新告警，仍可查看已有记录";
+  function renderRow(row) {
+    const active = row.status === "firing";
+    const badge = uiStatus({
+      label: active ? "触发中" : "已恢复",
+      tone: active ? "warning" : "success",
+    });
+    return `<article class="wb-section wm-finding">
+      <div class="wm-finding-line">
+        <div><strong>${e(row.alertName)}</strong>${note(row.severity + " · " + row.namespace)}${badge}</div>
+        <div>开始 ${time(row.startsAt)}${note("结束 " + (row.endsAt ? time(row.endsAt) : active ? "尚未恢复" : "未提供"))}</div>
+        <div>分组 <code title="${e(row.groupKeyHash)}">${e(row.groupKeyHash.slice(0, 12))}</code></div>
+        <div>${findingAction(s, w, row)}</div>
+      </div>${findingHistory(row,w)}${findingForm(s, w, row)}
+    </article>`;
+  }
+  const rows = Array.from(findingGroups(items), (group) => {
+    if (group.length === 1) return renderRow(group[0]);
+    const hash = group[0].groupKeyHash;
+    const open = w.closedFindingGroups?.has(hash) ? "" : " open";
+    return `<details class="wm-finding-group" data-finding-group="${e(hash)}"${open}>
+      <summary>分组 ${e(hash.slice(0, 12))} · ${group.length} 条告警</summary>
+      ${group.map(renderRow).join("")}
+    </details>`;
+  }).join("");
+  return (
+    header +
+    note(info + "。告警不会自动建单。时间均为北京时间。") +
+    (rows || empty("当前页暂无接入告警")) +
+    pager(page, page * pageSize < total, "wb-page", total)
+  );
+}
+
 function readMessage(s, w) {
   if (s.mode === "demo") return empty("开发模式未读取监控数据");
   if (w.loading && !w.data) return empty("正在读取监控数据");
@@ -391,9 +522,11 @@ export function renderMetrics(s, w) {
       names.map((name) => [name, name]),
     );
     content =
-      w.tab === "alerts"
-        ? activeAlerts(w, namespace, message)
-        : containerPanel(w, namespace, message);
+      w.tab === "findings"
+        ? findingPanel(s, w, namespace, message)
+        : w.tab === "alerts"
+          ? activeAlerts(w, namespace, message)
+          : containerPanel(w, namespace, message);
   }
   return '<div class="wm-panel">' + content + "</div>";
 }

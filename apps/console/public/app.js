@@ -134,7 +134,11 @@ const jenkinsController = createJenkinsWorkspaceController({
   state, api, render: () => render(), requireAuthentication,
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
-const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
+const workbenchController = createWorkbenchController({
+  state, api, render, runMutation, requireAuthentication,
+  refreshSnapshot: (options) => loadData(state.mode, options),
+});
+app.addEventListener("toggle", workbenchController.handleToggle, true);
 const flowResizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
 }) : null;
@@ -624,7 +628,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     }
   }
 }
-async function runMutation(key, request, { onSuccess, onError } = {}) {
+async function runMutation(key, request, { onSuccess, onError, isCurrent } = {}) {
   if (state.pendingAction || state.authRequired || state.mode !== "live")
     return null;
   const mode = state.mode;
@@ -634,13 +638,18 @@ async function runMutation(key, request, { onSuccess, onError } = {}) {
   refreshWorkspace();
   try {
     const result = await request();
-    if (state.mode !== mode || state.snapshot?.project.id !== projectId)
+    if (
+      state.mode !== mode ||
+      state.snapshot?.project.id !== projectId ||
+      (isCurrent && !isCurrent())
+    )
       return null;
     if (result.snapshot) setSnapshot(result.snapshot);
     const showSuccess = onSuccess?.(result) !== false;
     if (showSuccess && result.message) toast(result.message, "success");
     return result;
   } catch (error) {
+    if (isCurrent && !isCurrent()) return null;
     onError?.(error);
     if (error.status === 401) requireAuthentication(error);
     if (error.status === 409) await loadData(state.mode, { background: true });

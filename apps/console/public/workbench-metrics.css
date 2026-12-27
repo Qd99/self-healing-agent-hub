@@ -28,6 +28,51 @@
   white-space: nowrap;
 }
 
+.wm-finding {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.wm-finding-group {
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.wm-finding-group > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wm-finding-line {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 12px;
+  align-items: center;
+}
+
+.wm-finding details {
+  margin: 10px 0;
+}
+
+.wm-finding summary {
+  cursor: pointer;
+  color: var(--blue);
+  width: fit-content;
+}
+
+.wm-repair {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.wm-repair .ui-field {
+  max-width: 280px;
+}
+
 .wm-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

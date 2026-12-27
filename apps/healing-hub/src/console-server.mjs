@@ -12,6 +12,7 @@ import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
+import { readSecretFile } from "./secrets.mjs";
 import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
 import {
   canonicalPath,
@@ -53,7 +54,9 @@ export function createConsoleServer({
   const storageRoot = resolve(dataDir);
   if (withinDirectory(assetRoot, storageRoot))
     throw new Error("The persistent data directory must be outside publicDir.");
+  const signingKey = readSecretFile(integrationsEnv, "HUB_GRAFANA_WEBHOOK_SECRET");
   const service = createHealingService({
+    grafanaWebhookSecret: [consoleToken, workerToken, grafanaToken].includes(signingKey) ? "" : signingKey,
     rootDir: resolve(rootDir),
     dataDir: storageRoot,
     clock,
@@ -115,6 +118,13 @@ export function createConsoleServer({
       if (!path.startsWith(API_PREFIX + "/"))
         throw new ConsoleError(404, "NOT_FOUND", "API route not found.");
       const route = path.slice(API_PREFIX.length);
+      if (route === "/webhooks/grafana") {
+        requireMethod(request, "POST");
+        if (request.url !== API_PREFIX + route)
+          throw new ConsoleError(400, "INVALID_REQUEST", "告警入口不接受查询参数或别名。");
+        json(response, 200, await service.monitoringFindings.receive(request));
+        return;
+      }
       if(await advancedRoutes.machine(route,request,response))return;
       if (route === operations.sessionCreate.route) {
         requireMethod(request, [operations.sessionCreate.method, operations.sessionDelete.method]);
@@ -174,6 +184,21 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      if (route === "/monitoring/findings") {
+        requireMethod(request, "GET");
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await service.monitoringFindings.list(params));
+        return;
+      }
+      const repair = /^\/monitoring\/findings\/([a-f0-9-]{36})\/repair$/.exec(route);
+      if (repair) {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        const body = await readBody(request);
+        json(response, 200, await service.monitoringFindings.repair(repair[1], body, identity.actor));
+        return;
+      }
       if (route === "/repair-policy") {
         requireMethod(request, "GET");
         request.resume();

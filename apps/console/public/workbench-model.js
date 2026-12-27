@@ -2,7 +2,7 @@ export const workbenchTabs=Object.freeze({
   requirements:[["github-issues","需求工作区"],["github-prs","GitHub"]],
   trace:[["trace","任务链路"],["advanced-trace","持久 Trace / DAG"]],
   tests:[["zentao","禅道用例"],["case-map","用例映射"],["test-plan","测试计划"],["test-run","执行报告"],["advanced-jobs","独立执行"],["advanced-evidence","质量门禁"],["advanced-effects","禅道回写"]],
-  metrics:[["metrics","指标"],["alerts","实时告警"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
+  metrics:[["metrics","指标"],["alerts","实时告警"],["findings","告警接入"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
   knowledge:[["knowledge","知识库"],["evaluation","评估实验"],["advanced-evaluations","独立评估"]],
   radar:[["radar","技术候选"],["advanced-radar","自动调研"]],
 });

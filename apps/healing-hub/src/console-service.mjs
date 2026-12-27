@@ -16,9 +16,10 @@ import { fileURLToPath } from "node:url";
 import { createConsoleStore, HealingError } from "./console-store.mjs";
 import { loadConsoleConfiguration } from "./console-config.mjs";
 import {
-  exportMonitoringConfig,
-  normalizeMonitoringConfig,
-} from "../../console/public/monitoring-model.js";
+  createMonitoringService,
+  monitoringFor,
+  validateMonitoringFindings,
+} from "./monitoring-findings.mjs";
 import {
   MAX_EVENTS,
   MAX_TASKS,
@@ -77,6 +78,7 @@ export function createHealingService({
   integrationsConfig,
   integrationsFetch = globalThis.fetch,
   integrationsEnv = process.env,
+  grafanaWebhookSecret = "",
   autoloopReport,
 } = {}) {
   const root = resolve(rootDir);
@@ -119,6 +121,7 @@ export function createHealingService({
     },
     validate(state) {
       validateStoredState(state);
+      validateMonitoringFindings(state);
       validateAutoloopDispatches(state);
       validateRepairPolicies(state);
     },
@@ -301,11 +304,6 @@ export function createHealingService({
         state.ruleOverrides.find((item) => item.id === rule.id)?.enabled ??
         rule.enabled,
     }));
-  }
-  function monitoringFor(config, state) {
-    return state.monitoring === null
-      ? copy(config.monitoring)
-      : normalizeMonitoringConfig(state.monitoring);
   }
   function storageFor(state, stored) {
     const usage = {
@@ -675,7 +673,7 @@ export function createHealingService({
     audit(state, "cancel", entry.status.message, actor, at, id, "warning");
     return { message: entry.status.message, taskId: id };
   }
-  const ciVerification = createCiVerificationService({
+  const { registerBuild, ...ciVerification } = createCiVerificationService({
     idempotent,
     replayRequest,
     clock: now,
@@ -1163,28 +1161,10 @@ export function createHealingService({
         return { changed: true, value: { message: "路由规则已保存。" } };
       });
     },
-    saveMonitoring(body, actor) {
-      return mutate(actor, (state, config, identity, time) => {
-        object(body);
-        checkConfigRevision(body, state, "monitoring");
-        const exported = exportMonitoringConfig(body.monitoring);
-        if (!exported)
-          fail(422, "MONITORING_INVALID", "监控配置不完整或格式无效。");
-        state.monitoring = exported.monitoring;
-        state.configRevisions.monitoring += 1;
-        audit(
-          state,
-          "update-monitoring",
-          "监控配置已保存，远端连接尚未验证。",
-          identity,
-          time.toISOString(),
-        );
-        return {
-          changed: true,
-          value: { message: "监控配置已保存。" },
-        };
-      });
-    },
+    ...createMonitoringService({
+      store, loadConfig, integrations, mutate, registerBuild, audit,
+      env: integrationsEnv, secret: grafanaWebhookSecret, now, maxBytes,
+    }),
     ...workerProtocol,
     close: async () => {
       await reportObservation.close();

@@ -6,6 +6,7 @@ const githubReads = Object.freeze({
   "github-issue": "githubIssue",
   "github-pr": "githubPr",
 });
+const findingsPath = "/api/healing/monitoring/findings";
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
@@ -270,6 +271,17 @@ export function createApiClient({
       }),
     updateMonitoring: (body) =>
       request("/api/healing/monitoring", { method: "PUT", body }),
+    readMonitoringFindings: ({ namespace, page }, { signal } = {}) =>
+      request(findingsPath + "?" + new URLSearchParams({ namespace, page }), {
+        signal,
+        acceptSnapshot: () => false,
+      }),
+    repairMonitoringFinding: (id, { sourceId, sourceFingerprint, buildNumber }) =>
+      request(`${findingsPath}/${encodeURIComponent(id)}/repair`, {
+        method: "POST",
+        body: { sourceId, sourceFingerprint, buildNumber },
+        acceptSnapshot: () => false,
+      }),
     checkMonitoring: () =>
       request("/api/healing/monitoring/check", { method: "POST", body: {} }),
   };

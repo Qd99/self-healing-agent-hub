@@ -210,3 +210,36 @@ node --test tests/console-monitoring.test.mjs tests/console-monitoring-controlle
 默认通过 Grafana 查询。运维也可在 Hub 服务端设置 `HUB_PROMETHEUS_ORIGIN` 指向受信的集群 Prometheus 源站，只允许 HTTP(S) 源，不含路径、凭据、参数或片段。HTTP 仅接受回环或 RFC 1918 私网 IPv4 地址，限受信网络使用。直连使用固定查询与现有监控配置的命名空间白名单，不向 Prometheus 发送 Grafana 令牌。配置无效或读取失败时不切换来源。Grafana 连接检查仍独立运行。
 
 性能监控支持近 15 分钟、1 小时或 6 小时的容器 CPU（核）、内存工作集和累计重启次数。缺失采样不计作零。服务性能来自单独的 Hub 采样器，需开启 `HUB_ADVANCED_ENABLED=1` 和 `HUB_METRICS_SAMPLING=1`。
+## Grafana 告警接入
+
+在「性能监控 → 告警接入」按命名空间查看已送达的告警、重复次数、恢复时间和关联任务。实时告警页从 Prometheus 读取当前活动列表。两个入口独立，列表中消失的告警不代表 Hub 已经收到恢复通知。
+
+### 启用
+
+仅在 Hub 服务上设置以下配置并重启 Hub，不需要改 Worker。默认不接收。例中的项目和仓库必须与服务配置完全一致。
+
+| 环境变量 | 示例或要求 |
+| --- | --- |
+| `HUB_GRAFANA_WEBHOOK_SECRET_FILE` | 只允许服务身份读取的独立密钥文件，建议至少 32 字节的安全随机数编码为十六进制。使用文件中的文本签名，去除首尾空白。不要复用管理、Worker 或 Grafana API 令牌。 |
+| `HUB_GRAFANA_WEBHOOK_PROJECT_ID` | `example` |
+| `HUB_GRAFANA_WEBHOOK_REPO` | `owner/example` |
+| `HUB_GRAFANA_WEBHOOK_NAMESPACES` | `example-api,example-web`，与管理服务监控配置的命名空间取交集 |
+
+在可信网络为[Grafana Webhook 联系点](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/webhook-notifier/)指定 Hub 的 HTTPS 路径 `/api/healing/webhooks/grafana`，方法 POST，使用默认 JSON 格式并开启恢复通知。选择 HMAC-SHA256，将签名头设为 `X-Grafana-Alerting-Signature`，时间戳头设为 `X-Grafana-Alerting-Timestamp`。签名覆盖 Unix 秒的十进制文本、一个英文冒号及完全未改写的请求体，输出十六进制。使用签名的原始字节，保持时钟同步，偏差最多 300 秒。代理必须保留请求体和两个头。入口未改外层访问控制，部署服务不会自动创建联系点或修改通知路由。
+
+### 投递与恢复
+
+仅接受 UTF-8 的 JSON，最大 128 KiB，每次 1–50 条。每条 `alerts[]` 必须有 `fingerprint`、`status`、`startsAt`、`labels.namespace` 和 `labels.alertname`。状态取每条告警的 `firing` 或 `resolved`，恢复还需不早于开始的 `endsAt`。整组先校验再提交，不允许部分写入。成功返回 200 和 `accepted` 计数。未启用签名返回 404，签名或时间戳无效返回 401，范围不符返回 403，非法载荷返回 400。
+
+按项目、仓库、命名空间、指纹识别告警，开始时间标识一次发生。分组变化不新建记录。已恢复记录不会被迟到的触发重新打开，新的发生需晚于前次恢复。上次仍在触发时遇到更新的开始时间，拒绝该批并返回 409，应核对并补送缺失的恢复。按接收顺序保存触发、重复、迟到、关联任务与恢复事件。同一毫秒的相同连续投递合计次数。只保存归一化字段和分组摘要，丢弃通知正文、URL、注解和其他标签。不同步给 Worker。
+
+记录随 Hub 主状态原子保存并备份。最多 1000 条、2 MiB，或主库写入后超过 90% 容量时停止接收并返回 503。不要直接删除仍在使用的告警或重放标识。应由管理员按既有备份与维护流程处理容量，再重送未接收的通知。
+
+时间戳按 UTC 比较，保留至纳秒。先收到新一轮触发、后收到早一轮完整恢复时，如果两段时间不重叠，早一轮单独归档，不改变新一轮的分组。同一次告警的恢复时间必须一致。时间区间冲突或缺少必要的恢复时间时，整批返回 409。页面只折叠当前页、同命名空间内有相同非空分组键的记录，任务与恢复状态各自独立。
+
+### 人工转修复
+
+1. 管理员通过 `GET /api/healing/monitoring/findings?namespace=example-api&page=1` 每页读取 15 条。根据 `id`、`fingerprint`、`groupKeyHash`、`deliveries` 和 `events` 对账。
+2. 告警不能证明存在代码缺陷。先确认当前项目绑定的 Jenkins 失败构建与告警相关，再在界面填写构建号并确认。管理接口 `POST /api/healing/monitoring/findings/{id}/repair` 只接受 `sourceId`、`sourceFingerprint` 和正整数 `buildNumber`。沿用管理认证和会话 CSRF 检查。
+3. 服务端核验 Jenkins 仓库、分支、提交、状态及有效期，在同一事务关联或创建唯一修复任务，正常返回 `created`、`duplicate` 或 `ignored`。重复请求复用已关联任务。读取期间告警恢复或授权发生变化时，旧响应不能创建任务。关联结果在队列和操作记录中可查。既有诊断、复现与审批规则继续生效。
+4. 恢复通知只关闭告警，已关联任务保留。未关联且已恢复的告警不能再转修复。
