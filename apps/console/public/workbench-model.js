@@ -45,16 +45,8 @@ export function localPage(rows,page=1,size=10){
   const pageCount=Math.max(1,Math.ceil(rows.length/size)),current=Math.min(pageCount,Math.max(1,Number(page)||1));
   return {items:rows.slice((current-1)*size,current*size),page:current,pageCount,total:rows.length,pageSize:size};
 }
-export function reportSummary(results=[]){
-  const counts={pass:0,fail:0,skip:0,error:0,timeout:0,cancelled:0,unknown:0},byId=new Map();
-  for(const row of results){const key=Object.hasOwn(counts,row.result)?row.result:"unknown";counts[key]++;const states=byId.get(row.id)||new Set();states.add(key);byId.set(row.id,states);}
-  return {counts,total:results.length,flaky:[...byId.values()].filter(v=>v.has("pass")&&["fail","error","timeout"].some(s=>v.has(s))).length,distinct:byId.size};
-}
-export function evaluationSummary(samples=[]){
-  let baselinePass=0,candidatePass=0,regressions=0,improvements=0,unknown=0,paired=0;
-  for(const s of samples){if(s.baseline==="pass")baselinePass++;if(s.candidate==="pass")candidatePass++;if(!["pass","fail"].includes(s.baseline)||!["pass","fail"].includes(s.candidate)){unknown++;continue;}paired++;if(s.baseline==="pass"&&s.candidate==="fail")regressions++;if(s.baseline==="fail"&&s.candidate==="pass")improvements++;}
-  return {total:samples.length,baselinePass,candidatePass,regressions,improvements,unknown,paired};
-}
+export { reportSummary } from "./v20/shared/report-summary.js";
+export { evaluationSummary } from "./v20/shared/evaluation-summary.js";
 export function metricPlot(points,start,end,width=700,height=180){
   const valid=points.filter(p=>Number.isFinite(p[0])&&Number.isFinite(p[1]));
   if(!valid.length||!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return null;
