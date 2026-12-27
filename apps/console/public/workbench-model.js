@@ -2,7 +2,7 @@ export const workbenchTabs=Object.freeze({
   requirements:[["github-issues","需求工作区"],["github-prs","GitHub"]],
   trace:[["trace","任务链路"],["advanced-trace","持久 Trace / DAG"]],
   tests:[["zentao","禅道用例"],["case-map","用例映射"],["test-plan","测试计划"],["test-run","执行报告"],["advanced-jobs","独立执行"],["advanced-evidence","质量门禁"],["advanced-effects","禅道回写"]],
-  metrics:[["metrics","指标"],["alerts","实时告警"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
+  metrics:[["metrics","指标"],["alerts","实时告警"],["findings","告警接入"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
   knowledge:[["knowledge","知识库"],["evaluation","评估实验"],["advanced-evaluations","独立评估"]],
   radar:[["radar","技术候选"],["advanced-radar","自动调研"]],
 });
@@ -12,8 +12,29 @@ export const requirementSections = (tab) => tab === "github-prs"
   : [["document", "需求"], ["reviews", "三方评审"]];
 export const requirementPaneKey = (workbench, ...identity) =>
   JSON.stringify([workbench.scope, workbench.tab, ...identity]);
-// Include monitoring configuration identity so old responses cannot be labeled with new settings.
-export const workbenchScope=(s)=>JSON.stringify([s.mode,s.snapshot?.project?.id,s.snapshot?.project?.repo,s.view==="metrics"?s.snapshot?.monitoring:null]);
+// Scope keys can reach the DOM. Only expose a local serial, never the session credential.
+const metricSessions = new WeakMap();
+let nextSession = 0;
+function metricSession(state) {
+  const token = state.snapshot?.csrfToken;
+  if (!token) {
+    metricSessions.delete(state);
+    return null;
+  }
+  const current = metricSessions.get(state);
+  if (current?.token === token) return current.serial;
+  const serial = ++nextSession;
+  metricSessions.set(state, { token, serial });
+  return serial;
+}
+
+export function workbenchScope(state) {
+  const { project, monitoring } = state.snapshot ?? {};
+  const scope = [state.mode, project?.id, project?.repo];
+  if (state.view === "metrics") scope.push(monitoring, metricSession(state));
+  else scope.push(null);
+  return JSON.stringify(scope);
+}
 export const isAdvanced=tab=>typeof tab==="string"&&tab.startsWith("advanced-");
 export const isWorkbench=view=>Object.hasOwn(workbenchTabs,view);
 export function initialWorkbench(view){

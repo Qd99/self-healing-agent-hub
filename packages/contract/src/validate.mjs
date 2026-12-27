@@ -178,41 +178,16 @@ export function validateResponse(operationId, value) {
   return value;
 }
 
-export const jenkinsWorkspace = Object.freeze({
-  parts: Object.freeze(["logs", "report", "artifacts", "parameters"]),
-  views: Object.freeze(["summary", "queue", "nodes"]),
-  limits: Object.freeze({ builds: 6, artifacts: 100, queue: 50, nodes: 20, slots: 50 }),
-  sourceFingerprint: /^[a-f0-9]{64}$/,
-  stageId: /^[A-Za-z0-9_-]{1,80}$/,
-});
-
-export const isJenkinsArtifactName = (value) =>
-  text(value) && value === value.trim() && value !== "." && value !== ".." &&
-  /^[\p{L}\p{N}._-][\p{L}\p{N} ._()+-]{0,199}$/u.test(value);
+import { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace, validEvidenceFields } from "./jenkins-workspace.mjs";
+export { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace };
 
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
 const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
-export const githubWorkspace = Object.freeze({
-  pageSize: 20,
-  maxPage: 100,
-  issueListReadTimeoutMs: 18_000,
-  scope: "single-page",
-  reviews: Object.freeze([
-    "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING", "unknown",
-  ]),
-  files: Object.freeze([
-    "added", "removed", "modified", "renamed", "copied", "changed", "unchanged", "unknown",
-  ]),
-  checkStatuses: Object.freeze([
-    "queued", "in_progress", "completed", "waiting", "requested", "pending", "unknown",
-  ]),
-  checkConclusions: Object.freeze([
-    "success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure",
-  ]),
-});
+import { githubWorkspace } from "./github-workspace.mjs";
+export { githubWorkspace };
 
 export const isGithubWorkspaceRepo = (value) =>
   text(value) &&
@@ -275,11 +250,27 @@ function githubDetail(value) {
   githubPage(value);
 }
 
+const jenkinsFingerprint = (value) => text(value) && jenkinsWorkspace.sourceFingerprint.test(value);
+const jenkinsObservedAt = (value) => date(value) && new Date(value).toISOString() === value;
+
 function jenkinsBinding(value) {
-  check(nonempty(value.projectId) && date(value.observedAt) &&
-    new Date(value.observedAt).toISOString() === value.observedAt &&
-    (value.sourceFingerprint === null || (text(value.sourceFingerprint) &&
-      jenkinsWorkspace.sourceFingerprint.test(value.sourceFingerprint))));
+  check(nonempty(value.projectId) && jenkinsObservedAt(value.observedAt) &&
+    (value.sourceFingerprint === null || jenkinsFingerprint(value.sourceFingerprint)));
+}
+
+function jenkinsJobs({ projectId, sourceFingerprint, observedAt, state, items }) {
+  check(nonempty(projectId) && projectId.trim() && one(state, jenkinsStates) &&
+    (jenkinsFingerprint(sourceFingerprint) || (state === "unconfigured" && sourceFingerprint === null)) &&
+    (observedAt === undefined || jenkinsObservedAt(observedAt)) &&
+    Array.isArray(items) && (one(state, ["ready", "partial"]) || items.length === 0));
+  const names = new Set();
+  const fingerprints = new Set();
+  for (const item of items) {
+    check(record(item) && isJenkinsJobName(item.jobName) && !names.has(item.jobName) &&
+      jenkinsFingerprint(item.sourceFingerprint) && !fingerprints.has(item.sourceFingerprint));
+    names.add(item.jobName);
+    fingerprints.add(item.sourceFingerprint);
+  }
 }
 
 function jenkinsBuilds(value) {
@@ -289,12 +280,14 @@ function jenkinsBuilds(value) {
   for (const [i, build] of value.items.entries()) {
     check(record(build) && positiveInteger(build.number) && (i === 0 || value.items[i - 1].number > build.number) &&
       integer(build.timestampMs) && typeof build.building === "boolean" &&
+      (build.eventId === undefined || jenkinsFingerprint(build.eventId)) &&
       (build.result === null || one(build.result, jenkinsBuildResults)) && nullableInteger(build.durationMs) &&
       one(build.stagesState, jenkinsResourceStates) && Array.isArray(build.stages) && build.stages.length <= maxJenkinsStages);
     const ids = new Set();
     for (const stage of build.stages) {
       check(record(stage) && text(stage.id) && jenkinsWorkspace.stageId.test(stage.id) && !ids.has(stage.id) &&
         nonempty(stage.name) && stage.name.length <= 200 && stage.name.trim() &&
+        (stage.startTimeMillis === undefined || integer(stage.startTimeMillis)) &&
         text(stage.status) && /^[A-Z][A-Z0-9_]{0,39}$/.test(stage.status) && integer(stage.durationMs));
       ids.add(stage.id);
     }
@@ -307,6 +300,7 @@ function jenkinsBuildDetail(value) {
     positiveInteger(value.buildNumber) && integer(value.timestampMs) && one(value.part, jenkinsWorkspace.parts));
   check(value.part === "logs" ? text(value.stageId) && jenkinsWorkspace.stageId.test(value.stageId) : value.stageId === null);
   const { part, state, metadata, data } = value;
+  check(validEvidenceFields(value));
   if (part === "parameters" && state === "ready") {
     check(record(metadata) && nonempty(metadata.jobName) &&
       ((metadata.branch === null && metadata.commitSha === null) ||
@@ -321,7 +315,7 @@ function jenkinsBuildDetail(value) {
   } else if (part === "artifacts" && one(state, ["ready", "partial", "no-data"])) {
     check(record(data) && Array.isArray(data.names) && data.names.length <= jenkinsWorkspace.limits.artifacts &&
       data.names.every(isJenkinsArtifactName));
-  } else check(data === null);
+  } else if (part !== "parameters" || state !== "ready") check(data === null);
 }
 
 function jenkinsRuntime(value) {
@@ -386,6 +380,9 @@ export function validateExisting(action, value) {
       break;
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "jenkins-jobs":
+      jenkinsJobs(value);
       break;
     case "jenkins-builds":
       jenkinsBuilds(value);

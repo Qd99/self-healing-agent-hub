@@ -1,9 +1,10 @@
 /** Prototype-derived Jenkins workspace. Reads are controlled outside this view. */
 import { escapeHtml as e, formatDuration } from "./model.js";
+import { isJenkinsArtifactName, isJenkinsInput, isJenkinsJobName, isJenkinsPublicOrigin } from "./v20/api/contract.generated.js";
 import { icon } from "./icons.js";
 import { uiButton, uiSearch, uiSelect } from "./ui.js";
 import {
-  buildStates, buildStatus, jenkinsAverages, jenkinsMatrix, jenkinsParts,
+  buildStates, buildStatus, isConfiguredJob, jobOptions, jenkinsAverages, jenkinsMatrix, jenkinsParts,
   jenkinsTabs, measuredDuration, sameBuild, stageStatus, visibleBuilds,
 } from "./jenkins-workspace-model.js";
 
@@ -21,10 +22,69 @@ const messages = Object.freeze({
   forbidden: "Jenkins 读取权限不足。",
   "upstream-error": "读取构建记录失败，请刷新后重试。",
   "no-data": "当前 Job 没有构建记录。",
+  "stale-selection": "构建或来源已变化，请刷新记录。",
   "source-changed": "Jenkins 来源刚更新，请刷新记录。",
   stale: "连接异常，显示上次读取的构建记录。",
   partial: "部分阶段尚不可读，以下只显示已观测的数据。",
 });
+const directoryMessages = Object.freeze({
+  loading: "正在读取流水线…",
+  partial: "流水线列表不完整",
+  "no-data": "没有发现其他流水线",
+  forbidden: "无权列出流水线",
+  unconfigured: "未配置流水线来源",
+  "source-changed": "流水线来源已变更，请刷新",
+  "stale-selection": "流水线列表已变化，请刷新",
+  "upstream-error": "流水线列表读取失败",
+});
+
+function jobPicker(work, source) {
+  const query = work.jobQuery ?? "";
+  const searching = Boolean(query.trim());
+  const selected = work.job?.jobName ?? source?.jobName;
+  const jobs = jobOptions(work, source);
+  const options = jobs.map(({ jobName }) => ({ value: jobName, label: jobName }));
+  const count = jobs.length;
+  const state = work.jobs?.state;
+  const status = directoryMessages[state];
+  const noMatch = searching && !count && ["ready", "partial"].includes(state);
+  const message = [status, count ? count + " 条可选" : noMatch && "没有匹配的流水线"].filter(Boolean).join(" · ");
+  const expanded = searching || work.jobsOpen === true;
+  const unique = searching && count === 1;
+  if (work.jobUnavailable || !options.some(({ value }) => value === selected)) {
+    const label = count ? "请选择流水线" : message || "暂无流水线";
+    options.unshift({ value: "", label });
+  }
+  const choices = expanded ? jobs.map(({ jobName, sourceFingerprint }) => {
+    const current = !work.jobUnavailable && jobName === selected;
+    return uiButton({
+      label: jobName, icon: current ? "CircleCheck" : "Workflow", variant: "ghost",
+      type: unique ? "submit" : "button", action: "jenkins-pick-job",
+      attrs: `id="jenkins-choice-${e(sourceFingerprint)}" data-job="${e(jobName)}" data-source="${e(sourceFingerprint)}" aria-current="${current}"`,
+    });
+  }).join("") : "";
+  const retry = ["upstream-error", "partial", "forbidden", "no-data"].includes(state)
+    ? uiButton({ label: "重试列表", icon: "RefreshCw", action: "jenkins-retry-jobs" }) : "";
+  return `<form class="jk-job-picker" role="search" aria-label="选择流水线">
+    ${uiSearch({ id: "jenkins-job-search", value: query, label: "搜索流水线路径", placeholder: "按 Job 名称或路径搜索" })}
+    ${unique ? "<small>回车切换</small>" : uiButton({
+      label: searching ? "选择结果" : expanded ? "收起列表" : "选择流水线", icon: "ChevronDown",
+      type: "submit", action: "jenkins-browse-jobs", disabled: !count || !work.jobs,
+      attrs: `id="jenkins-browse-jobs" aria-expanded="${expanded}" aria-controls="jenkins-job-results"`,
+    })}
+    ${uiSelect({ id: "jenkins-build-job", label: "Jenkins 流水线", options,
+      value: work.jobUnavailable ? "" : selected, disabled: !count || options.length === 1 })}
+    <small role="status">${message} ${retry}</small>
+    <div id="jenkins-job-results" data-job-query="${e(query)}" role="group" aria-label="流水线搜索结果" ${choices ? "" : "hidden"}>${choices}</div>
+  </form>`;
+}
+
+function traceButton(work, build) {
+  if (!build || !work.builds?.jobName || !["ready", "partial"].includes(work.builds.state)) return "";
+  return uiButton({ label: `全链路 #${build.number}`, action: "jenkins-open-trace", icon: "ArrowUpRight",
+    attrs: `data-job="${e(work.builds.jobName)}" data-build="${build.number}"` });
+}
+
 function tabs(values, active, action, prefix, label) {
   return `<div class="jk-tabs" role="tablist" aria-label="${e(label)}">${Object.entries(values).map(([key, text]) =>
     `<button id="${prefix}-${key}" type="button" role="tab" aria-selected="${key === active}" aria-controls="${prefix}-panel" data-action="${action}" data-tab="${key}" class="${key === active ? "is-active" : ""}">${text}</button>`,
@@ -36,7 +96,7 @@ function buildRail(items, selection, configuredBranch) {
     return `<button id="jenkins-build-${build.number}" class="jk-build ${selected ? "is-selected" : ""}" type="button" data-action="jenkins-select-build" ${attr(build)} aria-pressed="${selected}" aria-label="构建 #${build.number}，${status.label}">
       <span class="jk-build-mark jk-${status.tone}">${statusIcon(status.icon, 15)}</span><span class="jk-grow">
       <span class="jk-build-line"><strong>#${build.number}</strong><time>${clock(build.timestampMs)}</time></span>
-      <span class="jk-branch">配置分支 ${e(configuredBranch || "未提供")}</span>
+      ${configuredBranch ? `<span class="jk-branch">配置分支 ${e(configuredBranch)}</span>` : ""}
       <span class="jk-ministages" aria-hidden="true">${build.stages.map((stage) => `<i class="jk-${stageStatus(stage).tone}"></i>`).join("") || '<i class="jk-neutral"></i>'}</span>
       <span class="jk-build-line">${pill(status)}<small>${duration(build.durationMs)}</small></span></span></button>`;
   }).join("")}</aside>`;
@@ -53,50 +113,113 @@ function stageStrip(build, selection) {
       <span class="sr-only">${status.label} · ${e(stage.status)}</span></button></li>`;
   }).join("")}</ol></div>`;
 }
+function originalLink(origin, jobName, number, part, hasReport) {
+  if (!isJenkinsPublicOrigin(origin) || !isJenkinsJobName(jobName) || !Number.isSafeInteger(number) || number < 1) return "";
+  const path = jobName.split("/").map((name) => "job/" + encodeURIComponent(name) + "/").join("");
+  const [suffix, label] = part === "artifacts" ? ["", "查看构建主页"]
+    : part === "parameters" ? ["parameters/", "查看原始参数"]
+    : hasReport ? ["testReport/", "查看测试报告"] : ["console", "查看完整控制台"];
+  return `<div class="jk-original"><a href="${e(origin + "/" + path + number + "/" + suffix)}" target="_blank" rel="noopener noreferrer">${label}${icon("ArrowUpRight", 13)}</a><small>Jenkins 原站需独立登录</small></div>`;
+}
+
+function logPanel({ state, data, page, pages }, stage) {
+  const grouped = Number.isSafeInteger(pages) && pages > 1 && Number.isSafeInteger(page) && page >= 1 && page <= pages;
+  const move = (label, to) => uiButton({
+    label, action: "jenkins-log-page", disabled: to < 1 || to > pages, attrs: `data-page="${to}"`,
+  });
+  const pager = grouped ? `<nav class="jk-log-pages" aria-label="阶段日志分组">
+    ${move("上一组", page - 1)}<span>第 ${page} / ${pages} 组</span>${move("下一组", page + 1)}</nav>` : "";
+  const log = ["ready", "partial"].includes(state) && data?.text;
+  const truncated = state === "partial" || data?.truncated;
+  const tag = !log ? "未采集" : truncated ? "已截断" : "真实阶段日志";
+  const copy = log ? `<button type="button" class="jk-copy" aria-live="polite" data-action="jenkins-copy-log">${grouped || truncated ? "复制当前内容" : "复制"}</button>` : "";
+  const content = log ? `<pre class="jk-console-body" tabindex="0">${e(log)}</pre>`
+    : `<div>${icon("Terminal", 21)}<p>${grouped ? "本组没有可读取的日志" : stage ? "该阶段没有可读取的日志" : "暂无可查看的阶段日志"}</p></div>`;
+  return `${pager}<div class="jk-console"><header>${icon("Terminal", 13)}<span>阶段日志</span>
+    <span class="jk-console-tag">${tag}</span>${copy}</header>${content}</div>
+    ${log && truncated ? help("当前日志已截断，完整输出请在 Jenkins 原站查看。") : ""}`;
+}
+
+const testStage = /\b(?:gates?|tests?|testing|junit|verify|checks?|lint|e2e|qa)\b|门禁|测试|单测|校验|检查|验证|回归/i;
+
+function reportPanel(detail, build, stage) {
+  if (detail.state === "ready" && detail.data) {
+    const { totalCount, failCount, skipCount } = detail.data;
+    const counts = [["通过", totalCount - failCount - skipCount], ["总数", totalCount], ["失败", failCount], ["跳过", skipCount]];
+    return `<section class="jk-report"><h4>构建级报告 · #${build.number}</h4><dl>${counts.map(([label, count]) =>
+      `<div><dt>${label}</dt><dd>${e(count)}</dd></div>`).join("")}</dl>${help("JUnit 汇总覆盖整个构建，不区分阶段。")}</section>`;
+  }
+  if (!["not-collected", "no-data"].includes(detail.state)) return help("暂时无法核对测试报告。");
+  const checks = build.stages.filter(({ name }) => testStage.test(name));
+  const rows = checks.length ? checks : stage ? [stage] : [];
+  return `<section class="jk-report"><h4>该构建未发布测试报告</h4>
+    <p>构建 #${build.number} 没有 JUnit 汇总，阶段成功不代表测试通过。</p>
+    ${rows.length ? `<ul class="jk-checks" aria-label="${checks.length ? "门禁与测试阶段" : "当前阶段"}">${rows.map((item) =>
+      `<li><span>${e(item.name)}</span>${pill(stageStatus(item))}<small>${duration(item.durationMs)}</small>
+        ${uiButton({ label: "查看日志", action: "jenkins-stage-log", attrs: `${attr(build, item)} aria-label="查看日志 · ${e(item.name)}"` })}</li>`,
+    ).join("")}</ul>` : help("暂无可核对的阶段记录。")}</section>`;
+}
+
+function artifactPanel({ state, data }, build) {
+  if (state === "no-data") return `<div class="jk-evidence-empty">${icon("PackageCheck", 20)}<strong>该构建没有归档产物</strong></div>`;
+  if (!["ready", "partial"].includes(state)) return help("暂时无法核对归档产物。");
+  const names = data.names.filter(isJenkinsArtifactName);
+  const partial = state === "partial" || names.length < data.names.length;
+  return `<section class="jk-artifacts"><h4>构建 #${build.number} 的归档产物 · ${partial ? "已显示 " : ""}${names.length} 件</h4>
+    ${names.map((name) => `<p>${icon("PackageCheck", 14)}<code>${e(name)}</code></p>`).join("")}
+    ${partial ? help("列表不完整，仅展示可读取的安全文件名。") : ""}</section>`;
+}
+
+function parameterPanel({ state, data, metadata }, build, jobName) {
+  const rows = (entries) => `<dl class="jk-parameters">${entries.map(([name, value]) =>
+    `<div><dt>${e(name)}</dt><dd><code>${e(value)}</code></dd></div>`).join("")}</dl>`;
+  const inputs = state === "ready" ? data : null;
+  const items = inputs?.items.filter(({ name, value }) => isJenkinsInput(name, value)) ?? [];
+  const showHidden = Number.isSafeInteger(inputs?.hidden) && inputs.hidden >= 0;
+  return `<section class="jk-inputs"><h4>构建参数${showHidden ? `<small>已隐藏 ${inputs.hidden} 项</small>` : ""}</h4>
+    ${items.length ? rows(items.map(({ name, value }) => [name, value === "" ? "空字符串" : value]))
+      : inputs?.hidden === null ? help("参数数量超出读取上限，无法确认同名参数的取值，本次不展示输入值。")
+      : help(inputs ? "没有可展示的参数。" : "当前未提供参数明细。")}
+    <p>凭据不展示。${items.some(({ name }) => name === "CANDIDATE_SHA") ? "候选 SHA 仅为构建输入，实际提交以源码核验为准。" : ""}</p>
+    <h4>构建来源</h4>${rows([
+      ["Job", metadata?.jobName ?? jobName], ["Build", `#${build.number}`],
+      ["构建分支", metadata?.branch ?? "未核实"], ["GIT_SHA", metadata?.commitSha ?? "未核实"],
+    ])}</section>`;
+}
+
 function evidence(work, build, stage) {
   const detail = work.detail;
   const part = work.part ?? "logs";
   let body;
   if (!detail || detail.state === "loading") body = help("正在读取选中构建的证据…");
-  else if (detail.state === "forbidden") body = help("当前证据读取权限不足。", "forbidden");
+  else if (detail.state === "forbidden") body = help(
+    part === "logs" ? "无权查看此流水线的原始日志。仍可查看构建阶段、历史和测试报告。" : `无权查看当前构建的${jenkinsParts[part]}。`,
+    "forbidden",
+  );
   else if (["stale-selection", "source-changed"].includes(detail.state)) body = help("构建或来源已变化，请刷新后重新选择。");
   else if (detail.state === "upstream-error") body = help("读取构建证据失败，请刷新重试。", "upstream-error");
-  else if (part === "logs") {
-    const log = detail.data;
-    body = detail.state === "ready" || detail.state === "partial"
-      ? `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span>${detail.state === "partial" ? '<span class="jk-console-tag">已截断</span>' : '<span class="jk-console-tag">真实阶段日志</span>'}<button type="button" class="jk-copy" data-action="jenkins-copy-log">复制</button></header><pre class="jk-console-body" tabindex="0">${e(log.text)}</pre></div>${detail.state === "partial" ? help("日志超过展示上限，已截断；完整内容请在 Jenkins 查看。") : ""}`
-      : `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span><span class="jk-console-tag">未采集</span></header><div>${icon("Terminal", 21)}<p>该阶段没有可读取的日志</p><small>阶段 ${e(stage?.name ?? "未提供")} 在 Jenkins 中没有可读取的控制台输出。</small></div></div>`;
-  }
-  else if (part === "report") {
-    const counts = detail.data;
-    body = detail.state === "ready" && counts
-      ? `<section class="jk-report"><h4>构建级报告 · #${build.number}</h4><dl><div><dt>全部</dt><dd>${counts.totalCount}</dd></div><div><dt>失败</dt><dd>${counts.failCount}</dd></div><div><dt>跳过</dt><dd>${counts.skipCount}</dd></div></dl>${help("这些计数属于当前构建，不代表选中阶段独立测试结果。")}</section>`
-      : `<div class="jk-evidence-empty">${icon("FileCode2", 20)}<div><strong>该构建未发布测试报告</strong><p>Jenkins 没有为 #${build.number} 保存 JUnit 汇总；未跑测试不等于测试通过。</p></div></div>`;
-  } else if (part === "artifacts") {
-    const names = detail.data?.names ?? [];
-    body = detail.state === "ready" && names.length
-      ? `<section class="jk-artifacts"><h4>构建 #${build.number} 的归档产物</h4>${names.map((name) => `<p>${icon("PackageCheck", 14)}<code>${e(name)}</code></p>`).join("")}</section>`
-      : `<div class="jk-evidence-empty">${icon("PackageCheck", 20)}<div><strong>${detail.state === "no-data" ? "该构建没有归档产物" : "尚无可读取的归档产物证据"}</strong><p>Jenkins 没有为该构建归档文件；这不是构建失败原因。</p></div></div>`;
-  } else {
-    const metadata = detail.metadata ?? {};
-    body = `<dl class="jk-parameters">${[
-      ["Job", metadata.jobName ?? "未核实"], ["Build", `#${build.number}`],
-      ["构建分支", metadata.branch ?? "未核实"], ["GIT_SHA", metadata.commitSha ?? "未核实"], ["凭据", "凭据不展示"],
-    ].map(([key, value]) => `<div><dt>${key}</dt><dd><code>${e(value)}</code></dd></div>`).join("")}</dl>`;
+  else if (detail.state === "unconfigured") body = help(messages.unconfigured, "unconfigured");
+  else {
+    if (part === "logs") body = logPanel(detail, stage);
+    else if (part === "report") body = reportPanel(detail, build, stage);
+    else if (part === "artifacts") body = artifactPanel(detail, build);
+    else body = parameterPanel(detail, build, work.builds.jobName);
+    body += originalLink(detail.publicOrigin, work.builds.jobName, build.number, part,
+      part === "report" && detail.state === "ready" && detail.data);
   }
   return `<section class="jk-evidence"><div class="jk-section-heading"><h3>${e(stage?.name ?? "构建证据")}</h3>${stage ? pill(stageStatus(stage)) : ""}<small>${stage ? duration(stage.durationMs) : ""}</small></div>
     ${tabs(jenkinsParts, part, "jenkins-detail-tab", "jenkins-detail", "Jenkins 构建证据")}
     <div id="jenkins-detail-panel" role="tabpanel" aria-labelledby="jenkins-detail-${part}" class="jk-evidence-body">${body}</div></section>`;
 }
 function buildDetail(work, build) {
-  const metadata = work.meta?.metadata ?? work.detail?.metadata;
+  const metadata = work.detail?.metadata ?? work.meta?.metadata;
   const stage = build.stages.find(({ id }) => id === work.selection?.stageId);
   const commit = metadata?.commitSha;
   return `<section class="jk-read" aria-label="选中构建"><header class="jk-buildtop"><div>
     <p>${e(work.builds.jobName ?? "Jenkins")}${metadata?.branch ? ` / ${e(metadata.branch)}` : ""}</p><h2>Build #${build.number}</h2>
     <div class="jk-metadata"><span>${icon("Clock3", 12)}${clock(build.timestampMs)}</span><span>耗时 ${duration(build.durationMs)}</span><code title="${e(commit ?? "构建提交未核实")}">${commit ? e(commit.slice(0, 12)) : "SHA 待核实"}</code></div></div>${pill(buildStatus(build))}</header>
     ${stageStrip(build, work.selection)}${evidence(work, build, stage)}
-    <footer class="jk-proof"><span>SHA 核验：${commit ? "来源已核对" : "待真实确认"}</span><span>部署：未核验 · 仅证明构建与测试，未读取发布回执</span></footer></section>`;
+    <footer class="jk-proof"><span>SHA 核验：${commit ? "来源已核对" : "待真实确认"}</span><span>部署：未核验 · 未读取发布回执</span></footer></section>`;
 }
 function trend(items, work, stagesTotal = false) {
   const selected = work.selection;
@@ -143,8 +266,8 @@ function queuePane(work) {
   const rows = queue.items ?? [], now = Date.parse(response.observedAt);
   const waiting = (item) => item.enteredAtMs !== null && Number.isFinite(now) && now >= item.enteredAtMs ? duration(now - item.enteredAtMs) : "—";
   return `<section class="jk-split jk-runtime"><aside class="jk-rail"><header><strong>等待状态</strong></header>${rows.length ? rows.map((item) => `<div class="jk-queue-item">${pill({ label: kinds[item.kind] ?? kinds.unknown, tone: "warning", icon: "Clock3" })}<small>队列 #${item.id} · ${waiting(item)}</small></div>`).join("") : help(queue.state === "partial" ? "队列读取不完整，不能判定为空。" : "当前 Job 队列为空。")}</aside><section class="jk-read"><h3>构建队列</h3>${queue.state === "partial" ? help("队列读取不完整，只显示确认属于当前 Job 的记录。") : ""}
-    ${rows.length ? `<table class="jk-runtime-table"><thead><tr><th>Job / 队列</th><th>排队时长</th><th>状态</th></tr></thead><tbody>${rows.map((item) => `<tr><th>${e(work.builds?.jobName ?? "当前 Job")} / #${item.id}</th><td>${waiting(item)}</td><td>${e(kinds[item.kind] ?? kinds.unknown)}</td></tr>`).join("")}</tbody></table>` : help(queue.state === "no-data" ? "当前 Job 队列为空。" : "尚无完整队列证据。")}
-    ${uiButton({ label: "查看节点与执行器", icon: "Cpu", action: "jenkins-workspace-tab", attrs: 'data-tab="nodes"' })}${help("只覆盖当前配置 Job，不代表整个 Jenkins 集群。")}</section></section>`;
+    ${rows.length ? `<table class="jk-runtime-table"><thead><tr><th>Job / 队列</th><th>排队时长</th><th>状态</th></tr></thead><tbody>${rows.map((item) => `<tr><th>${e(work.job?.jobName ?? work.builds?.jobName ?? "当前 Job")} / #${item.id}</th><td>${waiting(item)}</td><td>${e(kinds[item.kind] ?? kinds.unknown)}</td></tr>`).join("")}</tbody></table>` : help(queue.state === "no-data" ? "当前 Job 队列为空。" : "尚无完整队列证据。")}
+    ${uiButton({ label: "查看节点与执行器", icon: "Cpu", action: "jenkins-workspace-tab", attrs: 'data-tab="nodes"' })}${help("仅显示当前流水线的排队记录。")}</section></section>`;
 }
 function nodesPane(work) {
   const response = work.runtime?.nodes, nodes = response?.nodes;
@@ -163,22 +286,38 @@ export function renderJenkinsBuildWorkspace(state) {
   const feed = work.builds, items = visibleBuilds(feed?.items, work.ciBuildFilters);
   const selected = items.find((build) => sameBuild(build, work.selection));
   const source = state.snapshot?.integrations?.jenkins;
-  const summary = work.runtime?.summary;
+  const configured = isConfiguredJob(work.job, source);
+  const current = isBuildView(work.tab) ? feed : work.runtime?.[work.tab];
+  const loading = current?.state === "loading" || work.jobs?.state === "loading";
+  const summary = isBuildView(work.tab) ? work.runtime?.summary : current;
   const waiting = Number.isSafeInteger(summary?.queue?.count) ? summary.queue.count : "未知";
   const slots = Number.isSafeInteger(summary?.nodes?.busy) && Number.isSafeInteger(summary?.nodes?.total) ? `${summary.nodes.busy} / ${summary.nodes.total}` : "未采集";
-  const connected = ["ready", "partial", "no-data"].includes(feed?.state);
+  const connected = ["ready", "partial", "no-data"].includes(isBuildView(work.tab) ? feed?.state : current?.[work.tab]?.state);
+  const jobName = work.job?.jobName ?? feed?.jobName ?? source?.jobName;
+  const reading = current?.state === "loading";
+  const status = reading ? "读取中…" : connected ? "已读取" : "未读取";
+  const capacity = [
+    work.tab !== "nodes" && `当前 Job 队列 ${waiting}`,
+    work.tab !== "queue" && `可见 Executor 已占用 ${slots}`,
+  ].filter(Boolean).join(" · ");
   let body;
-  if (work.tab === "queue") body = queuePane(work);
+  if (work.jobUnavailable) body = help(["ready", "no-data"].includes(work.jobs.state)
+    ? "当前流水线已不在可用列表中，请刷新或选择其他流水线。"
+    : directoryMessages[work.jobs.state] ?? "当前流水线不可用，请刷新列表后重试。");
+  else if (work.tab === "queue") body = queuePane(work);
   else if (work.tab === "nodes") body = nodesPane(work);
   else if (!items.length) body = help(items.length === 0 && feed?.items?.length ? "没有匹配的构建。调整搜索或状态筛选。" : messages[feed?.state] ?? "正在读取构建记录中…", feed?.state);
   else if (work.tab === "history") body = history(work, items);
-  else body = `<div class="jk-split">${buildRail(items, work.selection, source?.branch)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
+  else body = `<div class="jk-split">${buildRail(items, work.selection, configured ? source.branch : null)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
   return `<section class="jk-prototype" aria-label="Jenkins 构建工作区">
-    <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading: feed?.state === "loading" })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
+    <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
     ${tabs(jenkinsTabs, work.tab, "jenkins-workspace-tab", "jenkins-workspace", "Jenkins 视图")}
-    <div class="jk-subline"><span>${pill({ label: connected ? "已读取" : "尚未连通", tone: connected ? "success" : "neutral", icon: "Circle" })} · ${e(feed?.jobName ?? source?.jobName ?? "未配置 Job")}${feed?.observedAt ? ` · ${clock(Date.parse(feed.observedAt))}` : ""}</span><span>当前 Job 队列 ${waiting} · 可见 Executor 已占用 ${slots}</span></div>
-    ${isBuildView(work.tab) ? `<div class="jk-toolbar"><div><label class="sr-only" for="jenkins-build-job">Jenkins Job</label><select class="jk-job ui-select-input" id="jenkins-build-job" disabled><option>${e(feed?.jobName ?? source?.jobName ?? "未配置 Job")}</option></select>${uiSearch({ id: "jenkins-build-search", value: work.ciBuildFilters?.query ?? "", label: "搜索构建号", placeholder: "搜索构建号" })}${uiSelect({ id: "jenkins-build-status", label: "构建状态", value: work.ciBuildFilters?.status ?? "all", options: [{ value: "all", label: "全部状态" }, ...Object.entries(buildStates).map(([value, [label]]) => ({ value, label }))] })}${uiButton({ label: "重置", action: "jenkins-build-reset", variant: "ghost" })}</div><span class="jk-window">${items.length} 个构建 · 最近窗口</span></div>` : ""}
-    ${feed?.state === "stale" || feed?.state === "partial" ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}
-    <div id="jenkins-workspace-panel" role="tabpanel" aria-labelledby="jenkins-workspace-${work.tab}">${body}</div></section>`;
+    ${jobPicker(work, source)}
+    <div class="jk-subline"><span class="jk-job-current" role="status">${pill({ label: status, tone: connected ? "success" : "neutral", icon: "Circle" })}
+      · ${configured ? "配置来源" : "只读"} · <strong>${e(jobName ?? "未配置 Job")}</strong>${current?.observedAt ? ` · ${clock(Date.parse(current.observedAt))}` : ""}</span>
+      <span>${capacity}</span>${isBuildView(work.tab) ? traceButton(work, selected) : ""}</div>
+    ${isBuildView(work.tab) ? `<div class="jk-toolbar"><div>${uiSearch({ id: "jenkins-build-search", value: work.ciBuildFilters?.query ?? "", label: "搜索构建号", placeholder: "搜索构建号" })}${uiSelect({ id: "jenkins-build-status", label: "构建状态", value: work.ciBuildFilters?.status ?? "all", options: [{ value: "all", label: "全部状态" }, ...Object.entries(buildStates).map(([value, [label]]) => ({ value, label }))] })}${uiButton({ label: "重置", action: "jenkins-build-reset", variant: "ghost" })}</div><span class="jk-window">${items.length} 个构建 · 最近窗口</span></div>` : ""}
+    ${isBuildView(work.tab) && (feed?.state === "stale" || feed?.state === "partial") ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}
+    <div id="jenkins-workspace-panel" role="tabpanel" aria-busy="${reading}" aria-labelledby="jenkins-workspace-${work.tab}">${body}</div></section>`;
 }
 function isBuildView(tab) { return tab === "overview" || tab === "history"; }

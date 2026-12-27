@@ -120,12 +120,15 @@ const periodSelect = (days) =>
   });
 
 export function renderShell(s) {
+  const update = s.mode === "live" && s.consoleUpdated
+    ? `<div class="inline-notice" role="status"><span>工作台已有新版本，保存输入后刷新即可使用。</span>${uiButton({label:"加载新版",action:"reload-console",icon:"RefreshCw",disabled:Boolean(s.pendingAction)})}</div>`
+    : "";
   const storage = s.snapshot?.storage;
   const warning =
     storage?.status === "read-only"
       ? `<div class="detail-callout storage-warning" role="status"><strong>存储只读${storage.reason ? ` · ${e(storage.reason)}` : ""}</strong><p>${e(storage.message || "当前无法写入，可以继续查看和导出记录。")}</p></div>`
       : "";
-  return `${renderSidebar(s, pages)}<div class="shell">${renderTopbar(s, pages)}<main id="main-content" class="content" tabindex="-1">${warning}${renderPage(s)}</main></div>`;
+  return `${renderSidebar(s, pages)}<div class="shell">${renderTopbar(s, pages)}<main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s)}</main></div>`;
 }
 
 function renderPage(s) {

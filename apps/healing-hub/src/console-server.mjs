@@ -6,12 +6,14 @@ import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
+import { readSecretFile } from "./secrets.mjs";
 import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
 import {
   canonicalPath,
@@ -25,10 +27,22 @@ import {
 } from "./http-transport.mjs";
 
 const jenkinsWorkspaceOperations = new Map(
-  ["jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
+  ["jenkinsJobsRead", "jenkinsBuildsRead", "jenkinsBuildDetailRead", "jenkinsRuntimeRead"]
     .map((action) => [existingOperations[action].route, action]),
 );
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
+
+// The release controller installs this file alongside the runtime before start.
+// Development and isolated previews have no release manifest.
+function consoleRevision(root) {
+  try {
+    const tree = JSON.parse(readFileSync(join(root, ".release-manifest.json"), "utf8"))?.tree;
+    return typeof tree === "string" && /^[0-9a-f]{40}$/.test(tree) ? tree.slice(0, 16) : null;
+  } catch (error) {
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
 
 /** Same-origin management service. Execution is performed only by authenticated Agents. */
 export function createConsoleServer({
@@ -50,10 +64,13 @@ export function createConsoleServer({
   autoloopReport,
 } = {}) {
   const assetRoot = resolve(publicDir);
+  const revision = consoleRevision(rootDir);
   const storageRoot = resolve(dataDir);
   if (withinDirectory(assetRoot, storageRoot))
     throw new Error("The persistent data directory must be outside publicDir.");
+  const signingKey = readSecretFile(integrationsEnv, "HUB_GRAFANA_WEBHOOK_SECRET");
   const service = createHealingService({
+    grafanaWebhookSecret: [consoleToken, workerToken, grafanaToken].includes(signingKey) ? "" : signingKey,
     rootDir: resolve(rootDir),
     dataDir: storageRoot,
     clock,
@@ -109,12 +126,21 @@ export function createConsoleServer({
           response.end();
           return;
         }
+        if (revision && ["/", "/index.html", "/console-v20.html"].includes(path))
+          response.setHeader("Server-Timing", `heal-ui;desc="${revision}"`);
         await staticFile(request, response, assetRoot, path === "/v20/" ? "/v20/index.html" : path, canonicalStorage);
         return;
       }
       if (!path.startsWith(API_PREFIX + "/"))
         throw new ConsoleError(404, "NOT_FOUND", "API route not found.");
       const route = path.slice(API_PREFIX.length);
+      if (route === "/webhooks/grafana") {
+        requireMethod(request, "POST");
+        if (request.url !== API_PREFIX + route)
+          throw new ConsoleError(400, "INVALID_REQUEST", "告警入口不接受查询参数或别名。");
+        json(response, 200, await service.monitoringFindings.receive(request));
+        return;
+      }
       if(await advancedRoutes.machine(route,request,response))return;
       if (route === operations.sessionCreate.route) {
         requireMethod(request, [operations.sessionCreate.method, operations.sessionDelete.method]);
@@ -133,6 +159,7 @@ export function createConsoleServer({
             await service.snapshot(),
             session.identity,
           );
+          if (revision) response.setHeader("X-Heal-Console", revision);
           json(
             response,
             200,
@@ -174,6 +201,21 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      if (route === "/monitoring/findings") {
+        requireMethod(request, "GET");
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await service.monitoringFindings.list(params));
+        return;
+      }
+      const repair = /^\/monitoring\/findings\/([a-f0-9-]{36})\/repair$/.exec(route);
+      if (repair) {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        const body = await readBody(request);
+        json(response, 200, await service.monitoringFindings.repair(repair[1], body, identity.actor));
+        return;
+      }
       if (route === "/repair-policy") {
         requireMethod(request, "GET");
         request.resume();
@@ -191,6 +233,7 @@ export function createConsoleServer({
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);
         request.resume();
+        if (revision) response.setHeader("X-Heal-Console", revision);
         json(response, 200, auth.decorate(await service.snapshot(), identity));
         return;
       }

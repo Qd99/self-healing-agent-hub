@@ -6,6 +6,7 @@ const githubReads = Object.freeze({
   "github-issue": "githubIssue",
   "github-pr": "githubPr",
 });
+const findingsPath = "/api/healing/monitoring/findings";
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
@@ -25,10 +26,14 @@ export function createApiClient({
   fetch: fetchRequest = globalThis.fetch,
   timeoutMs,
   validateResponse = () => {},
+  initialRelease = globalThis.performance?.getEntriesByType?.("navigation")[0]?.serverTiming
+    ?.find(item => item.name === "heal-ui")?.description,
 } = {}) {
   let csrfToken = "";
   let revision = -1;
   let sessionGeneration = 0;
+  if (!/^[a-f0-9]{16}$/.test(initialRelease)) initialRelease = undefined;
+  let consoleUpdated = false;
   const uncertainRequests = new Map();
   function setSnapshot(snapshot) {
     if (!snapshot || snapshot.mode !== "live") return;
@@ -96,6 +101,27 @@ export function createApiClient({
           status: response.status,
           code: "INVALID_RESPONSE",
         });
+      }
+      if (!controller.signal.aborted && sessionGeneration === generation &&
+          (path === operations.snapshotRead.path || path === operations.sessionCreate.path)) {
+        let release = response.ok ? response.headers.get("x-heal-console") : null;
+        // A restart can invalidate the session. Check the static entry without
+        // attaching any manager credentials or replacing the original 401.
+        if (response.status === 401 && initialRelease && !consoleUpdated && path === operations.snapshotRead.path) {
+          try {
+            const entry = await fetchRequest("./", {
+              method: "HEAD", credentials: "same-origin", mode: "same-origin",
+              redirect: "error", cache: "no-store", signal: controller.signal,
+            });
+            if (entry.ok) release = entry.headers.get("server-timing")?.match(/heal-ui;desc="([a-f0-9]{16})"/)?.[1];
+          } catch {
+            // The original authentication error remains authoritative.
+          }
+        }
+        if (release && /^[0-9a-f]{16}$/.test(release) && !controller.signal.aborted && sessionGeneration === generation) {
+          initialRelease ??= release;
+          consoleUpdated ||= release !== initialRelease;
+        }
       }
       if (!response.ok)
         throw new ConsoleApiError(
@@ -175,6 +201,7 @@ export function createApiClient({
     return validateExisting(operationId, value);
   }
   return {
+    get consoleUpdated() { return consoleUpdated; },
     setSnapshot,
     clearSession,
     invalidateReads,
@@ -239,9 +266,10 @@ export function createApiClient({
       const { path, method } = existingOperations[id];
       return validateExisting(id, await request(path, { method, signal, operationId: id }));
     },
-    getJenkinsBuilds: (options = {}) => checkedRead("jenkinsBuildsRead", {}, options),
+    getJenkinsJobs: (options = {}) => checkedRead("jenkinsJobsRead", {}, options),
+    getJenkinsBuilds: ({ job, source, ...options } = {}) => checkedRead("jenkinsBuildsRead", { job, source }, options),
     getJenkinsBuildDetail: (query, options = {}) => checkedRead("jenkinsBuildDetailRead", query, options),
-    getJenkinsRuntime: (view, options = {}) => checkedRead("jenkinsRuntimeRead", { view }, options),
+    getJenkinsRuntime: (view, { job, source, ...options } = {}) => checkedRead("jenkinsRuntimeRead", { view, job, source }, options),
     verifyTask: (id, body) =>
       request(`${taskPath(id)}/verification`, { method: "POST", body }),
     taskAction(id, action, body) {
@@ -269,6 +297,17 @@ export function createApiClient({
       }),
     updateMonitoring: (body) =>
       request("/api/healing/monitoring", { method: "PUT", body }),
+    readMonitoringFindings: ({ namespace, page }, { signal } = {}) =>
+      request(findingsPath + "?" + new URLSearchParams({ namespace, page }), {
+        signal,
+        acceptSnapshot: () => false,
+      }),
+    repairMonitoringFinding: (id, { sourceId, sourceFingerprint, buildNumber }) =>
+      request(`${findingsPath}/${encodeURIComponent(id)}/repair`, {
+        method: "POST",
+        body: { sourceId, sourceFingerprint, buildNumber },
+        acceptSnapshot: () => false,
+      }),
     checkMonitoring: () =>
       request("/api/healing/monitoring/check", { method: "POST", body: {} }),
   };

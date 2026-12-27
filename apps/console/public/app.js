@@ -7,6 +7,8 @@ import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
+import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
+import { createTracePipelines } from "./trace-pipelines.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
 import { getApprovalFlow } from "./approvals.js";
@@ -127,14 +129,24 @@ const ciController = createCiController({
   runMutation,
   refreshWorkspace,
 });
+const tracePipelines = createTracePipelines({ state, api, render, requireAuthentication });
 const jenkinsController = createJenkinsWorkspaceController({
   state, api, render: () => render(), requireAuthentication,
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
-const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
-const flowResizeObserver = new ResizeObserver((entries) => {
-  for (const { target } of entries) fitFlowCanvas(target);
+const workbenchController = createWorkbenchController({
+  state, api, render, runMutation, requireAuthentication,
+  refreshSnapshot: (options) => loadData(state.mode, options),
 });
+app.addEventListener("toggle", workbenchController.handleToggle, true);
+for (const type of ["pointerdown", "compositionstart"])
+  app.addEventListener(type, jenkinsController.holdPicker, true);
+for (const type of ["pointerup", "pointercancel", "click", "change", "focusout", "compositionend", "keydown"])
+  window.addEventListener(type, jenkinsController.finishPicker);
+window.addEventListener("blur", jenkinsController.finishPicker);
+const flowResizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
+  for (const { target } of entries) fitFlowCanvas(target);
+}) : null;
 
 function fitFlowCanvas(canvas) {
   const space = canvas.querySelector(".af-canvas-space");
@@ -145,6 +157,7 @@ function fitFlowCanvas(canvas) {
 }
 
 function render() {
+  if (jenkinsController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -155,7 +168,9 @@ function render() {
     document.querySelector(".af-canvas-scroll")?.scrollLeft || 0;
   const inTrace = state.view === "trace";
   const traceFocus = inTrace && active?.closest?.(".trace-page");
-  const scrollSelector = inTrace
+  const scrollSelector = state.view === "jenkins"
+    ? "#jenkins-job-results"
+    : inTrace
     ? "[data-trace-scroll]"
     : state.view === "requirements"
       ? "[data-requirement-scroll]"
@@ -165,7 +180,7 @@ function render() {
         app.querySelectorAll(scrollSelector),
         ({ id, dataset, scrollTop, scrollLeft }) => ({
           id,
-          key: dataset?.requirementScroll,
+          key: dataset?.requirementScroll ?? dataset?.jobQuery,
           scrollTop,
           scrollLeft,
         }),
@@ -187,7 +202,11 @@ function render() {
     state.sidebarCollapsed && !mobileViewport.matches
       ? "collapsed"
       : "expanded";
-  app.innerHTML = renderShell(state);
+  state.consoleUpdated = api.consoleUpdated;
+  const expandedBuildTasks = state.view === "overview"
+    ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
+    : null;
+  app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
@@ -201,15 +220,15 @@ function render() {
   }
 
   const canvas = document.querySelector(".af-canvas-scroll");
-  flowResizeObserver.disconnect();
+  flowResizeObserver?.disconnect();
   if (canvas) {
     fitFlowCanvas(canvas);
     canvas.scrollLeft = flowScroll;
-    flowResizeObserver.observe(canvas);
+    flowResizeObserver?.observe(canvas);
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
-    if (replacement && replacement.dataset?.requirementScroll === previous.key) {
+    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery) === previous.key) {
       replacement.scrollTop = previous.scrollTop;
       replacement.scrollLeft = previous.scrollLeft;
     }
@@ -314,7 +333,8 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   render();
   refreshDetail();
   refreshCreate();
-  void workbenchController.sync(state.view === "trace" && manualRefresh);
+  void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);
+  void tracePipelines.sync(manualRefresh);
   jenkinsController.sync(manualRefresh);
 }
 function closeDetail() {
@@ -431,7 +451,14 @@ function resetTrace() {
   Object.assign(state, initialTrace);
 }
 function setView(view) {
-  if (state.view === "trace" && view !== "trace") resetTrace();
+  if (state.view === "tasks" && view !== "tasks" && state.taskHistoryScope) {
+    state.taskHistoryScope = false;
+    taskController.reset();
+  }
+  if (state.view === "trace" && view !== "trace") {
+    tracePipelines.reset();
+    resetTrace();
+  }
   state.view = view;
 }
 function go(view) {
@@ -617,7 +644,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     }
   }
 }
-async function runMutation(key, request, { onSuccess, onError } = {}) {
+async function runMutation(key, request, { onSuccess, onError, isCurrent } = {}) {
   if (state.pendingAction || state.authRequired || state.mode !== "live")
     return null;
   const mode = state.mode;
@@ -627,13 +654,18 @@ async function runMutation(key, request, { onSuccess, onError } = {}) {
   refreshWorkspace();
   try {
     const result = await request();
-    if (state.mode !== mode || state.snapshot?.project.id !== projectId)
+    if (
+      state.mode !== mode ||
+      state.snapshot?.project.id !== projectId ||
+      (isCurrent && !isCurrent())
+    )
       return null;
     if (result.snapshot) setSnapshot(result.snapshot);
     const showSuccess = onSuccess?.(result) !== false;
     if (showSuccess && result.message) toast(result.message, "success");
     return result;
   } catch (error) {
+    if (isCurrent && !isCurrent()) return null;
     onError?.(error);
     if (error.status === 401) requireAuthentication(error);
     if (error.status === 409) await loadData(state.mode, { background: true });
@@ -697,6 +729,13 @@ function runDemoAction(command, id, payload) {
   }
 }
 
+function setDashboardPeriod(value) {
+  const days = Number(value);
+  state.days = [1, 7, 30].includes(days) ? days : 7;
+  render();
+  document.querySelector("#period")?.focus({ preventScroll: true });
+}
+
 document.addEventListener("click", (event) => {
   if (event.target.closest(".skip-link")) {
     event.preventDefault();
@@ -715,9 +754,28 @@ document.addEventListener("click", (event) => {
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (!button || button.disabled) return;
+  if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
+    const { job, build } = button.dataset;
+    const list = state.jenkinsWorkspace?.builds;
+    const selected = list?.items.find(item => String(item.number) === build);
+    if (job === list?.jobName && selected) {
+      tracePipelines.open(job, selected.number, { timestamp: selected.timestampMs });
+      go("trace");
+    } else toast("构建或流水线已变化，请刷新记录后再查看全链路。", "warning");
+    return;
+  }
+  if (tracePipelines.click(button)) {
+    if (button.dataset.action === "trace-pipeline-run") void workbenchController.sync();
+    return;
+  }
   if(workbenchController.handleClick(event,button))return;
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
+  if (action === "reload-console" && state.consoleUpdated && !state.pendingAction) {
+    if (window.confirm("刷新会清除未保存的输入，确定已保存并加载新版工作台吗？"))
+      location.reload();
+    return;
+  }
   if (action === "sidebar-toggle") {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     try {
@@ -747,8 +805,13 @@ document.addEventListener("click", (event) => {
     state.mobileNav = false;
     render();
     document.querySelector(".mobile-menu")?.focus();
-  } else if (action === "navigate") go(view);
-  else if (action === "dashboard-filter") {
+  } else if (action === "navigate") {
+    if (state.view === "overview" && view === "tasks")
+      taskController.applyReportFilter({ dimension: "all", days: 0 });
+    go(view);
+  } else if (action === "dashboard-period") {
+    setDashboardPeriod(button.dataset.period);
+  } else if (action === "dashboard-filter") {
     if (
       taskController.applyReportFilter({
         dimension: button.dataset.dimension,
@@ -1058,6 +1121,7 @@ document.addEventListener("compositionend", (event) => {
   if (event.target.id === "task-search") taskController.handleInput(event);
 });
 document.addEventListener("change", (event) => {
+  if (tracePipelines.change(event.target)) return;
   if (state.view === "trace" && event.target.id === "trace-run-status") {
     state.traceStatus = String(event.target.value ?? "all");
     render();
@@ -1083,19 +1147,14 @@ document.addEventListener("change", (event) => {
   if (administrationController.handleChange(event)) return;
   if (monitoringController.handleChange(event)) return;
   if (taskController.handleChange(event)) return;
-  if (event.target.id === "period") {
-    state.days = [1, 7, 30].includes(Number(event.target.value))
-      ? Number(event.target.value)
-      : 7;
-    render();
-    document.querySelector("#period")?.focus({ preventScroll: true });
-  }
+  if (event.target.id === "period") setDashboardPeriod(event.target.value);
 });
 
 document.addEventListener("submit", (event) => {
   if(workbenchController.handleSubmit(event))return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();
+    if (state.view === "jenkins" && !canImportJenkinsBuild(state)) return;
     ciController.importBuild(Object.fromEntries(new FormData(event.target)));
     return;
   }

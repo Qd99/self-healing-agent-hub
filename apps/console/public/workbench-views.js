@@ -11,7 +11,7 @@ export function renderWorkbenchPage(s){
   if(s.view==="requirements")return renderRequirements(s,w);
   const observed=w.detail?.observedAt||w.data?.observedAt;
   let content;
-  if(isAdvanced(w.tab))content=renderAdvanced(s,w);
+  if(s.view!=="metrics"&&isAdvanced(w.tab))content=renderAdvanced(s,w);
   else if(s.view==="trace")content=renderTrace(s,w);
   else if(s.view==="metrics")content='<section class="ui-card wb-reading">'+renderMetrics(s,w)+'</section>';
   else if(w.tab==="zentao")content='<section class="ui-card wb-reading">'+renderZentao(s,w)+'</section>';
