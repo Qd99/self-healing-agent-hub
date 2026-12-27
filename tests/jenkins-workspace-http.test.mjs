@@ -1109,7 +1109,7 @@ test("authorized inputs are typed and separate from verified SCM in both HTTP co
     jenkins: { ...config, catalogEvidence: "read", publicOrigin: origin },
     respond(call) {
       if (call.path !== jobPath + "42/api/json") return upstream(call);
-      assert.match(call.tree, /parameters\[_class,name,value\]\{0,50\}/);
+      assert.match(call.tree, /parameters\[_class,name,value\]\{0,51\}/);
       const data = buildData(42);
       const string = "hudson.model.StringParameterValue";
       const boolean = "hudson.model.BooleanParameterValue";
@@ -1191,4 +1191,29 @@ test("HTTP step pages and logs keep the selected stage, suppress credentials and
     for (const patch of [{ page: 3 }, { page: undefined }, { pages: 1 }, { page: "2" }])
       assert.throws(() => check("jenkinsBuildDetailRead", { ...item, ...patch }), { code: "INVALID_RESPONSE" });
   }
+});
+
+test("an input duplicated beyond the Jenkins projection limit never appears unambiguous", async (t) => {
+  const flag = { name: "FORCE_REBUILD", _class: "hudson.model.BooleanParameterValue", value: false };
+  const fields = [flag, ...Array.from({ length: 49 }, (_, i) => ({ name: "HIDDEN_" + i }))];
+  const hub = await connected(t, {
+    jenkins: { ...config, catalogEvidence: "read" },
+    respond(call) {
+      if (call.path !== jobPath + "42/api/json") return upstream(call);
+      const limit = Number(/parameters\[_class,name,value\]\{0,(\d+)\}/.exec(call.tree)[1]);
+      const data = buildData(42);
+      data.actions.push({ _class: "hudson.model.ParametersAction", parameters: fields.slice(0, limit) });
+      return Response.json(data);
+    },
+  });
+  const valid = await selected(hub, "parameters");
+  assert.deepEqual(valid.data, { items: [{ name: flag.name, value: false }], hidden: 49 });
+  fields.push({ ...flag, value: true });
+  const clipped = await selected(hub, "parameters");
+  assert.deepEqual(clipped.data, { items: [], hidden: null });
+  assert.equal(clipped.metadata.commitSha, commit);
+  for (const check of [validateExisting, browser.validateExisting])
+    assert.throws(() => check("jenkinsBuildDetailRead", {
+      ...valid, data: { ...valid.data, hidden: null },
+    }), { code: "INVALID_RESPONSE" });
 });

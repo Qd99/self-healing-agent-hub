@@ -44,9 +44,10 @@ export function validEvidenceFields(detail) {
         page < 1 || page > pages || pages < 2 || pages > jenkinsWorkspace.limits.logPages) return false;
   }
   if (part !== "parameters" || state !== "ready" || data === null) return true;
-  return Array.isArray(data?.items) && Object.keys(data).length === 2 &&
-    Number.isSafeInteger(data.hidden) && data.hidden >= 0 &&
-    data.items.length <= jenkinsWorkspace.limits.parameters &&
+  if (!Array.isArray(data?.items) || Object.keys(data).length !== 2) return false;
+  if (data.hidden === null) return data.items.length === 0;
+  return Number.isSafeInteger(data.hidden) && data.hidden >= 0 &&
+    data.items.length + data.hidden <= jenkinsWorkspace.limits.parameters &&
     data.items.every((entry) => entry && Object.keys(entry).length === 2 && isJenkinsInput(entry.name, entry.value)) &&
     new Set(data.items.map((entry) => entry.name)).size === data.items.length;
 }

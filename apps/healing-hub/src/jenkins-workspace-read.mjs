@@ -30,7 +30,7 @@ const reportTree = "totalCount,failCount,skipCount";
 const artifactsTree = `artifacts[fileName]{0,${limits.artifacts + 1}}`;
 const revisionTree = "SHA1,branch[name,SHA1]";
 const scmFields = `remoteUrls,lastBuiltRevision[${revisionTree}],buildsByBranchName[buildNumber,revision[${revisionTree}],marked[${revisionTree}]]`;
-const inputFields = `parameters[_class,name,value]{0,${limits.parameters}}`;
+const inputFields = `parameters[_class,name,value]{0,${limits.parameters + 1}}`;
 const queueTree = `items[id,task[url],inQueueSince,blocked,buildable,stuck]{0,${limits.queue + 1}}`;
 const nodesTree = `computer[displayName,offline,temporarilyOffline,acceptingTasks,numExecutors,executors[idle,currentExecutable[number,url]]{0,${limits.slots + 1}}]{0,${limits.nodes + 1}}`;
 const windowTtlMs = 15_000;
@@ -315,13 +315,15 @@ function buildInputs(build) {
       if (!Array.isArray(action.parameters)) throw upstreamError();
       return action.parameters;
     });
+  // A clipped action may contain another value for an otherwise unique input.
+  if (params.length > limits.parameters) return { items: [], hidden: null };
   const seen = new Set(), duplicates = new Set();
   for (const param of params) {
     if (seen.has(param?.name)) duplicates.add(param?.name);
     seen.add(param?.name);
   }
   const items = [];
-  for (const param of params.slice(0, limits.parameters)) {
+  for (const param of params) {
     const { name, value, _class } = param ?? {};
     const expected = typeof value === "boolean" ? "hudson.model.BooleanParameterValue" : "hudson.model.StringParameterValue";
     if (!duplicates.has(name) && _class === expected && isJenkinsInput(name, value)) items.push({ name, value });

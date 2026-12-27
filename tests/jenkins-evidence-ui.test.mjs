@@ -260,3 +260,10 @@ test("report log actions open the chosen stage's first group, even for the alrea
     assert.doesNotMatch(h.html(), /上一组|下一组/);
   }
 });
+
+test("the parameter limit explains omitted values without inventing an exact count", () => {
+  const html = panel(render("parameters", "ready", { items: [], hidden: null }, { metadata }));
+  assert.match(html, /参数数量超出读取上限/);
+  assert.doesNotMatch(html, /已隐藏|没有可展示的参数/);
+  link(html, "parameters/");
+});

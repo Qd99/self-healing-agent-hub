@@ -178,6 +178,7 @@ function parameterPanel({ state, data, metadata }, build, jobName) {
   const showHidden = Number.isSafeInteger(inputs?.hidden) && inputs.hidden >= 0;
   return `<section class="jk-inputs"><h4>构建参数${showHidden ? `<small>已隐藏 ${inputs.hidden} 项</small>` : ""}</h4>
     ${items.length ? rows(items.map(({ name, value }) => [name, value === "" ? "空字符串" : value]))
+      : inputs?.hidden === null ? help("参数数量超出读取上限，无法确认同名参数的取值，本次不展示输入值。")
       : help(inputs ? "没有可展示的参数。" : "当前未提供参数明细。")}
     <p>凭据不展示。${items.some(({ name }) => name === "CANDIDATE_SHA") ? "候选 SHA 仅为构建输入，实际提交以源码核验为准。" : ""}</p>
     <h4>构建来源</h4>${rows([
