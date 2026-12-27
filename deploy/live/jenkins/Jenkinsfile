@@ -56,7 +56,7 @@ for (const [key, size] of [['SOURCE_SHA', 40], ['TREE_SHA', 40], ['BUNDLE_SHA', 
   const value = process.env[key]
   if (value.length !== size || /[^a-f0-9]/i.test(value)) throw Error('Invalid ' + key)
 }
-const response = await fetch('http://hub-packages.healing-hub-live.svc:8080/runtime.tgz', {
+const response = await fetch('http://10.43.32.55:8080/runtime.tgz', {
   redirect: 'error', signal: AbortSignal.timeout(30000)
 })
 if (response.status !== 200) throw Error('Package HTTP ' + response.status)

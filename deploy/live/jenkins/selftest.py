@@ -115,7 +115,7 @@ def check(case, data=bundle, *, error=None, **overrides):
         assert "/ 200" in result.stdout and "/api/healing/snapshot 200" in result.stdout
 
 
-source = "http://hub-packages.healing-hub-live.svc:8080/runtime.tgz"
+source = "http://10.43.32.55:8080/runtime.tgz"
 assert shell.count(source) == 1
 with HTTPServer(("127.0.0.1", 0), Package) as server:
     local_shell = shell.replace(source, f"http://127.0.0.1:{server.server_port}/runtime.tgz")
