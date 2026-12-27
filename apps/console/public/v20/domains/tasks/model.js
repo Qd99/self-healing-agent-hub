@@ -121,6 +121,14 @@ export function dailyTrend(snapshot, now = Date.now()) {
   return days;
 }
 
+function readOnlyStorageReason(storage) {
+  if (storage?.status !== "read-only") return null;
+  const reason = Object.hasOwn(storage, "reason") ? storage.reason : null;
+  if (reason === "STORE_FULL") return "达到配置容量上限";
+  if (reason === "STORE_WRITE_ERROR") return "最近一次保存失败；该次变更未写入本地状态。";
+  return "原因未提供";
+}
+
 export function overviewModel(snapshot) {
   const rows = taskRows(snapshot);
   return {
@@ -137,6 +145,7 @@ export function overviewModel(snapshot) {
     generatedAt: snapshot?.generatedAt ?? null,
     project: snapshot?.project,
     storage: snapshot?.storage?.status,
+    storageReason: readOnlyStorageReason(snapshot?.storage),
     engines: (snapshot?.engines ?? []).map(({ id, name, status }) => ({
       id,
       name,

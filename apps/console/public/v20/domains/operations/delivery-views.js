@@ -87,8 +87,10 @@ function verification({ entry, target, ci }) {
     listTable(["PR 检查", "提交检查", "文件检查", "CI 检查"], [[
       text(checks?.pullRequest), text(checks?.commit), text(checks?.files), text(checks?.ci),
     ]]) +
-    listTable(["CI context", "上游状态", "更新时间"], contexts.map((row) => [
+    listTable(["CI context", "上游状态", "更新时间", "GitHub 状态记录 ID"], contexts.map((row) => [
       text(row?.context), text(row?.state), text(row?.updatedAt),
+      receipt.provider === "github" && receipt.schemaVersion === 1 && row && Object.hasOwn(row, "id") &&
+        Number.isSafeInteger(row.id) && row.id > 0 ? text(row.id) : "本条未提供",
     ]), "未提供 CI context 记录") +
     listTable(["绑定字段", "当前任务", "回执目标"], targetFields.map(([key, label]) => [
       text(label), text(target[key]), text(receipt.target?.[key]),
