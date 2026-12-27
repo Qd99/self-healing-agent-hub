@@ -374,7 +374,7 @@ function projectPanel(w, message) {
   );
 }
 
-function findingHistory(row) {
+function findingHistory(row, w) {
   const details = props([
     ["告警指纹", row.fingerprint],
     ["分组哈希", row.groupKeyHash],
@@ -391,7 +391,8 @@ function findingHistory(row) {
         ]),
       )
     : note("暂无事件记录");
-  return `<details><summary>投递 ${row.deliveries} 次 · 查看历史</summary>${details}${events}</details>`;
+  const open = w.openFindingHistory?.has(row.id) ? " open" : "";
+  return `<details data-finding-history="${e(row.id)}"${open}><summary>投递 ${row.deliveries} 次 · 查看历史</summary>${details}${events}</details>`;
 }
 
 function findingTask(s, id) {
@@ -477,7 +478,7 @@ function findingPanel(s, w, namespace, message) {
         <div>开始 ${time(row.startsAt)}${note("结束 " + (row.endsAt ? time(row.endsAt) : active ? "尚未恢复" : "未提供"))}</div>
         <div>分组 <code title="${e(row.groupKeyHash)}">${e(row.groupKeyHash.slice(0, 12))}</code></div>
         <div>${findingAction(s, w, row)}</div>
-      </div>${findingHistory(row)}${findingForm(s, w, row)}
+      </div>${findingHistory(row,w)}${findingForm(s, w, row)}
     </article>`;
   }
   const rows = Array.from(findingGroups(items), (group) => {

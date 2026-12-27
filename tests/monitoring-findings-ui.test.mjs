@@ -111,6 +111,10 @@ function panel(reply = () => list(), overrides = {}) {
     tab,
     click,
     sync: controller.sync,
+    history: (findingHistory, open) =>
+      controller.handleToggle({
+        target: { dataset: { findingHistory }, isConnected: true, open },
+      }),
     toggle: (hash, open) =>
       controller.handleToggle({
         target: { dataset: { findingGroup: hash }, open, isConnected: true },
@@ -131,6 +135,22 @@ function panel(reply = () => list(), overrides = {}) {
     posts: () => calls.filter((c) => c.method === "POST"),
   };
 }
+
+test("expanded delivery history survives background rendering but not a namespace change", async () => {
+  const h = panel(() => list());
+  await settle();
+  h.history(id, true);
+  assert.match(h.html(), /data-finding-history="[^"]+" open/);
+  await h.sync(false);
+  assert.match(h.html(), /data-finding-history="[^"]+" open/);
+  h.history(id, false);
+  assert.doesNotMatch(h.html(), /data-finding-history="[^"]+" open/);
+  h.history(id, true);
+  h.namespace("jobs");
+  h.namespace("api");
+  await settle();
+  assert.doesNotMatch(h.html(), /data-finding-history="[^"]+" open/);
+});
 
 test("Grafana queue uses configured namespaces, server pages, escaped history and independent signature status", async () => {
   const h = panel((url) => {

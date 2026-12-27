@@ -57,6 +57,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   function clearSelection(w){
     w.closedFindingGroups = null;
+    w.openFindingHistory = null;
     w.findingDraft = null;
     w.findingFeedback = null;
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
@@ -103,7 +104,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     request=controller;
     const read=(kind,params)=>api.readWorkbench(kind,params,{signal:controller.signal});
     if (w.view === "metrics") w.advancedProfiles = null;
-    if (w.tab === "findings") w.findingDraft = null;
+    if (w.tab === "findings") {
+      w.findingDraft = null;
+      if (force) w.openFindingHistory = null;
+    }
     w.loading=true;w.error="";render();
     let readingGithub = null;
     try{
@@ -380,7 +384,13 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleToggle({ target }) {
     const hash = target.dataset?.findingGroup;
     const w = state.workbench;
-    if (!hash || !target.isConnected || w?.tab !== "findings" || w.scope !== projectKey()) return;
+    if (!target.isConnected || w?.tab !== "findings" || w.scope !== projectKey()) return;
+    const id = target.dataset?.findingHistory;
+    if (id && w.data?.items.some(row => row.id === id)) {
+      if (target.open) (w.openFindingHistory ??= new Set()).add(id);
+      else w.openFindingHistory?.delete(id);
+    }
+    if (!hash) return;
     if (target.open) w.closedFindingGroups?.delete(hash);
     else (w.closedFindingGroups ??= new Set()).add(hash);
   }

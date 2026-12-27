@@ -339,6 +339,39 @@ test("out-of-order recovery preserves separate historical episodes and the curre
   assert.equal(historical.groupKeyHash, historical.events[0].groupKeyHash);
 });
 
+test("historical firing and resolution are checked as a batch before accepting peer recovery", async (t) => {
+  for (const order of [
+    [active, resolved],
+    [resolved, active],
+  ]) {
+    const h = await fixture(t, { HEALING_SHARED_STATE: "1" });
+    const peer = { ...active, fingerprint: "peer" };
+    const next = { ...active, startsAt: "2026-12-27T01:01:30Z" };
+    const peerEnd = { ...resolved, fingerprint: "peer" };
+    assert.equal((await h.send([peer, next])).status, 200);
+    const original = await h.list();
+    const overlapping = { ...resolved, endsAt: next.startsAt };
+    assert.equal((await h.send([peerEnd, active, overlapping])).status, 409);
+    assert.deepEqual(await h.list(), original);
+    assert.equal((await h.send([...order, peerEnd])).status, 200);
+    const { items } = await h.list();
+    assert.equal(items.length, 3);
+    assert.equal(items.filter((x) => x.status === "resolved").length, 2);
+    assert.deepEqual(
+      items.find((x) => x.status === "firing"),
+      original.items.find((x) => x.fingerprint === active.fingerprint),
+    );
+    assert.deepEqual(
+      items
+        .find(
+          (x) => x.startsAt === start && x.fingerprint === active.fingerprint,
+        )
+        .events.map((e) => e.kind),
+      ["firing", "resolved"],
+    );
+  }
+});
+
 test("management ledger pagination cannot be widened or confused by query parameters", async (t) => {
   const h = await fixture(t);
   const batch = Array.from({ length: 16 }, (_, i) => ({

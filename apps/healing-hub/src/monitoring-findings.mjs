@@ -75,18 +75,6 @@ function ingest(rows, scope, alert, groupKeyHash, at) {
     const newer = series.findLast(
       (item) => compareAlertTimes(item.startsAt, alert.startsAt) > 0,
     );
-    const older = series.find(
-      (item) => compareAlertTimes(item.startsAt, alert.startsAt) < 0,
-    );
-    if (older && !older.endsAt)
-      conflict("同指纹的上次告警尚未恢复，无法确认新的触发时间。");
-    if (
-      (older && compareAlertTimes(alert.startsAt, older.endsAt) <= 0) ||
-      (newer &&
-        (!alert.endsAt || compareAlertTimes(alert.endsAt, newer.startsAt) >= 0))
-    ) {
-      conflict("告警区间重叠或缺少恢复时间，请核对后重送。");
-    }
     if (rows.length >= maxFindings) capacity();
     row = {
       ...incoming,
@@ -111,6 +99,21 @@ function ingest(rows, scope, alert, groupKeyHash, at) {
   event(row, kind, at, groupKeyHash);
 }
 
+// A single notification can contain both ends of a historical episode.
+// Validate disjoint intervals only after all deliveries have been folded.
+function validateIntervals(rows) {
+  const nextStart = new Map();
+  for (const row of rows) {
+    const key = seriesKey(row);
+    if (
+      nextStart.has(key) &&
+      (!row.endsAt || compareAlertTimes(row.endsAt, nextStart.get(key)) >= 0)
+    )
+      conflict("告警区间重叠或缺少恢复时间，请核对后重送。");
+    nextStart.set(key, row.startsAt);
+  }
+}
+
 export function validateMonitoringFindings({
   grafanaFindings: rows,
   tasks,
@@ -119,7 +122,7 @@ export function validateMonitoringFindings({
   if (rows === undefined) return;
   if (!Array.isArray(rows) || rows.length > maxFindings) invalid();
   const ids = new Set();
-  const nextStart = new Map();
+  validateIntervals(rows);
   const byTask = new Map(tasks.map((t) => [t.task.id, t]));
   for (const row of rows) {
     object(row);
@@ -149,13 +152,6 @@ export function validateMonitoringFindings({
       normalized.severity !== row.severity
     )
       invalid();
-    const key = seriesKey(row);
-    if (
-      nextStart.has(key) &&
-      (!row.endsAt || compareAlertTimes(row.endsAt, nextStart.get(key)) >= 0)
-    )
-      invalid();
-    nextStart.set(key, row.startsAt);
     let deliveries = 0,
       closed = false,
       linked = false;
@@ -309,6 +305,7 @@ export function createMonitoringService({
           a.status.localeCompare(b.status),
       ))
         ingest(rows, projectOf(config.project), alert, groupKeyHash, at);
+      validateIntervals(rows);
       // Reject before persist: alert overload must not put the task store in read-only mode.
       if (
         Buffer.byteLength(JSON.stringify(rows)) > 2 * 1024 * 1024 ||
