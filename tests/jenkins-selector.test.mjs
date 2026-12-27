@@ -606,6 +606,7 @@ test("failed directory preserves the query for retry and never trusts an expired
   h.last("jobs").reject({ status: 503 });
   await settle();
   assert.match(h.html(), /流水线列表读取失败/);
+  assert.doesNotMatch(h.html(), /无法确认当前流水线的读取权限/);
   assert.doesNotMatch(h.html(), /没有匹配的流水线|当前流水线已不在可用列表中/);
   assert.match(h.html(), /value="release-2"/);
   assert.match(h.html(), /data-action="jenkins-retry-jobs"/);
@@ -615,6 +616,7 @@ test("failed directory preserves the query for retry and never trusts an expired
   assert.equal(h.calls.length, count);
   h.click("jenkins-retry-jobs");
   assert.notEqual(h.last("jobs"), prior);
+  assert.doesNotMatch(h.html(), /无法确认当前流水线的读取权限/);
   h.click("jenkins-retry-jobs");
   assert.equal(h.calls.length, count + 1);
   await h.list(directory);

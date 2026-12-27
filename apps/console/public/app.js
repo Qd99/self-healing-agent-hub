@@ -751,7 +751,7 @@ document.addEventListener("click", (event) => {
     if (job === list?.jobName && selected) {
       tracePipelines.open(job, selected.number, { timestamp: selected.timestampMs });
       go("trace");
-    }
+    } else toast("构建或流水线已变化，请刷新记录后再查看全链路。", "warning");
     return;
   }
   if (tracePipelines.click(button)) {

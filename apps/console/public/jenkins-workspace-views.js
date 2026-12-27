@@ -242,7 +242,7 @@ export function renderJenkinsBuildWorkspace(state) {
   let body;
   if (work.jobUnavailable) body = help(["ready", "no-data"].includes(work.jobs.state)
     ? "当前流水线已不在可用列表中，请刷新或选择其他流水线。"
-    : "暂时无法确认当前流水线的读取权限，请刷新列表后重试。");
+    : directoryMessages[work.jobs.state] ?? "当前流水线不可用，请刷新列表后重试。");
   else if (work.tab === "queue") body = queuePane(work);
   else if (work.tab === "nodes") body = nodesPane(work);
   else if (!items.length) body = help(items.length === 0 && feed?.items?.length ? "没有匹配的构建。调整搜索或状态筛选。" : messages[feed?.state] ?? "正在读取构建记录中…", feed?.state);

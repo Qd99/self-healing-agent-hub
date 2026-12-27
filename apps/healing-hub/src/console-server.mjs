@@ -36,10 +36,10 @@ const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 // Development and isolated previews have no release manifest.
 function consoleRevision(root) {
   try {
-    const { tree } = JSON.parse(readFileSync(join(root, ".release-manifest.json"), "utf8"));
+    const tree = JSON.parse(readFileSync(join(root, ".release-manifest.json"), "utf8"))?.tree;
     return typeof tree === "string" && /^[0-9a-f]{40}$/.test(tree) ? tree.slice(0, 16) : null;
   } catch (error) {
-    if (error.code === "ENOENT") return null;
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
     throw error;
   }
 }
@@ -126,14 +126,14 @@ export function createConsoleServer({
           response.end();
           return;
         }
+        if (revision && ["/", "/index.html", "/console-v20.html"].includes(path))
+          response.setHeader("Server-Timing", `heal-ui;desc="${revision}"`);
         await staticFile(request, response, assetRoot, path === "/v20/" ? "/v20/index.html" : path, canonicalStorage);
         return;
       }
       if (!path.startsWith(API_PREFIX + "/"))
         throw new ConsoleError(404, "NOT_FOUND", "API route not found.");
       const route = path.slice(API_PREFIX.length);
-      if (revision && (route === operations.snapshotRead.route || route === operations.sessionCreate.route))
-        response.setHeader("X-Heal-Console", revision);
       if (route === "/webhooks/grafana") {
         requireMethod(request, "POST");
         if (request.url !== API_PREFIX + route)
@@ -159,6 +159,7 @@ export function createConsoleServer({
             await service.snapshot(),
             session.identity,
           );
+          if (revision) response.setHeader("X-Heal-Console", revision);
           json(
             response,
             200,
@@ -232,6 +233,7 @@ export function createConsoleServer({
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);
         request.resume();
+        if (revision) response.setHeader("X-Heal-Console", revision);
         json(response, 200, auth.decorate(await service.snapshot(), identity));
         return;
       }

@@ -105,6 +105,10 @@ test("ignore other projects, other repositories, future and malformed tasks, and
   wrongRepo.task.payload.repo = "org/b";
   const invalid = task("invalid", 2);
   invalid.task.metadata.createdAt = "not a date";
+  const noMetadata = task("no-metadata",1);
+  noMetadata.status.startedAt=ago(0);
+  delete noMetadata.task.metadata;
+  assert.doesNotMatch(render([noMetadata]), /no-metadata/);
   const legacy = task("legacy", 40);
   legacy.deliveryBinding.projectScope = null;
   const tasks = [wrongProject, wrongRepo, invalid, task("future", -1), legacy];

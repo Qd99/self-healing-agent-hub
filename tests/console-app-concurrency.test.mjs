@@ -761,6 +761,18 @@ test("CI disclosures remain open through task refresh", () => {
 });
 
 
+test("a stale Jenkins build cannot open another pipeline and reports how to recover", () => {
+  const app = harness(() => assert.fail("unexpected request"));
+  app.state.view = "jenkins";
+  app.state.jenkinsWorkspace = { builds: { jobName: "current", items: [{ number: 12 }] } };
+  const dataset = { action: "jenkins-open-trace", job: "previous", build: "12" };
+  app.listeners.get("click")({
+    target: { closest: (s) => s === "[data-action]" ? { dataset } : null },
+  });
+  assert.equal(app.state.view, "jenkins");
+  assert.match(app.toastMessages[0][0], /刷新/);
+});
+
 test("release reload is opt-in and unavailable while an action is pending", () => {
   const app = harness(() => assert.fail("unexpected request"));
   let reloads = 0;

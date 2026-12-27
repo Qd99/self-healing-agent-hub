@@ -20,6 +20,11 @@ test("an open console notices a different release even when its manager session 
       join(rootDir, "configs", name),
     );
   let server, origin;
+  await mkdir(join(rootDir, "apps/console/public"), { recursive: true });
+  await writeFile(
+    join(rootDir, "apps/console/public/index.html"),
+    "<!doctype html>",
+  );
   t.after(async () => {
     await server?.shutdown();
     await rm(rootDir, { recursive: true, force: true });
@@ -36,7 +41,9 @@ test("an open console notices a different release even when its manager session 
     origin = "http://127.0.0.1:" + server.address().port;
   }
   const client = () =>
-    createApiClient({ fetch: (path, init) => fetch(origin + path, init) });
+    createApiClient({
+      fetch: (path, init) => fetch(new URL(path, origin), init),
+    });
   const tab = client();
   const render = () =>
     renderShell({
@@ -46,11 +53,33 @@ test("an open console notices a different release even when its manager session 
       consoleUpdated: tab.consoleUpdated,
     });
   await deploy("a".repeat(40));
+  const entry = await fetch(origin + "/");
+  const timing = entry.headers.get("Server-Timing");
+  assert.match(timing, /^heal-ui;desc="[a-f0-9]{16}"$/);
+  const firstPage = timing.split('"')[1];
   await tab.getSnapshot();
   await deploy("a".repeat(40));
   await tab.getSnapshot();
   assert.doesNotMatch(render(), /reload-console|never-render-this/);
   await deploy("b".repeat(40), "temporary-login");
+  for (const [path, method] of [
+    ["snapshot", "GET"],
+    ["session", "POST"],
+    ["session", "DELETE"],
+  ]) {
+    const denial = await fetch(origin + "/api/healing/" + path, { method });
+    assert.equal(denial.headers.get("X-Heal-Console"), null);
+  }
+  const newSession = createApiClient({
+    initialRelease: firstPage,
+    fetch: (path, init) =>
+      fetch(origin + path, {
+        ...init,
+        headers: { ...init.headers, Authorization: "Bearer temporary-login" },
+      }),
+  });
+  await newSession.getSnapshot();
+  assert.equal(newSession.consoleUpdated, true);
   await assert.rejects(tab.getSnapshot(), { status: 401 });
   assert.match(render(), /data-action="reload-console"/);
   assert.doesNotMatch(render(), /never-render-this|bbbbbbbb/);
@@ -59,6 +88,26 @@ test("an open console notices a different release even when its manager session 
   const fresh = client();
   await assert.rejects(fresh.getSnapshot(), { status: 401 });
   assert.equal(fresh.consoleUpdated, false);
+});
+
+test("invalid optional release metadata never prevents the server from starting", async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), "invalid-console-release-"));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  for (const body of ["{", "null", "[]", '{"tree":"unknown"}']) {
+    await writeFile(join(rootDir, ".release-manifest.json"), body);
+    const server = createConsoleServer({ rootDir, consoleToken: "test" });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const reply = await fetch(
+        "http://127.0.0.1:" + server.address().port + "/api/healing/snapshot",
+      );
+      assert.equal(reply.status, 401);
+      assert.equal(reply.headers.get("X-Heal-Console"), null);
+    } finally {
+      await server.shutdown();
+    }
+  }
 });
 
 test("unversioned or malformed responses and abandoned reads do not flag updates", async () => {

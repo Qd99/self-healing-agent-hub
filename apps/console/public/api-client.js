@@ -26,11 +26,13 @@ export function createApiClient({
   fetch: fetchRequest = globalThis.fetch,
   timeoutMs,
   validateResponse = () => {},
+  initialRelease = globalThis.performance?.getEntriesByType?.("navigation")[0]?.serverTiming
+    ?.find(item => item.name === "heal-ui")?.description,
 } = {}) {
   let csrfToken = "";
   let revision = -1;
   let sessionGeneration = 0;
-  let initialRelease;
+  if (!/^[a-f0-9]{16}$/.test(initialRelease)) initialRelease = undefined;
   let consoleUpdated = false;
   const uncertainRequests = new Map();
   function setSnapshot(snapshot) {
@@ -102,8 +104,21 @@ export function createApiClient({
       }
       if (!controller.signal.aborted && sessionGeneration === generation &&
           (path === operations.snapshotRead.path || path === operations.sessionCreate.path)) {
-        const release = response.headers.get("x-heal-console");
-        if (release && /^[0-9a-f]{16}$/.test(release)) {
+        let release = response.ok ? response.headers.get("x-heal-console") : null;
+        // A restart can invalidate the session. Check the static entry without
+        // attaching any manager credentials or replacing the original 401.
+        if (response.status === 401 && initialRelease && !consoleUpdated && path === operations.snapshotRead.path) {
+          try {
+            const entry = await fetchRequest("./", {
+              method: "HEAD", credentials: "same-origin", mode: "same-origin",
+              redirect: "error", cache: "no-store", signal: controller.signal,
+            });
+            if (entry.ok) release = entry.headers.get("server-timing")?.match(/heal-ui;desc="([a-f0-9]{16})"/)?.[1];
+          } catch {
+            // The original authentication error remains authoritative.
+          }
+        }
+        if (release && /^[0-9a-f]{16}$/.test(release) && !controller.signal.aborted && sessionGeneration === generation) {
           initialRelease ??= release;
           consoleUpdated ||= release !== initialRelease;
         }
