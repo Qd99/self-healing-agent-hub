@@ -1,3 +1,5 @@
+import { reviewBinding } from "../domains/analysis/index.js";
+
 const request = (key, action, query) => ({ key, action, query });
 
 export function monitorSelection(record, configuredNames = []) {
@@ -17,7 +19,8 @@ export function requirementsSelection(record) {
     page = "1",
     number = "",
     commentsPage = "1",
-  ] = (record || "").split(":", 5);
+    reviewPage = "1",
+  ] = (record || "").split(":", 6);
   return {
     mode: mode === "prs" ? "prs" : "issues",
     state: ["all", "open", "closed"].includes(state) ? state : "open",
@@ -25,6 +28,9 @@ export function requirementsSelection(record) {
     number: /^[1-9][0-9]{0,9}$/.test(number) ? Number(number) : null,
     commentsPage: /^[1-9][0-9]?$|^100$/.test(commentsPage)
       ? Number(commentsPage)
+      : 1,
+    reviewPage: /^[1-9][0-9]?$/.test(reviewPage) && Number(reviewPage) <= 50
+      ? Number(reviewPage)
       : 1,
   };
 }
@@ -40,7 +46,7 @@ export function workspaceRequests(route, snapshot) {
     case "overview":
       return autoloop();
     case "requirements": {
-      const { mode, state, page, number, commentsPage } =
+      const { mode, state, page, number, commentsPage, reviewPage } =
         requirementsSelection(r);
       const pr = mode === "prs";
       return [
@@ -51,6 +57,20 @@ export function workspaceRequests(route, snapshot) {
                 number,
                 page: commentsPage,
               }),
+            ]
+          : []),
+        ...(!pr && number && number <= 1e9
+          ? [
+              request("reviewHistory", "recordsRead", {
+                kind: "review", issueNumber: number, history: 1, page: reviewPage, pageSize: 20,
+              }),
+              {
+                ...request("reviewCurrent", "recordsRead", (detail) => {
+                  const binding = reviewBinding(detail, number, snapshot.project);
+                  return binding ? { kind: "review", ...binding, page: 1, pageSize: 20 } : null;
+                }),
+                after: "detail",
+              },
             ]
           : []),
       ];
@@ -150,18 +170,26 @@ export function createWorkspaceLoader({
       value = Object.fromEntries(
         specs.map(({ key: item }) => [item, { state: "loading" }]),
       );
-      for (const spec of specs) {
+      function settle(spec, result) {
+        value = { ...value, [spec.key]: result };
+        for (const next of specs) {
+          if (next.after !== spec.key) continue;
+          if (result.state === "ready") load(next, result.value);
+          else value = { ...value, [next.key]: { state: "missing" } };
+        }
+        onChange();
+      }
+      function load(spec, dependency) {
         void Promise.resolve()
-          .then(() =>
-            signal.aborted
-              ? null
-              : api.readExisting(spec.action, { query: spec.query, signal }),
-          )
+          .then(() => {
+            if (signal.aborted) return null;
+            const query = typeof spec.query === "function" ? spec.query(dependency) : spec.query;
+            return query === null ? null : api.readExisting(spec.action, { query, signal });
+          })
           .then(
             (data) => {
               if (signal.aborted) return;
-              value = { ...value, [spec.key]: { state: "ready", value: data } };
-              onChange();
+              settle(spec, data === null ? { state: "missing" } : { state: "ready", value: data });
             },
             (error) => {
               if (signal.aborted) return;
@@ -173,11 +201,12 @@ export function createWorkspaceLoader({
                 onUnauthorized();
                 return;
               }
-              value = { ...value, [spec.key]: { state: errorState(error) } };
-              onChange();
+              settle(spec, { state: errorState(error) });
             },
           );
       }
+      for (const spec of specs)
+        if (!spec.after) load(spec);
     },
     dispose() {
       controller?.abort();

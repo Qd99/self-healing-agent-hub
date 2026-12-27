@@ -1,4 +1,6 @@
 import { e, formatTime } from "../../shared/view.js";
+import { renderReviewEvidence } from "./review-evidence.js";
+export { reviewBinding } from "./review-evidence.js";
 import {
   choices,
   field,
@@ -39,9 +41,10 @@ export const requirementRecord = ({
   page,
   number,
   commentsPage,
+  reviewPage = 1,
 }) =>
-  `${mode}:${state}:${page}${number ? `:${number}:${commentsPage ?? 1}` : ""}`;
-export function renderRequirements(r, selected, s, taskHref) {
+  `${mode}:${state}:${page}${number ? `:${number}:${commentsPage ?? 1}${mode === "issues" && reviewPage > 1 ? `:${reviewPage}` : ""}` : ""}`;
+export function renderRequirements(r, selected, s, taskHref, fresh = true) {
   const { mode, state, page, number, commentsPage } = selected;
   const href = (updated) =>
     `#requirements?record=${encodeURIComponent(requirementRecord({ ...selected, ...updated }))}`;
@@ -52,7 +55,7 @@ export function renderRequirements(r, selected, s, taskHref) {
       listTable(
         ["编号", "标题", "状态", "作者", "更新"],
         data.items.map((row) => [
-          `<a href="${e(href({ number: row.number, commentsPage: 1 }))}">#${text(row.number)}</a>`,
+          `<a href="${e(href({ number: row.number, commentsPage: 1, reviewPage: 1 }))}">#${text(row.number)}</a>`,
           text(row.title),
           text(row.draft ? "草稿" : row.state),
           text(row.author),
@@ -111,8 +114,9 @@ export function renderRequirements(r, selected, s, taskHref) {
       "现有 GitHub 项目范围 · 只读。",
     ) +
     detail +
+    renderReviewEvidence(r, selected, s.project, href, fresh) +
     notConnected(
-      "三方独立需求评审与授权、Reviews／Checks、REQ–AC–TC 关联尚无完整接口。本页不替 GitHub 写入。",
+      "独立需求评审、可信授权、Reviews／Checks、REQ–AC–TC 关联尚无完整接口。本页不替 GitHub 写入。",
     )
   );
 }

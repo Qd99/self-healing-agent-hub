@@ -47,6 +47,7 @@ export function createConsoleServer({
   integrationsConfig,
   integrationsFetch = globalThis.fetch,
   integrationsEnv = process.env,
+  autoloopReport,
 } = {}) {
   const assetRoot = resolve(publicDir);
   const storageRoot = resolve(dataDir);
@@ -59,6 +60,7 @@ export function createConsoleServer({
     integrationsConfig,
     integrationsFetch,
     integrationsEnv,
+    autoloopReport,
     ...(leaseMs === undefined ? {} : { leaseMs }),
   });
   const auth = createConsoleAuth({
@@ -81,20 +83,24 @@ export function createConsoleServer({
   let shutdownPromise;
   let closingService;
   const closeService = () => (closingService ||= service.close());
+  async function assertSafeStorage() {
+    const [canonicalAssets, canonicalStorage] = await Promise.all([
+      canonicalPath(assetRoot),
+      canonicalPath(storageRoot),
+    ]);
+    if (withinDirectory(canonicalAssets, canonicalStorage))
+      throw new ConsoleError(
+        500,
+        "UNSAFE_STORAGE_PATH",
+        "持久数据目录不能位于静态资源目录内，包括符号链接目标。",
+      );
+    return canonicalStorage;
+  }
   const server = createServer((request, response) => {
     advancedMetrics.record(request,response);
     void (async () => {
       const path = pathname(request);
-      const [canonicalAssets, canonicalStorage] = await Promise.all([
-        canonicalPath(assetRoot),
-        canonicalPath(storageRoot),
-      ]);
-      if (withinDirectory(canonicalAssets, canonicalStorage))
-        throw new ConsoleError(
-          500,
-          "UNSAFE_STORAGE_PATH",
-          "持久数据目录不能位于静态资源目录内，包括符号链接目标。",
-        );
+      const canonicalStorage = await assertSafeStorage();
       if (path !== "/api" && !path.startsWith("/api/")) {
         if (path === "/v20") {
           requireMethod(request, ["GET", "HEAD"]);
@@ -390,6 +396,7 @@ export function createConsoleServer({
   server.headersTimeout = 15_000;
   let sampleTimer;
   if(service.advanced.enabled&&integrationsEnv.HUB_METRICS_SAMPLING==="1")server.on("listening",()=>{void advancedMetrics.sample();sampleTimer=setInterval(()=>void advancedMetrics.sample(),60000);sampleTimer.unref();});
+  server.on("listening", () => service.reportObservation.start(assertSafeStorage));
   server.on("close", () => {
     clearInterval(sampleTimer);
     void Promise.all([closeService(), issueDrafts.close()]).catch(() => {});

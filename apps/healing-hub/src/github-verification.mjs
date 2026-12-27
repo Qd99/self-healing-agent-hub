@@ -43,6 +43,18 @@ export function normalizeVerificationPolicy(config) {
       .digest("hex"),
   };
 }
+export function inspectDeliveryBinding({ projectScope, verificationPolicy }) {
+  const hash = normalizeVerificationPolicy(verificationPolicy)?.policyHash;
+  const policyHashMismatch = hash !== verificationPolicy?.policyHash;
+  return {
+    policyHashMismatch,
+    binding: {
+      projectScope: projectScope ?? null,
+      policyHash: policyHashMismatch ? null : (hash ?? null),
+    },
+  };
+}
+
 export function verificationTarget({ task, proposal, result, policy }) {
   return {
     proposalId: proposal.id,

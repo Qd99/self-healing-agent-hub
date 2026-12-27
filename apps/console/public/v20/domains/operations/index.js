@@ -75,6 +75,47 @@ function runner(source) {
     ]),
   );
 }
+function renderReportObservation(view) {
+  if (!view) return "";
+  const { health, reports } = view;
+  const labels = {
+    unknown: "尚未确认", online: "近期健康", stale: "健康回执过期", unavailable: "不可用",
+    unbound: "旧绑定 · 不轮询", "not-observed": "尚未观察", observed: "已观察",
+    unverified: "未核验",
+  };
+  const runLabels = {
+    queued: "排队", claimed: "已领取", unknown: "未知", done: "done",
+    nothing: "nothing", cancelled: "cancelled",
+  };
+  return panel(
+    "Autoloop 只读报告观察",
+    properties([
+      settings("可信观察配置", view.configured ? "已配置" : "未配置"),
+      settings("健康", labels[health.status]),
+      settings("上游版本", health.commit),
+      ["最后健康回执", when(health.lastSuccessAt)],
+      ["最近探测 / 回执", when(health.lastAttemptAt) + " / " + when(health.lastResultAt)],
+      settings("提示", health.reason),
+    ]) +
+      listTable(
+        ["报告任务", "收件序号", "观察状态", "最近查询", "有效观察", "上游轮次", "诊断回执"],
+        reports.map((report) => [
+          text(report.taskId), text(report.sourceSeq),
+          text(labels[report.status]) + (report.reason ? `<br>${text(report.reason)}` : ""),
+          when(report.lastAttemptAt), when(report.lastObservedAt),
+          report.runs
+            ? text(Object.entries(runLabels).map(([key, label]) => `${label} ${report.runs[key]}`).join(" · "))
+            : text(null),
+          report.receipt
+            ? `<strong>报告回执已核验</strong><br>${text(report.receipt.outdatedCount + "/" + report.receipt.checkedCount + " 份标记过期")}<br>${text("轮次 " + report.receipt.sourceRunId)} · ${when(report.receipt.observedAt)}<br>${text(report.receipt.evidenceSha256)}`
+            : text(null),
+        ]),
+        "当前项目暂无只读报告",
+      ),
+    "上游轮次状态不代表任务完成；只有已核验的结构化诊断回执才能确认只读报告完成，不代表代码变更、CI 或部署通过。",
+  );
+}
+
 export function renderWorkers(s, r, views = {}) {
   return (
     panel(
@@ -91,6 +132,7 @@ export function renderWorkers(s, r, views = {}) {
       ),
       "状态来自 Hub 真实连接，按引擎聚合，不是逐 Worker 名册。",
     ) +
+    renderReportObservation(s.autoloopReportObservation) +
     panel(
       "Autoloop 接单执行器",
       runner(r.runner),
@@ -166,25 +208,8 @@ export function renderAudit(s, { taskHref, auditQuery = "", autoloop, views = {}
     )
   );
 }
-export function renderDelivery(s, { taskHref }) {
-  const rows = s.tasks.filter((x) => x.result?.changes?.pr || x.verification);
-  return panel(
-    "PR 与 CI 核验记录",
-    listTable(
-      ["任务", "PR 编号", "提交", "CI 核验"],
-      rows.map((x) => [
-        taskLink(x, taskHref),
-        text(x.result?.changes?.pr),
-        text(x.result?.changes?.commit),
-        text(x.verification?.status, "未核验"),
-      ]),
-      "当前项目没有可查的 PR／CI 核验",
-    ) +
-      notConnected(
-        "未接可信部署回执、实际版本或制品，PR／CI 通过不代表部署完成。",
-      ),
-  );
-}
+export { projectScope, retainDeliveryExpansion } from "./delivery-model.js";
+export { renderDelivery } from "./delivery-views.js";
 export function renderHealing(s, { taskHref, autoloop, views = {} } = {}) {
   const rows = s.tasks;
   return (

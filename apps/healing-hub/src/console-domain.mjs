@@ -21,7 +21,7 @@ import {
 } from "../../../packages/contract/src/console-p1.mjs";
 import { exportMonitoringConfig } from "../../console/public/monitoring-model.js";
 import { HealingError } from "./console-store.mjs";
-import { normalizeVerificationPolicy } from "./github-verification.mjs";
+import { inspectDeliveryBinding } from "./github-verification.mjs";
 import { validateWorkbenchRecords } from "./workbench-records.mjs";
 
 export const TASK_TYPES = new Set(Object.keys(taskTypes));
@@ -945,8 +945,7 @@ export function validateStoredState(state) {
     validateTrigger(entry, originalEvents);
     if (
       entry.verificationPolicy &&
-      normalizeVerificationPolicy(entry.verificationPolicy)?.policyHash !==
-        entry.verificationPolicy.policyHash
+      inspectDeliveryBinding(entry).policyHashMismatch
     )
       invalid();
     object(entry.task.metadata);
@@ -975,7 +974,7 @@ export function validateStoredState(state) {
       validateStoredBudget(entry.lease, entry);
     } else if (entry.status.status === "running") invalid();
     if (entry.interruption !== undefined)
-      member(entry.interruption, new Set(["cancelled", "lease-expired"]));
+      member(entry.interruption, new Set(["cancelled", "lease-expired", "owner-handoff"]));
     if (entry.blockedByReconciliation) {
       const blocked = object(entry.blockedByReconciliation);
       if (
@@ -1124,6 +1123,7 @@ export function publicTask(entry) {
   // Nothing from the private lease or routing/safety control state is spread.
   const task = entry.task;
   return {
+    deliveryBinding: inspectDeliveryBinding(entry).binding,
     task: {
       id: task.id,
       type: task.type,

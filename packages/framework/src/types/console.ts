@@ -104,6 +104,11 @@ export interface ConsoleReconciliation {
 
 /** Approval, trace and diff are UI metadata; they do not add values to TaskStatus. */
 export interface ConsoleTask {
+  /** Older snapshots omit the binding. Each unavailable fact is null in live projections. */
+  readonly deliveryBinding?: {
+    readonly projectScope: string | null;
+    readonly policyHash: string | null;
+  };
   triggerEvent?: {
     fingerprint: string;
     count: number;
@@ -378,6 +383,41 @@ export type ConsoleMonitoringSaveRequest = ConsoleConfigRevisionRequest & {
   monitoring: MonitoringConfig;
 };
 
+export interface ConsoleAutoloopReportReceipt {
+  schemaVersion: 1;
+  receiptId: string;
+  sourceRunId: number;
+  sourceFinishedAt: string;
+  conclusion: "up-to-date" | "outdated";
+  checkedCount: number;
+  outdatedCount: number;
+  evidenceSha256: string;
+  observedAt: string;
+}
+
+export interface ConsoleAutoloopReportObservation {
+  configured: boolean;
+  health: {
+    status: "unknown" | "online" | "stale" | "unavailable";
+    commit: string | null;
+    lastSuccessAt: string | null;
+    lastAttemptAt: string | null;
+    lastResultAt: string | null;
+    reason: string | null;
+  };
+  reports: Array<{
+    taskId: string;
+    sourceSeq: number | null;
+    status: "unbound" | "not-observed" | "observed" | "unavailable" | "unverified";
+    lastAttemptAt: string | null;
+    lastObservedAt: string | null;
+    reason: string | null;
+    runs: Record<"queued" | "claimed" | "unknown" | "done" | "nothing" | "cancelled", number> | null;
+    /** Accepted historical diagnostic receipt, not a Worker execution result. */
+    receipt?: ConsoleAutoloopReportReceipt;
+  }>;
+}
+
 export interface ConsoleSnapshot {
   testRetentionError?:
     | "STORE_INVALID"
@@ -417,6 +457,8 @@ export interface ConsoleSnapshot {
   /** Optional for compatibility with existing API v1 snapshots. */
   monitoring?: MonitoringSnapshot;
   integrations?: ConsoleIntegrations;
+  /** Scoped read-only observations and independently accepted diagnostic receipts. */
+  autoloopReportObservation?: ConsoleAutoloopReportObservation;
   tasks: ConsoleTask[];
   activity: ConsoleActivity[];
 }

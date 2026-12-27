@@ -99,7 +99,7 @@
     {
       "id": "doc-sync",
       "name": "文档同步",
-      "enabled": true,
+      "enabled": false,
       "match": {
         "taskType": "doc-outdated"
       },
