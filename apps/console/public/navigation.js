@@ -10,7 +10,7 @@ export const NAV_GROUPS = Object.freeze([
 ]);
 
 // The shell replaces the list on each render, including when the drawer opens.
-if (typeof customElements !== "undefined") {
+if (typeof customElements !== "undefined" && typeof ResizeObserver === "function") {
   customElements.define(
     "heal-nav-scroll",
     class extends HTMLElement {

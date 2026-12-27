@@ -153,6 +153,14 @@ if (process.env.NAV_BROWSER) {
         await check(320, 568, false, "radar");
       },
     );
+    await t.test("navigation still works without ResizeObserver", async () => {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await page.addInitScript(() => { delete globalThis.ResizeObserver; });
+      await page.reload();
+      await side.locator('[data-nav="overview"]').click();
+      await side.locator('[data-nav="overview"][aria-current="page"]').waitFor();
+      assert.equal(await page.evaluate(() => typeof ResizeObserver), "undefined");
+    });
     assert.deepEqual(errors, []);
   });
 }

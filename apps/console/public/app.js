@@ -135,9 +135,9 @@ const jenkinsController = createJenkinsWorkspaceController({
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
 const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
-const flowResizeObserver = new ResizeObserver((entries) => {
+const flowResizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
-});
+}) : null;
 
 function fitFlowCanvas(canvas) {
   const space = canvas.querySelector(".af-canvas-space");
@@ -204,11 +204,11 @@ function render() {
   }
 
   const canvas = document.querySelector(".af-canvas-scroll");
-  flowResizeObserver.disconnect();
+  flowResizeObserver?.disconnect();
   if (canvas) {
     fitFlowCanvas(canvas);
     canvas.scrollLeft = flowScroll;
-    flowResizeObserver.observe(canvas);
+    flowResizeObserver?.observe(canvas);
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
