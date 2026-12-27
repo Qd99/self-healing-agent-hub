@@ -14,6 +14,8 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/console-store.mjs": 0,
   "apps/healing-hub/src/github-verification.mjs": 0,
   "apps/healing-hub/src/grafana-connection.mjs": 0,
+  "apps/healing-hub/src/grafana-webhook.mjs": 0,
+  "apps/healing-hub/src/monitoring-findings.mjs": 2,
   "apps/healing-hub/src/jenkins-source.mjs": 0,
   "apps/healing-hub/src/secrets.mjs": 0,
   "apps/healing-hub/src/workbench-observation.mjs": 0,

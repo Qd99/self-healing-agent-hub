@@ -265,6 +265,7 @@ export function createCiVerificationService({
   }
 
   return {
+    registerBuild,
     async readJenkinsStages() {
       const { project } = await loadConfig();
       const integration = await integrations();

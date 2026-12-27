@@ -2,6 +2,7 @@
 import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced,requirementSections } from "./workbench-model.js";
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
+import { checkFindings, repairBlock, repairReceipt } from "./monitoring-findings.js";
 
 function checkMonitoringResult(tab, query, data) {
   const invalid = () => { throw new Error("监控响应与当前查询不符或格式错误。"); };
@@ -55,6 +56,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       throw Object.assign(new Error("GitHub 来源与当前项目不一致，请刷新后核对。"), { code: "GITHUB_SOURCE_CHANGED" });
   }
   function clearSelection(w){
+    w.closedFindingGroups = null;
+    w.findingDraft = null;
+    w.findingFeedback = null;
     w.selected=null;w.detail=null;w.reviews=null;w.commentPage=1;w.detailPage=1;w.detailFilter="all";
     w.discussionOpen=false;w.commentQuery="";w.requirementSection="document";
     w.issueDraft=null;w.issueEditing=false;w.editorBody="";w.editorMode="source";w.editorSaved=false;w.editorBaseHash="";w.editorBaseUpdatedAt="";
@@ -76,7 +80,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   const differentHead = (a, b) => a && b && a.toLowerCase() !== b.toLowerCase();
   async function sync(force=false, { reuseGithubList = false } = {}){
     const w=ensure();
-    if(!w||!usable()||state.pendingAction)return;
+    if(!w||!usable())return;
+    if (state.pendingAction && !(state.pendingAction === "finding-repair" && w.view === "metrics" && !w.findingDraft)) return;
+    if (!force && w.findingDraft && currentRepairDraft(w)) return;
     if (!force && w.view === "requirements" && w.githubPaused) return;
     const taskTrace = w.view === "trace" && w.tab === "trace";
     const selected = taskTrace && state.snapshot.tasks.find(({ task }) => task.id === state.traceSelected);
@@ -97,6 +103,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     request=controller;
     const read=(kind,params)=>api.readWorkbench(kind,params,{signal:controller.signal});
     if (w.view === "metrics") w.advancedProfiles = null;
+    if (w.tab === "findings") w.findingDraft = null;
     w.loading=true;w.error="";render();
     let readingGithub = null;
     try{
@@ -171,6 +178,14 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       }else if (w.view === "metrics") {
         const namespace = w.namespace || state.snapshot.monitoring?.namespaces?.[0];
         if (!namespace) throw new Error("未配置监控命名空间。");
+        if (w.tab === "findings") {
+          const page = w.page;
+          const data = await api.readMonitoringFindings({ namespace, page }, { signal: controller.signal });
+          if (!isCurrent(w,g)) return;
+          checkFindings(data, state.snapshot.project.id, namespace, page);
+          w.data = data;
+          return;
+        }
         const params = w.tab === "alerts" ? { namespace } : { namespace, metric: w.metric, range: w.range };
         const data = await read(w.tab, params);
         if (!isCurrent(w,g)) return;
@@ -237,6 +252,17 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     event.preventDefault?.();
     if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
+    }else if(action==="wb-finding-repair" && w.tab==="findings"){
+      const row = w.data?.items.find(item => item.id === button.dataset.id);
+      if (repairBlock(state, w, row)) return true;
+      const {sourceId, sourceFingerprint} = state.snapshot.integrations.jenkins;
+      w.findingDraft = {id:row.id, sourceId, sourceFingerprint, buildNumber:"", error:""};
+      w.findingFeedback = null;
+      render();
+      if (typeof document !== "undefined") document.getElementById("wb-finding-build")?.focus();
+    }else if(action==="wb-finding-cancel" && w.tab==="findings" && !state.pendingAction){
+      w.findingDraft = null;
+      render();
     }else if(action==="wb-retry-github-detail"&&w.view==="requirements"){
       if(!w.loading&&!dirty(w)&&w.githubReadError?.part==="detail")
         void sync(true,{reuseGithubList:true});
@@ -351,9 +377,22 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }
     return true;
   }
+  function handleToggle({ target }) {
+    const hash = target.dataset?.findingGroup;
+    const w = state.workbench;
+    if (!hash || !target.isConnected || w?.tab !== "findings" || w.scope !== projectKey()) return;
+    if (target.open) w.closedFindingGroups?.delete(hash);
+    else (w.closedFindingGroups ??= new Set()).add(hash);
+  }
   function handleInput(event){
     const w=ensure();if(!w)return false;
     const id=event.target?.id,value=event.target?.value;
+    if (id === "wb-finding-build" && w.findingDraft) {
+      w.findingDraft.buildNumber = value;
+      const confirm = event.target.form?.elements.confirm;
+      if (confirm) confirm.checked = false;
+      return true;
+    }
     if(isAdvanced(w.tab)&&event.target?.closest?.("form[id^=adv-]")&&event.target.name&&event.target.name!=="confirm"){w.advancedDraft[event.target.name]=String(value??"");return true;}
     if(id==="adv-case-query"&&isAdvanced(w.tab)){w.advancedCaseQuery=String(value||"").slice(0,300);w.advancedCasePage=1;if(!event.isComposing)render();return true;}
     if(id==="wb-search"){w.query=String(value||"").slice(0,300);w.detailPage=1;if(w.view==="trace"||w.tab==="alerts")w.page=1;if(!event.isComposing)render();return true;}
@@ -379,7 +418,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       return true;
     }
     if(id==="wb-github-state"){if(dirty(w)){render();return true;}w.githubState=value;reload(w);return true;}
-    if(id==="wb-namespace"){w.namespace=value;reload(w);return true;}
+    if(id==="wb-namespace"){
+      if (w.tab === "findings" && !state.snapshot?.monitoring?.namespaces?.includes(value)) return true;
+      w.namespace=value;reload(w);return true;
+    }
     if(id==="wb-metric"){w.metric=value;reload(w);return true;}
     if(id==="wb-range"){w.range=value;reload(w);return true;}
     if(id==="wb-alert-status"){w.status=value;w.page=1;render();return true;}
@@ -413,8 +455,62 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       await sync(true);
     }
   }
+  function currentRepairDraft(w) {
+    const draft = w.findingDraft;
+    const row = w.data?.items.find(item => item.id === draft.id);
+    const reason = repairBlock(state, w, row);
+    const source = state.snapshot?.integrations?.jenkins;
+    if (reason || source.sourceId !== draft.sourceId || source.sourceFingerprint !== draft.sourceFingerprint) {
+      w.findingDraft = null;
+      w.findingFeedback = { error: reason || "Jenkins 来源已变化，请重新核对失败构建。" };
+      render();
+      return null;
+    }
+    return draft;
+  }
+  async function repairFinding(w, form) {
+    if (state.pendingAction || !w?.findingDraft || form.dataset.id !== w.findingDraft.id) return;
+    const draft = currentRepairDraft(w);
+    if (!draft) return;
+    if (form.elements.confirm?.checked !== true) return;
+    const raw = form.elements.buildNumber.value.trim();
+    const buildNumber = Number(raw);
+    if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(buildNumber) || buildNumber < 1) {
+      draft.error = "请输入正整数构建号。";
+      render();
+      return;
+    }
+    const g = generation;
+    const current = () => isCurrent(w, g) && w.findingDraft === draft;
+    const { sourceId, sourceFingerprint } = state.snapshot.integrations.jenkins;
+    const result = await runMutation(
+      "finding-repair",
+      async () => repairReceipt(await api.repairMonitoringFinding(draft.id, {
+        sourceId, sourceFingerprint, buildNumber,
+      })),
+      {
+        isCurrent: current,
+        onSuccess: () => false,
+        onError(error) {
+          if (current()) w.findingFeedback = { error: error.message };
+        },
+      },
+    );
+    if (!current()) return;
+    w.findingDraft = null;
+    if (result) w.findingFeedback = result;
+    w.data = null;
+    void sync(true);
+    if (result?.taskId && !state.snapshot.tasks?.some(({task}) => task.id === result.taskId))
+      void refreshSnapshot({ background: true });
+  }
   function handleSubmit(event){
     const w=ensure(),id=event.target?.id;
+    if (id === "wb-finding-form") {
+      event.preventDefault();
+      void repairFinding(w, event.target);
+      return true;
+    }
     if(w&&isAdvanced(w.tab)&&id?.startsWith("adv-")){event.preventDefault();void advancedSubmit(w,event.target);return true;}
     if(!w||!["wb-record-form","wb-review-form","wb-issue-draft-form","wb-issue-publish-form"].includes(id))return false;
     event.preventDefault();
@@ -495,5 +591,5 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       await sync(true);
     }
   }
-  return {reset,sync,selectTask,handleClick,handleInput,handleChange,handleSubmit};
+  return {reset,sync,selectTask,handleClick,handleInput,handleChange,handleSubmit,handleToggle};
 }

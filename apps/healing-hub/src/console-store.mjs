@@ -21,6 +21,8 @@ async function statIfPresent(path) {
   }
 }
 
+export const defaultStoreBytes = 32 * 1024 * 1024;
+
 /** By default the lock lasts until close(); shared stores lock each operation. */
 export function createConsoleStore({
   dataDir,
@@ -29,7 +31,7 @@ export function createConsoleStore({
   validate,
   migrate = () => {},
   assertWritable = () => {},
-  maxBytes = 32 * 1024 * 1024,
+  maxBytes = defaultStoreBytes,
 }) {
   const directory = resolve(dataDir);
   const filename = join(directory, "console-state.json");
