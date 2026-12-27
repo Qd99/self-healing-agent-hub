@@ -19,9 +19,8 @@ const num = (value) =>
 const metricNames = { cpu: "CPU", memory: "内存", restarts: "重启次数" };
 
 export function renderSeries(series) {
-  const points = series.points.filter(
-    ([t]) => Number.isFinite(t) && Math.abs(t) <= 8.64e15,
-  );
+  const isTimestamp = (t) => Number.isFinite(t) && Math.abs(t) <= 8.64e15;
+  const points = series.points.filter(([t]) => isTimestamp(t));
   const valid = points.filter(([, v]) => Number.isFinite(v));
   if (!valid.length)
     return empty(
@@ -31,8 +30,13 @@ export function renderSeries(series) {
   const values = valid.map(([, v]) => v),
     min = Math.min(...values),
     max = Math.max(...values);
-  const lo = points[0][0],
-    hi = points.at(-1)[0];
+  const { start, end } = series;
+  const hasWindow = isTimestamp(start) && isTimestamp(end) && start < end &&
+    points.every(([t]) => t >= start && t <= end);
+  const times = points.map(([t]) => t);
+  const lo = hasWindow ? start : Math.min(...times);
+  const hi = hasWindow ? end : Math.max(...times);
+  const axisLabel = hasWindow ? "查询窗口" : "采样时间范围；查询窗口未知";
   const scale = Math.max(1, Math.abs(min), Math.abs(max));
   const span = max / scale - min / scale;
   const coordinates = ([t, value]) =>
@@ -63,7 +67,7 @@ export function renderSeries(series) {
     })
     .join(
       "",
-    )}</svg><div class="v-chart-labels"><span>${e(timestamp(lo))}</span><span>${e(timestamp(hi))}</span></div><p class="v-note">最小 ${e(num(min))} · 最大 ${e(num(max))} · 有效 ${valid.length}/${points.length}${series.partial ? " · 含数据源警告" : ""}</p><details><summary>查看采样表</summary>${listTable(
+    )}</svg><div class="v-chart-labels"><span>${e(timestamp(lo))}</span><span>${e(timestamp(hi))}</span></div><p class="v-note">${axisLabel} · 最小 ${e(num(min))} · 最大 ${e(num(max))} · 有效 ${valid.length}/${points.length}${series.partial ? " · 含数据源警告" : ""}</p><details><summary>查看采样表</summary>${listTable(
     ["北京时间", "观测值"],
     points.map(([t, value]) => [
       e(timestamp(t)),
@@ -145,6 +149,46 @@ function spanRelations(record, queryWorkflow, data) {
   return `<p class="v-note"><strong>已采集 Span 关系（部分）</strong> · ${summary}${limit}</p>`;
 }
 
+// The Hub records receipt instants in UTC. Date.parse alone also accepts partial or rolled-over dates.
+function isUtcInstant(value) {
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) return false;
+  const iso = new Date(ms).toISOString();
+  return value === iso || value === iso.replace(".000Z", "Z");
+}
+
+function hubReceivedTime(value) {
+  return isUtcInstant(value) ? when(value) : "未提供";
+}
+
+function runRecord(label, run) {
+  const missing = "本次未提供";
+  const heading = `<h3>${e(label)}</h3>`;
+  if (!run || typeof run !== "object" || Array.isArray(run)) {
+    return heading + `<p class="v-muted">${missing}</p>`;
+  }
+  const hash = (v, length) => typeof v === "string" && v.length === length &&
+    /^[0-9a-f]+$/.test(v) && !/^0+$/.test(v) ? text(v) : missing;
+  const stamp = (v) => isUtcInstant(v) ? text(v) : missing;
+  const flag = (v) => v === true ? "是" : v === false ? "否" : missing;
+  return heading + properties([
+    ["提交 SHA", hash(run.sha, 40)], ["树 SHA", hash(run.tree, 40)],
+    ["开始时间（UTC）", stamp(run.startedAt)], ["结束时间（UTC）", stamp(run.finishedAt)],
+    ["测试套件摘要", hash(run.suiteDigest, 64)], ["环境摘要", hash(run.environmentDigest, 64)],
+    ["测试工具摘要", hash(run.harnessDigest, 64)], ["工作区干净", flag(run.clean)],
+    ["运行完整", flag(run.complete)], ["退出码", Number.isInteger(run.exitCode) &&
+      run.exitCode >= 0 && run.exitCode <= 255 ? text(run.exitCode) : missing],
+  ]);
+}
+
+function traceEventStatus(row) {
+  if (row.source !== "otlp") return text(row.state);
+  if (row.status === 2) return "Span：错误（ERROR）";
+  if (row.status === 1) return "Span：正常（OK）";
+  if (row.status === 0) return "Span：未设置（UNSET）";
+  return "Span：未知";
+}
+
 export function renderTrace(r, { record, views = {} }) {
   const filters = `<form class="v-inline" data-local="trace">${field("workflow", "任务或工作流 ID", record?.startsWith("workflow:") ? record.slice(9) : "", { max: 160 })}${submit("查采集事件")}</form>`;
   const jobs = sourceContent(r.jobs, (data) =>
@@ -166,16 +210,22 @@ export function renderTrace(r, { record, views = {} }) {
     ? ""
     : panel(
         "作业详情",
-        sourceContent(r.job, (data) =>
-          properties([
+        sourceContent(r.job, (data) => {
+          if (!data || !data.id || data.id !== record.slice(4)) {
+            return '<p class="v-muted">本次未提供所选作业详情。</p>';
+          }
+          const runs = data.kind === "red-green"
+            ? `<details><summary>查看两次运行记录</summary>${runRecord("基线运行", data.result?.baseline)}${runRecord("候选运行", data.result?.candidate)}</details>`
+            : "";
+          return properties([
             ["ID", text(data.id)],
             ["类型", text(data.kind)],
             ["状态", text(data.state)],
             ["配置档", text(data.profile)],
             ["创建", when(data.createdAt)],
             ["更新", when(data.updatedAt)],
-          ]),
-        ),
+          ]) + runs;
+        }),
         "",
         '<a href="#trace">收起详情</a>',
       );
@@ -183,14 +233,14 @@ export function renderTrace(r, { record, views = {} }) {
     r.trace,
     (data) =>
       listTable(
-        ["游标", "任务", "阶段", "来源", "状态", "时间"],
+        ["游标", "任务", "阶段", "来源", "状态", "Hub 接收时间"],
         data.items.map((row) => [
           text(row.cursor),
           text(row.task),
           text(row.stage),
           text(row.source),
-          text(row.state),
-          when(row.at),
+          traceEventStatus(row),
+          hubReceivedTime(row.receivedAt),
         ]),
         "没有已采集事件",
       ) +
