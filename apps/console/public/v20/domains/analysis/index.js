@@ -207,9 +207,34 @@ export function renderKnowledge(r) {
     )
   );
 }
-export function renderRadar(r) {
+function radarPager(source, currentPage) {
+  if (source?.state !== "ready" || !Number.isSafeInteger(currentPage) ||
+      currentPage < 1 || currentPage > 10000 || currentPage !== source.requestedRecordPage) return "";
+  const { page, pageCount, pageSize, total, history, items } = source.value;
+  // The existing Radar route reads current keys, 20 per page.
+  if (
+    history !== false || pageSize !== 20 ||
+    !Number.isSafeInteger(total) || total <= 0 ||
+    page !== Math.min(currentPage, pageCount) ||
+    pageCount !== Math.ceil(total / pageSize) || pageCount < 2 || pageCount > 10000 ||
+    !Array.isArray(items) || items.length !== Math.min(pageSize, total - (page - 1) * pageSize)
+  ) return "";
+  const keys = new Set();
+  for (const row of items) {
+    if (row?.kind !== "radar" || !Object.hasOwn(row, "key") || typeof row.key !== "string" ||
+        !row.key.trim() || keys.has(row.key)) return "";
+    keys.add(row.key);
+  }
+  const link = (n, label) => `<a class="v-button" href="#radar?record=${n}">${label}</a>`;
+  const prev = page > 1 ? link(page - 1, "上一页") : "";
+  const next = page < pageCount ? link(page + 1, "下一页") : "";
+  return `<nav class="v-actions" aria-label="技术雷达分页">${prev}${next}</nav>`;
+}
+
+export function renderRadar(r, currentPage) {
   return (
     records(r.radar, "技术雷达记录", "没有雷达记录") +
+    radarPager(r.radar, currentPage) +
     notConnected(
       "可读现有账本；缺少雷达图和决策归档的完整数据，登记写入保持在旧版流程内。",
     )

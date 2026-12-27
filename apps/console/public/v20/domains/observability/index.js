@@ -105,6 +105,46 @@ export function renderMonitor(r, selection, namespaces) {
   );
 }
 
+function spanRelations(record, queryWorkflow, data) {
+  // Unfiltered reads also return a graph object, but not a workflow graph.
+  if (typeof record !== "string" || !/^workflow:[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(record)) return "";
+  const workflow = record.slice(9);
+  if (queryWorkflow !== workflow)
+    return '<p class="v-note">当前筛选的 Span 关系尚未确认。</p>';
+  const inScope = (row) => row?.workflow === workflow || row?.task === workflow;
+  const { nodes, parents, links, missing } = data.graph ?? {};
+  const rowsMatch = (rows, predicate) => {
+    if (!Array.isArray(rows)) return false;
+    for (const row of rows) if (!predicate(row)) return false;
+    return true;
+  };
+  const keys = new Set();
+  const spanKey = (key) => typeof key === "string" &&
+    /^(?!0{32}:)[a-f0-9]{32}:(?!0{16}$)[a-f0-9]{16}$/.test(key);
+  const collectNode = (row) => {
+    if (row?.source !== "otlp" || !inScope(row) ||
+        typeof row.traceId !== "string" || typeof row.spanId !== "string") return false;
+    const key = `${row.traceId}:${row.spanId}`;
+    if (!spanKey(key) || keys.has(key)) return false;
+    keys.add(key);
+    return true;
+  };
+  const endpoints = (row, kind, resolved) => row?.kind === kind &&
+    spanKey(row.from) && keys.has(row.to) && keys.has(row.from) === resolved;
+  const valid =
+    data.items.every(inScope) && rowsMatch(nodes, collectNode) &&
+    rowsMatch(parents, (row) => endpoints(row, "parent", true)) &&
+    rowsMatch(links, (row) => endpoints(row, "link", true)) &&
+    rowsMatch(missing, (row) => endpoints(row, "parent", false) || endpoints(row, "link", false));
+  const summary = !valid
+    ? "关系数据不完整，无法统计。"
+    : !nodes.length
+      ? "本图未记录 Span。"
+      : `Span 节点：${nodes.length} · 已解析父关系：${parents.length} · Span 链接：${links.length} · 未解析引用：${missing.length}。`;
+  const limit = data.graphTruncated === true ? " 本图仅含最近最多 500 条已采集事件的关系。" : "";
+  return `<p class="v-note"><strong>已采集 Span 关系（部分）</strong> · ${summary}${limit}</p>`;
+}
+
 export function renderTrace(r, { record, views = {} }) {
   const filters = `<form class="v-inline" data-local="trace">${field("workflow", "任务或工作流 ID", record?.startsWith("workflow:") ? record.slice(9) : "", { max: 160 })}${submit("查采集事件")}</form>`;
   const jobs = sourceContent(r.jobs, (data) =>
@@ -154,7 +194,8 @@ export function renderTrace(r, { record, views = {} }) {
         ]),
         "没有已采集事件",
       ) +
-      `<p class="v-note">游标 ${text(data.cursor)} · ${data.hasMore ? "只显示首批事件，还有后续记录" : "已到查询末尾"}。</p>`,
+      `<p class="v-note">游标 ${text(data.cursor)} · ${data.hasMore ? "只显示首批事件，还有后续记录" : "已到查询末尾"}。</p>` +
+      spanRelations(record, r.trace.queryWorkflow, data),
   );
   return (
     panel(
