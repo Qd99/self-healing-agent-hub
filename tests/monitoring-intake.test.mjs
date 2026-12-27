@@ -372,6 +372,29 @@ test("historical firing and resolution are checked as a batch before accepting p
   }
 });
 
+test("replayed resolutions must agree on the canonical end, in every order and across restarts", async (t) => {
+  const h = await fixture(t, { HEALING_SHARED_STATE: "1" });
+  const longer = { ...resolved, endsAt: "2026-12-27T01:01:20Z" };
+  const peer = { ...active, fingerprint: "peer" };
+  const closePeer = { ...resolved, fingerprint: peer.fingerprint };
+  const next = { ...active, startsAt: "2026-12-27T01:01:10Z" };
+  assert.equal((await h.send([active, peer])).status, 200);
+  const before = await h.list();
+  for (const pair of [
+    [resolved, longer],
+    [longer, resolved],
+  ]) {
+    assert.equal((await h.send([closePeer, ...pair, next])).status, 409);
+    assert.deepEqual(await h.list(), before);
+  }
+  const equivalent = { ...resolved, endsAt: "2026-12-27T09:01:00+08:00" };
+  assert.equal((await h.send([resolved, equivalent, next])).status, 200);
+  const saved = await h.list();
+  assert.equal(saved.items.find((x) => x.status === "resolved").deliveries, 3);
+  assert.equal((await h.send([closePeer, longer])).status, 409);
+  assert.deepEqual(await h.list(), saved);
+});
+
 test("management ledger pagination cannot be widened or confused by query parameters", async (t) => {
   const h = await fixture(t);
   const batch = Array.from({ length: 16 }, (_, i) => ({

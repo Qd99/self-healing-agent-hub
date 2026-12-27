@@ -86,6 +86,8 @@ function ingest(rows, scope, alert, groupKeyHash, at) {
     };
     rows.splice(newer ? rows.indexOf(newer) + 1 : 0, 0, row);
   } else if (row.status === alert.status) {
+    if (row.endsAt !== alert.endsAt)
+      conflict("同次告警的恢复时间不一致，请核对来源后重送。");
     kind = "repeat";
   } else if (row.status === "resolved") {
     kind = "late";
