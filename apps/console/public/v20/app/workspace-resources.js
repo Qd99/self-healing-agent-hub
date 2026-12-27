@@ -89,6 +89,13 @@ export function workspaceRequests(route, snapshot) {
       ];
     }
     case "tests": {
+      if (r === "unattended") {
+        const g = route.governance;
+        if (snapshot.capabilities?.testingGovernanceRead !== true || !g) return [];
+        const reads = [request("governanceList", "testingGovernanceRead", { page: g.page, pageSize: 20 })];
+        if (g.batchId) reads.push(request("governanceDetail", "testingGovernanceRead", { batchId: g.batchId, revision: g.revision }));
+        return reads;
+      }
       const page = advancedPage(r);
       return [
         request("jobs", "jobsRead", { page }),
@@ -201,7 +208,8 @@ export function createWorkspaceLoader({
                 onUnauthorized();
                 return;
               }
-              settle(spec, { state: errorState(error) });
+              settle(spec, { state: errorState(error),
+                ...(spec.action === "testingGovernanceRead" ? { code: error?.code } : {}) });
             },
           );
       }

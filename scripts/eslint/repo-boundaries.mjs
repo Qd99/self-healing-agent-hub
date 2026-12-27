@@ -7,6 +7,9 @@ const toPosix = (base, target) => relative(base, target).split(sep).join("/");
 // Explicit layer ranks (lower layers may never depend on higher layers).
 export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/advanced-model.mjs": 0,
+  "apps/healing-hub/src/testing-governance-model.mjs": 0,
+  "apps/healing-hub/src/testing-governance-sources.mjs": 0,
+  "apps/healing-hub/src/testing-governance-source-adapter.mjs": 0,
   "apps/healing-hub/src/bounded-json.mjs": 0,
   "apps/healing-hub/src/console-auth.mjs": 0,
   "apps/healing-hub/src/console-config.mjs": 0,
@@ -38,6 +41,7 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/autoloop-dispatch.mjs": 2,
   "apps/healing-hub/src/autoloop-report-observation.mjs": 2,
   "apps/healing-hub/src/workbench-service.mjs": 2,
+  "apps/healing-hub/src/testing-governance-service.mjs": 2,
   "apps/healing-hub/src/test-retention-service.mjs": 2,
   "apps/healing-hub/src/worker-protocol.mjs": 2,
   "apps/healing-hub/src/repair-policy.mjs": 2,

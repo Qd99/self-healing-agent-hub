@@ -33,7 +33,8 @@ import {
   requirementRecord,
 } from "../domains/analysis/index.js";
 import { renderMonitor, renderTrace } from "../domains/observability/index.js";
-import { isLegacyHash, parseRoute, routeHref } from "./routes.js";
+import { ensureGovernanceStyle, governanceTabFromKey, isGovernanceTab, renderGovernanceChoices, renderTestingGovernance } from "../domains/analysis/testing-governance.js";
+import { governanceHref, isLegacyHash, parseRoute, routeHref } from "./routes.js";
 import {
   advancedPage,
   createWorkspaceLoader,
@@ -60,7 +61,10 @@ export function mountConsole({
     auditQuery = "",
     deliveryQuery = "",
     deliveryStatus = "all",
-    expandedDelivery = new Set();
+    expandedDelivery = new Set(),
+    governanceTab = "info",
+    governanceFilter = "",
+    governancePaint = null;
   let sessionState = { status: "loading", snapshot: null, error: null };
   let creating = false,
     disposed = false,
@@ -100,11 +104,28 @@ export function mountConsole({
   const draft = (action, id) => drafts.get(`${action}:${id ?? ""}`) ?? {};
   const workspace = createWorkspaceLoader({
     api,
-    onChange: () => render(),
+    onChange: () => { if (!patchGovernanceChoices()) render(); },
     onUnauthorized: () => {
       void session.refresh();
     },
   });
+  // A list completion or local filter must not discard a reader's native
+  // disclosure, selection or keyboard focus in an unchanged exact detail.
+  function patchGovernanceChoices() {
+    const p = governancePaint, ws = workspace.state();
+    if (!p || p.route !== route || p.snapshot !== sessionState.snapshot ||
+        sessionState.snapshot?.capabilities?.testingGovernanceRead !== true ||
+        p.tab !== governanceTab || p.detail !== ws.governanceDetail ||
+        (p.list === ws.governanceList && p.filter === governanceFilter)) return false;
+    const choices = root.querySelector("#gov-choices");
+    if (!choices) return false;
+    const refocus = doc.activeElement?.id === "gov-choose";
+    choices.innerHTML = renderGovernanceChoices(ws.governanceList,route.governance,governanceHref,governanceFilter,ws.governanceDetail);
+    if (refocus) doc.getElementById("gov-choose")?.focus({ preventScroll: true });
+    p.list = ws.governanceList;
+    p.filter = governanceFilter;
+    return true;
+  }
   function syncWorkspace() {
     const { snapshot, status, writePending } = sessionState;
     if (!snapshot) {
@@ -119,6 +140,8 @@ export function mountConsole({
         snapshot.auth?.actor,
         route.page,
         route.record,
+        route.governance,
+        route.record === "unattended" && snapshot.capabilities?.testingGovernanceRead === true,
         readCycle,
         snapshot.configRevisions?.monitoring,
       ]),
@@ -139,8 +162,17 @@ export function mountConsole({
       !next.snapshot ||
       projectScope(next.snapshot.project) !== projectScope(previous.snapshot?.project) ||
       next.snapshot.auth?.actor !== previous.snapshot?.auth?.actor
-    )
+    ) {
       resetDelivery();
+      governanceTab = "info";
+      governanceFilter = "";
+      governancePaint = null;
+    }
+    if (next.snapshot?.capabilities?.testingGovernanceRead !== true) {
+      governanceTab = "info";
+      governanceFilter = "";
+      governancePaint = null;
+    }
     if (!next.snapshot) {
       creating = false;
       selected.clear();
@@ -191,6 +223,13 @@ export function mountConsole({
       case "trace":
         return renderTrace(ws, { ...route, views: autoloopViews });
       case "tests":
+        if (route.record === "unattended") {
+          if (s.capabilities?.testingGovernanceRead !== true)
+            return panel("测试", '<p>此入口未启用。</p><a href="#tests">返回测试页</a>');
+          ensureGovernanceStyle(doc);
+          governancePaint = { route, snapshot:s, tab:governanceTab, detail:ws.governanceDetail, list:ws.governanceList, filter:governanceFilter };
+          return renderTestingGovernance(ws, route.governance, governanceHref, governanceTab, governanceFilter);
+        }
         return renderTests(ws, advancedPage(route.record));
       case "delivery":
         return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded: expandedDelivery });
@@ -245,6 +284,10 @@ export function mountConsole({
   function render() {
     if (disposed) return;
     const active = doc.activeElement;
+    const governanceFocus = route.governance && ["v20-main", "gov-detail-title"].includes(active?.id) ? active.id : null;
+    const focusedGovTab = route.governance && active?.dataset?.governanceTab;
+    const filterCaret = route.governance && active?.id === "gov-filter" ? active.selectionStart : null;
+    const focusedGovHref = route.governance && active?.closest?.(".gov-board") && active.getAttribute("href");
     const restore =
       active && root.contains(active) && active.id === "v20-task-query";
     const caret = restore ? active.selectionStart : null;
@@ -270,6 +313,7 @@ export function mountConsole({
     if (!snapshot) expandedDelivery.clear();
     else if (expandedDelivery.size)
       expandedDelivery = retainDeliveryExpansion(snapshot, expandedDelivery);
+    governancePaint = null;
     root.innerHTML = renderShell({
       route,
       snapshot,
@@ -286,6 +330,15 @@ export function mountConsole({
           : "",
       content: snapshot ? pageContent(snapshot) : renderSession(s),
     });
+    if (governanceFocus) doc.getElementById(governanceFocus)?.focus({ preventScroll: true });
+    else if (isGovernanceTab(focusedGovTab)) doc.getElementById("gov-tab-" + governanceTab)?.focus({ preventScroll: true });
+    else if (filterCaret != null) {
+      const filter = doc.getElementById("gov-filter");
+      filter?.focus({ preventScroll: true });
+      filter?.setSelectionRange?.(filterCaret, filterCaret);
+    }
+    else if (focusedGovHref) [...root.querySelectorAll(".gov-board a")].find(a =>
+      a.getAttribute("href") === focusedGovHref)?.focus({ preventScroll: true });
     if (restore) {
       const input = root.querySelector("#v20-task-query");
       input?.focus({ preventScroll: true });
@@ -342,10 +395,22 @@ export function mountConsole({
       creating = false;
       feedback = {};
     }
+    const focusGovernance = next.page === "tests" && next.record === "unattended" && sessionState.snapshot?.capabilities?.testingGovernanceRead === true;
+    if (next.record !== route.record || next.page !== route.page || next.governance?.page !== route.governance?.page)
+      governanceFilter = "";
+    if (next.record !== route.record || next.page !== route.page ||
+      next.governance?.page !== route.governance?.page || next.governance?.batchId !== route.governance?.batchId ||
+      next.governance?.revision !== route.governance?.revision) governanceTab = "info";
     route = next;
     if (writeHash) host.location.hash = routeHref(next);
     syncWorkspace();
     render();
+    if (focusGovernance) {
+      const heading = doc.getElementById(next.governance?.batchId ? "gov-detail-title" : "v20-main");
+      heading?.focus({ preventScroll: true });
+      if (next.governance?.batchId && host.matchMedia?.("(max-width: 900px)").matches)
+        heading?.scrollIntoView?.({ block: "nearest" });
+    }
   }
   function closeDetail() {
     const id = route.taskId;
@@ -479,7 +544,27 @@ export function mountConsole({
       render();
     }
   }
+  function selectGovernanceTab(tab) {
+    if (!isGovernanceTab(tab) || !route.governance?.batchId ||
+        sessionState.snapshot?.capabilities?.testingGovernanceRead !== true) return;
+    if (governanceTab !== tab) {
+      governanceTab = tab;
+      render();
+    }
+    doc.getElementById("gov-tab-" + tab)?.focus({ preventScroll: true });
+  }
+  function governanceKey(event) {
+    const current = event.target.dataset?.governanceTab;
+    if (!current) return;
+    const next = governanceTabFromKey(current, event.key);
+    if (next) {
+      event.preventDefault();
+      selectGovernanceTab(next);
+    }
+  }
   async function click(event) {
+    const tab = event.target.closest?.("[data-governance-tab]");
+    if (tab) return selectGovernanceTab(tab.dataset.governanceTab);
     const btn = event.target.closest?.("[data-action]");
     if (btn && !btn.disabled) {
       const name = btn.dataset.action;
@@ -549,6 +634,25 @@ export function mountConsole({
   function input(event) {
     if (event.isComposing) return;
     const el = event.target;
+    if (route.governance && sessionState.snapshot?.capabilities?.testingGovernanceRead === true) {
+      if (el.id === "gov-filter") {
+        const value = el.value.slice(0,200);
+        if (value !== governanceFilter) {
+          governanceFilter = value;
+          if (!patchGovernanceChoices()) render();
+        }
+        return;
+      }
+      if (el.id === "gov-choose") {
+        const source = workspace.state().governanceList;
+        if (source?.state !== "ready") return;
+        const pageData = source.value, clear = governanceHref(route.governance.page);
+        const value = el.value;
+        if (value !== routeHref(route) && (value === clear || pageData.items?.some(row =>
+          value === governanceHref(pageData.page,row.batchId,row.revision)))) setRoute(parseRoute(value));
+        return;
+      }
+    }
     if (el.id === "v20-task-query") {
       const next = el.value.slice(0, 200);
       if (next !== query) {
@@ -586,6 +690,7 @@ export function mountConsole({
   };
   const rootEvents = {
     click,
+    keydown: governanceKey,
     submit,
     input,
     change: input,

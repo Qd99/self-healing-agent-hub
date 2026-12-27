@@ -271,6 +271,13 @@ export function createConsoleServer({
         }
         return;
       }
+      if (route === existingOperations.testingGovernanceRead.route && service.testingGovernanceReadEnabled()) {
+        requireMethod(request, "GET");
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await service.testingGovernanceRead(params));
+        return;
+      }
       if(route==="/workbench/records"){
         requireMethod(request,["GET","POST"]);
         if(request.method==="GET"){
