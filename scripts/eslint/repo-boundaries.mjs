@@ -8,6 +8,8 @@ const toPosix = (base, target) => relative(base, target).split(sep).join("/");
 export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/advanced-model.mjs": 0,
   "apps/healing-hub/src/testing-governance-model.mjs": 0,
+  "apps/healing-hub/src/testing-governance-challenge.mjs": 0,
+  "apps/healing-hub/src/testing-governance-review.mjs": 0,
   "apps/healing-hub/src/testing-governance-sources.mjs": 0,
   "apps/healing-hub/src/testing-governance-source-adapter.mjs": 0,
   "apps/healing-hub/src/bounded-json.mjs": 0,
@@ -24,6 +26,9 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/workbench-observation.mjs": 0,
   "apps/healing-hub/src/workbench-records.mjs": 0,
   "apps/healing-hub/src/advanced-external.mjs": 1,
+  "apps/healing-hub/src/testing-governance-pilot.mjs": 1,
+  "apps/healing-hub/src/testing-governance-reconcile.mjs": 1,
+  "apps/healing-hub/src/testing-governance-retest.mjs": 1,
   "apps/healing-hub/src/console-requests.mjs": 1,
   "apps/healing-hub/src/advanced-store.mjs": 1,
   "apps/healing-hub/src/autoloop-connector.mjs": 1,

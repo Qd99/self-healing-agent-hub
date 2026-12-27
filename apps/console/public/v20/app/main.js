@@ -26,6 +26,11 @@ import {
 } from "../domains/operations/index.js";
 import * as autoloopViews from "../domains/autoloop/index.js";
 import {
+  ensureGovernanceStyle,
+  governanceTabFromKey,
+  isGovernanceTab,
+  renderGovernanceChoices,
+  renderTestingGovernance,
   renderKnowledge,
   renderRadar,
   renderRequirements,
@@ -33,7 +38,6 @@ import {
   requirementRecord,
 } from "../domains/analysis/index.js";
 import { renderMonitor, renderTrace } from "../domains/observability/index.js";
-import { ensureGovernanceStyle, governanceTabFromKey, isGovernanceTab, renderGovernanceChoices, renderTestingGovernance } from "../domains/analysis/testing-governance.js";
 import { governanceHref, isLegacyHash, parseRoute, routeHref } from "./routes.js";
 import {
   advancedPage,

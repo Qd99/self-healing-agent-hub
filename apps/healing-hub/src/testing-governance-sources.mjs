@@ -10,8 +10,15 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const rawDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const day = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
   && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
+function hasAsciiControl(value) {
+  for (const char of value) {
+    const code = char.codePointAt(0);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
 const validPath = (v) => typeof v === "string" && v.length > 0 && v.length <= 512 && v.isWellFormed()
-  && !/[\\:%?#\u0000-\u001f\u007f]/u.test(v)
+  && !/[\\:%?#]/u.test(v) && !hasAsciiControl(v)
   && v.split("/").every((p) => p && ![".", "..", ".git", ".ssh"].includes(p.toLowerCase()));
 const versions = (v) => [...new Set(array(v ?? [], 128).map((n) => integer(n, 1, 1e9)))].sort((a, b) => a - b);
 
