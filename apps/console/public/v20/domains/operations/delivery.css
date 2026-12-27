@@ -1,0 +1,90 @@
+/* Only the modern delivery view mounts this sheet. All selectors are local. */
+.da {
+  --da-columns: minmax(9rem, 2.8fr) minmax(5rem, 1fr) repeat(4, minmax(0,.94fr)) .8rem;
+  --da-side: clamp(20rem, 29%, 28rem);
+  container: delivery / inline-size;
+  min-width: 0;
+}
+.da .da-heading, .da .da-inspector > header { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.da .da-heading { margin: 0 0 13px }
+.da .da-heading h2 { font-size:16px; letter-spacing:-.02em }
+.da .da-count, .da .da-footnote, .da .da-origin { color:var(--v-muted); font-size:12px }
+.da .da-count, .da .da-ref { font-variant-numeric:tabular-nums }
+.da .da-filters { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:14px }
+.da .da-filters label, .da .da-filters select, .da .da-filters button { color:var(--v-muted); font:inherit; font-size:12px }
+.da .da-filters label { display:inline-flex; align-items:center; gap:8px; min-width:0 }
+.da .da-search { flex: 0 1 285px; border:1px solid var(--v-line); background:var(--v-paper); border-radius:7px; padding:0 10px }
+.da .da-search:focus-within { outline:2px solid var(--v-accent); outline-offset:1px }
+.da .da-search input { min-width:0; width:100%; height:34px; border:0; outline:0; padding:4px 0; background:transparent }
+.da .da-search svg { flex:none }
+.da .da-filters select, .da .da-filters .v-button { height:34px; border:1px solid var(--v-line); background:var(--v-paper); border-radius:7px; padding:0 10px; color:var(--v-ink) }
+.da .da-clear { border:0; border-radius:5px; background:transparent; padding:7px 8px }
+.da .da-clear:hover { color:var(--v-accent); background:var(--v-hover) }
+.da .da-work { position:relative; min-width:0 }
+.da .da-sheet, .da .da-inspector { background:var(--v-paper); border:1px solid var(--v-line); border-radius:11px; min-width:0 }
+.da .da-cols, .da .da-row { display:grid; grid-template-columns:var(--da-columns); align-items:center; gap:12px; padding:0 16px }
+.da .da-cols { background:var(--v-soft); border-radius:10px 10px 0 0; border-bottom:1px solid var(--v-line); min-height:35px; color:var(--v-muted); font-size:11px }
+.da .da-list { list-style:none; padding:0; margin:0 }
+.da .da-list > li + li { border-top:1px solid var(--v-line) }
+.da .da-row { min-height:60px; padding-block:8px; cursor:pointer; list-style:none; color:var(--v-ink) }
+.da .da-row::-webkit-details-marker { display:none }
+.da .da-row:hover { background:var(--v-hover) }
+.da .da-row:focus-visible { outline-offset:-2px; border-radius:5px }
+.da .da-record[open] > .da-row { background:var(--v-select); box-shadow:inset 3px 0 var(--v-accent) }
+.da .da-list > li:last-child > .da-record > .da-row { border-radius:0 0 10px 10px }
+.da .da-title, .da .da-ref, .da .da-cell { min-width:0; overflow-wrap:anywhere }
+.da .da-title strong, .da .da-title small, .da .da-ref code { display:block }
+.da .da-title strong { font-size:13px; font-weight:600; line-height:1.5 }
+.da .da-title small, .da .da-ref code { color:var(--v-muted); font-size:11px; margin-top:2px }
+.da .da-ref { font-size:12px }
+.da .da-ref code { font-family:var(--v-mono); overflow-wrap:anywhere }
+.da .da-cell-label { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.da .da-chip { display:inline-block; color:var(--v-muted); background:var(--v-soft); border-radius:5px; padding:2px 6px; line-height:1.45; font-size:11px }
+.da .da-chip.info { color:var(--v-accent); background:color-mix(in srgb,var(--v-accent) 8%,var(--v-paper)) }
+.da .da-chip.success { color:var(--v-green); background:color-mix(in srgb,var(--v-green) 9%,var(--v-paper)) }
+.da .da-chip.error { color:var(--v-red); background:color-mix(in srgb,var(--v-red) 9%,var(--v-paper)) }
+.da .da-chip.warning { color:var(--v-amber) }
+.da .da-arrow { font-size:19px; line-height:1; color:var(--v-faint); text-align:end }
+.da .da-inspector { padding:16px; overflow-wrap:anywhere }
+.da .da-inspector > header { align-items:flex-start }
+.da .da-inspector > header > div { min-width:0 }
+.da .da-inspector > header small { font-size:11px; margin:0 0 4px; color:var(--v-muted) }
+.da .da-inspector h2 { font-size:15px }
+.da .da-close { width:30px; height:30px; flex:none; background:transparent; border:1px solid var(--v-line); border-radius:6px; color:var(--v-muted); font:18px/1 var(--v-font) }
+.da .da-close:hover { color:var(--v-ink); background:var(--v-hover) }
+.da .da-origin { margin:5px 0 14px; font-size:11px }
+.da .da-steps { list-style:none; padding:0; margin:0 0 14px; counter-reset:step }
+.da .da-steps > li { counter-increment:step; display:grid; grid-template-columns:23px minmax(0,1fr) minmax(0,1.2fr); align-items:start; gap:5px; padding:9px 0; border-top:1px solid var(--v-line); font-size:12px }
+.da .da-steps > li::before { content:counter(step,decimal-leading-zero); color:var(--v-faint); font:10px/1.9 var(--v-mono) }
+.da .da-steps b { text-align:end; font-size:11px; color:var(--v-muted); font-weight:500 }
+.da .da-proof { border-top:1px solid var(--v-line); padding-top:10px }
+.da .da-proof > summary { color:var(--v-accent); cursor:pointer; font-size:12px; font-weight:600 }
+.da .da-proof h3 { margin:16px 0 4px }
+.da .da-proof .v-properties { margin:4px 0 8px }
+.da .da-proof .v-properties > div { display:grid; grid-template-columns:minmax(0,.9fr) minmax(0,1.6fr); padding:6px 0 }
+.da .da-proof .v-properties dd { min-width:0 }
+.da .da-ledger { border:1px solid var(--v-line); border-radius:6px; margin-block:7px; padding-inline:8px }
+.da .da-ledger .v-properties { margin:0 }
+.da .da-ledger .v-properties > div:last-child { border-bottom:0 }
+.da .da-proof p { font-size:12px; color:var(--v-muted) }
+.da .da-footnote { margin:12px 2px 0; font-size:11px }
+@container delivery (min-width: 880px) {
+  .da .da-work:has(.da-record[open]) { padding-inline-end:calc(var(--da-side) + 14px); min-height:min(64dvh,620px) }
+  .da .da-inspector { position:absolute; inset-block-start:0; inset-inline-end:0; width:var(--da-side); max-height:min(64dvh,620px); overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable }
+  .da .da-work:has(.da-record[open]) .da-cols, .da .da-work:has(.da-record[open]) .da-row { grid-template-columns:minmax(6rem,2.6fr) minmax(4rem,1fr) repeat(4,minmax(0,1fr)) .6rem; gap:6px; padding-inline:10px }
+}
+@container delivery (max-width: 879px) {
+  .da .da-inspector { margin:0 8px 8px; border-radius:7px }
+}
+@container delivery (max-width: 640px) {
+  .da .da-cols { display:none }
+  .da .da-filters { gap:6px }
+  .da .da-search { flex-basis:100% }
+  .da .da-row { grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; padding:12px }
+  .da .da-title { grid-column:span 3 }
+  .da .da-ref { text-align:end }
+  .da .da-cell-label { display:block; position:static; width:auto; height:auto; clip-path:none; color:var(--v-muted); font-size:10px; margin-bottom:3px }
+  .da .da-arrow { display:none }
+  .da .da-proof .v-properties > div { grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr) }
+  .da .da-inspector { margin:0 5px 6px; padding:12px }
+}

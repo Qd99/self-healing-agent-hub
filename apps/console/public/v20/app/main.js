@@ -122,9 +122,12 @@ export function mountConsole({
       workspaceRequests(route, snapshot),
     );
   }
-  function resetDelivery() {
+  function clearDeliveryFilters() {
     deliveryQuery = "";
     deliveryStatus = "all";
+  }
+  function resetDelivery() {
+    clearDeliveryFilters();
     expandedDelivery.clear();
     for (const detail of root.querySelectorAll("details[data-delivery-id][open]"))
       detail.open = false;
@@ -243,9 +246,38 @@ export function mountConsole({
     ];
     return panel("逐项回执", listTable(["任务", "结果"], rows));
   }
+  function closeDeliveryRecord(record) {
+    if (!record?.open) return;
+    expandedDelivery.delete(record.dataset.deliveryId);
+    record.open = false;
+    (record.querySelector("summary") ?? root.querySelector("#delivery-heading"))?.focus();
+  }
+  function deliveryFocus(active) {
+    if (!isTab("delivery") || !active || !root.contains(active)) return null;
+    const form = active.closest?.('form[data-local="delivery"]');
+    if (form) {
+      const index = [...form.elements].indexOf(active);
+      return () => root.querySelector('form[data-local="delivery"]')?.elements[index]?.focus({ preventScroll: true });
+    }
+    const record = active.closest?.("details[data-delivery-id]");
+    if (!record) return null;
+    const rowId = "delivery-row-" + record.dataset.deliveryId;
+    const isClose = active.dataset?.action === "close-delivery-record";
+    const inRaw = active.closest?.(".da-proof");
+    return () => {
+      const row = doc.getElementById(rowId);
+      const next = row?.closest("details[data-delivery-id]");
+      const proof = next?.open && next.querySelector(".da-proof");
+      if (proof && inRaw?.open) proof.open = true;
+      const target = (next?.open && isClose && next.querySelector(".da-close")) ||
+        (proof && inRaw && proof.querySelector("summary")) || row || root.querySelector("#delivery-heading");
+      target?.focus({ preventScroll: true });
+    };
+  }
   function render(identityChanged = false) {
     if (disposed) return;
     const active = doc.activeElement;
+    const restoreDeliveryFocus = !identityChanged && deliveryFocus(active);
     const restore =
       active && root.contains(active) && active.id === "v20-task-query";
     const caret = restore ? active.selectionStart : null;
@@ -265,7 +297,7 @@ export function mountConsole({
     )
       return;
     for (const detail of root.querySelectorAll("details[data-delivery-id]")) {
-      if (detail.open) expandedDelivery.add(detail.dataset.deliveryId);
+      if (detail.open) expandedDelivery = new Set([detail.dataset.deliveryId]);
       else expandedDelivery.delete(detail.dataset.deliveryId);
     }
     if (snapshot && expandedDelivery.size)
@@ -286,6 +318,7 @@ export function mountConsole({
           : "",
       content: snapshot ? pageContent(snapshot) : renderSession(s),
     });
+    if (restoreDeliveryFocus) restoreDeliveryFocus();
     if (restore) {
       const input = root.querySelector("#v20-task-query");
       input?.focus({ preventScroll: true });
@@ -497,8 +530,10 @@ export function mountConsole({
       if (name === "confirm-logout")
         return session.logout({ currentSession: true });
       if (name === "close-detail") return closeDetail();
+      if (name === "close-delivery-record" && isTab("delivery"))
+        return closeDeliveryRecord(btn.closest("details[data-delivery-id]"));
       if (name === "clear-delivery" && isTab("delivery")) {
-        resetDelivery();
+        clearDeliveryFilters();
         return render();
       }
       if (name === "open-create" && can("taskCreate")) {
@@ -591,6 +626,11 @@ export function mountConsole({
     closeDetail();
   };
   const rootEvents = {
+    keydown(event) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !isTab("delivery")) return;
+      const record = root.querySelector("details[data-delivery-id][open]");
+      if (record) { event.preventDefault(); closeDeliveryRecord(record); }
+    },
     click,
     submit,
     input,
@@ -615,8 +655,9 @@ export function mountConsole({
   const toggled = ({ target }) => {
     if (!isTab("delivery") || !root.contains(target) || !target.matches?.("details[data-delivery-id]")) return;
     const id = target.dataset.deliveryId;
+    target.querySelector?.("summary")?.setAttribute("aria-expanded", String(target.open));
     if (expandedDelivery.has(id) === target.open) return;
-    if (target.open) expandedDelivery.add(id);
+    if (target.open) expandedDelivery = new Set([id]);
     else expandedDelivery.delete(id);
   };
   root.addEventListener("toggle", toggled, true);

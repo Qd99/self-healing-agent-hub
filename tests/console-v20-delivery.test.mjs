@@ -605,7 +605,7 @@ async function mountedDelivery(t, [first, second] = searchTasks()) {
     return {
       addEventListener(name, fn) { listeners.set(name, fn); },
       removeEventListener(name) { listeners.delete(name); },
-      fire(name, target) { return listeners.get(name)?.({ target, preventDefault() {} }); },
+      fire(name, target, fields = {}) { return listeners.get(name)?.({ target, preventDefault() {}, ...fields }); },
     };
   };
   const doc = { activeElement: null, documentElement: { dataset: {} }, getElementById: () => null };
@@ -613,7 +613,7 @@ async function mountedDelivery(t, [first, second] = searchTasks()) {
     ...events(),
     ownerDocument: doc,
     contains: (element) => details.includes(element),
-    querySelector: () => null,
+    querySelector: (selector) => selector === "details[data-delivery-id][open]" ? details.find((d) => d.open) ?? null : null,
     querySelectorAll(selector) {
       return selector.includes("data-delivery-id")
         ? details.filter((detail) => !selector.includes("[open]") || detail.open)
@@ -625,6 +625,12 @@ async function mountedDelivery(t, [first, second] = searchTasks()) {
       details = [...value.matchAll(/<details\b[^>]*data-delivery-id="([^"]+)"([^>]*)>/g)]
         .map(([, id, tail]) => ({
           dataset: { deliveryId: id }, open: /\bopen\b/.test(tail), tagName: "DETAILS",
+          querySelector(selector) {
+            if (selector !== "summary") return null;
+            const trigger = (this.trigger ??= { attributes: new Map(), deliveryId: id,
+              focus() { doc.activeElement = trigger; }, setAttribute(name, value) { this.attributes.set(name, value); } });
+            return trigger;
+          },
           getAttribute(name) { return name === "data-delivery-id" ? id : null; },
           matches(selector) { return selector.includes("data-delivery-id"); },
           closest(selector) { return this.matches(selector) ? this : null; },
@@ -678,6 +684,14 @@ async function mountedDelivery(t, [first, second] = searchTasks()) {
   const action = (name) => root.fire("click", { closest: (selector) => selector === "[data-action]" ? { dataset: { action: name } } : null });
   return {
     first, second, original, requests,
+    closeByButton(item) {
+      const target = { dataset: { action: "close-delivery-record" },
+        closest(selector) { return selector === "[data-action]" ? target : selector === "details[data-delivery-id]" ? find(item) : null; } };
+      return root.fire("click", target);
+    },
+    escape() { return root.fire("keydown", doc.activeElement, { key: "Escape" }); },
+    focusedId: () => doc.activeElement?.deliveryId,
+    route: () => host.location.hash,
     visible: (item) => !!find(item),
     open: (item) => find(item)?.open === true,
     toggle(item, open) {
@@ -707,6 +721,37 @@ async function mountedDelivery(t, [first, second] = searchTasks()) {
   };
 }
 
+test("A closing a selected delivery with its button or Escape returns focus without reopening the row", async (t) => {
+  const h = await mountedDelivery(t, await currentSearchRows(t));
+  await h.submit("#921", "passed");
+  const count = h.requests.length;
+  for (const close of [() => h.closeByButton(h.first), () => h.escape()]) {
+    assert.ok(h.visible(h.first) && !h.visible(h.second));
+    h.toggle(h.first, true);
+    await close();
+    assert.equal(h.open(h.first), false);
+    assert.equal(h.focusedId(), h.first.task.id, "close requests focus on the original row control");
+    assert.equal(h.route(), "#delivery");
+    await h.submit("#408", "failed");
+    await h.submit("#921", "passed");
+    assert.equal(h.open(h.first), false, "explicitly closed selection stays closed after reappearing");
+  }
+  assert.equal(h.requests.length, count, "only local UI operations were needed");
+});
+
+test("A clearing only filters restores the hidden selection from the same unchanged delivery snapshot", async (t) => {
+  const h = await mountedDelivery(t, await currentSearchRows(t));
+  h.toggle(h.first, true);
+  await h.submit("#408", "failed");
+  assert.ok(!h.visible(h.first) && h.visible(h.second));
+  const count = h.requests.length;
+  await h.action("clear-delivery");
+  assert.ok(h.visible(h.first) && h.visible(h.second), "clearing restores the unfiltered current rows");
+  assert.equal(h.open(h.second), false);
+  assert.equal(h.requests.length, count);
+  assert.equal(h.open(h.first), true, "clearing filters is not explicitly closing the selected record");
+});
+
 test("a disclosure temporarily hidden by query or CI filter remains expanded when shown again", async (t) => {
   const h = await mountedDelivery(t, await currentSearchRows(t));
   h.toggle(h.first, true);
@@ -730,7 +775,7 @@ test("disclosure memory respects manually closing visible rows, clear, removed a
   h.toggle(h.first, true);
   await h.submit(h.second.title);
   await h.action("clear-delivery");
-  assert.ok(h.visible(h.first) && !h.open(h.first), "explicit clear forgets hidden expansion");
+  assert.ok(h.visible(h.first) && h.open(h.first), "clearing only filters restores the same still-eligible selection");
 
   const ineligible = structuredClone(h.first);
   for (const key of ["proposal", "result", "verification", "evidence"]) delete ineligible[key];
