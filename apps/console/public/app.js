@@ -139,6 +139,11 @@ const workbenchController = createWorkbenchController({
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
 app.addEventListener("toggle", workbenchController.handleToggle, true);
+for (const type of ["pointerdown", "compositionstart"])
+  app.addEventListener(type, jenkinsController.holdPicker, true);
+for (const type of ["pointerup", "pointercancel", "click", "change", "focusout", "compositionend", "keydown"])
+  window.addEventListener(type, jenkinsController.finishPicker);
+window.addEventListener("blur", jenkinsController.finishPicker);
 const flowResizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
 }) : null;
@@ -152,6 +157,7 @@ function fitFlowCanvas(canvas) {
 }
 
 function render() {
+  if (jenkinsController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -162,7 +168,9 @@ function render() {
     document.querySelector(".af-canvas-scroll")?.scrollLeft || 0;
   const inTrace = state.view === "trace";
   const traceFocus = inTrace && active?.closest?.(".trace-page");
-  const scrollSelector = inTrace
+  const scrollSelector = state.view === "jenkins"
+    ? "#jenkins-job-results"
+    : inTrace
     ? "[data-trace-scroll]"
     : state.view === "requirements"
       ? "[data-requirement-scroll]"
@@ -172,7 +180,7 @@ function render() {
         app.querySelectorAll(scrollSelector),
         ({ id, dataset, scrollTop, scrollLeft }) => ({
           id,
-          key: dataset?.requirementScroll,
+          key: dataset?.requirementScroll ?? dataset?.jobQuery,
           scrollTop,
           scrollLeft,
         }),
@@ -194,6 +202,7 @@ function render() {
     state.sidebarCollapsed && !mobileViewport.matches
       ? "collapsed"
       : "expanded";
+  state.consoleUpdated = api.consoleUpdated;
   app.innerHTML = renderShell(state);
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
@@ -216,7 +225,7 @@ function render() {
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
-    if (replacement && replacement.dataset?.requirementScroll === previous.key) {
+    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery) === previous.key) {
       replacement.scrollTop = previous.scrollTop;
       replacement.scrollLeft = previous.scrollLeft;
     }
@@ -439,6 +448,10 @@ function resetTrace() {
   Object.assign(state, initialTrace);
 }
 function setView(view) {
+  if (state.view === "tasks" && view !== "tasks" && state.taskHistoryScope) {
+    state.taskHistoryScope = false;
+    taskController.reset();
+  }
   if (state.view === "trace" && view !== "trace") {
     tracePipelines.reset();
     resetTrace();
@@ -738,7 +751,7 @@ document.addEventListener("click", (event) => {
     if (job === list?.jobName && selected) {
       tracePipelines.open(job, selected.number, { timestamp: selected.timestampMs });
       go("trace");
-    }
+    } else toast("构建或流水线已变化，请刷新记录后再查看全链路。", "warning");
     return;
   }
   if (tracePipelines.click(button)) {
@@ -748,6 +761,11 @@ document.addEventListener("click", (event) => {
   if(workbenchController.handleClick(event,button))return;
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
+  if (action === "reload-console" && state.consoleUpdated && !state.pendingAction) {
+    if (window.confirm("刷新会清除未保存的输入，确定已保存并加载新版工作台吗？"))
+      location.reload();
+    return;
+  }
   if (action === "sidebar-toggle") {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     try {
@@ -777,8 +795,11 @@ document.addEventListener("click", (event) => {
     state.mobileNav = false;
     render();
     document.querySelector(".mobile-menu")?.focus();
-  } else if (action === "navigate") go(view);
-  else if (action === "dashboard-filter") {
+  } else if (action === "navigate") {
+    if (state.view === "overview" && view === "tasks")
+      taskController.applyReportFilter({ dimension: "all", days: 0 });
+    go(view);
+  } else if (action === "dashboard-filter") {
     if (
       taskController.applyReportFilter({
         dimension: button.dataset.dimension,

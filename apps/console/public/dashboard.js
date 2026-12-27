@@ -1,7 +1,11 @@
 import { isV20 } from "./workspace-model.js";
-import { renderWorkspaceAttention, renderWorkspaceExecutionInline } from "./workspace-views.js";
+import {
+  renderWorkspaceAttention,
+  renderWorkspaceExecutionInline,
+} from "./workspace-views.js";
 import { icon } from "./icons.js";
-import { escapeHtml as e, formatDuration } from "./model.js";
+import { escapeHtml as e, filterTasks, formatDuration } from "./model.js";
+import { projectTasks } from "./task-model.js";
 import { getDashboardAnalytics } from "./analytics-model.js";
 import { administrationEngineName } from "./administration-model.js";
 import { uiButton, uiEmpty, uiMetric, uiStatus, uiTabs } from "./ui.js";
@@ -93,11 +97,11 @@ function reportHeader(id, title, glyph, extra = "") {
 function legend(label, count, color) {
   return `<span class="report-legend-item"><i class="report-swatch" style="--report-color:${color}" aria-hidden="true"></i>${e(label)}<strong>${count}</strong></span>`;
 }
-function timeLabel(at) {
+function timeLabel(at, format = shortDate) {
   const value = timestamp(at);
   if (!Number.isFinite(value)) return '<span title="时间未提供">—</span>';
   const date = new Date(value);
-  return `<time datetime="${e(date.toISOString())}" title="${e(fullDate.format(date))} · 北京时间">${e(shortDate.format(date))}</time>`;
+  return `<time datetime="${e(date.toISOString())}" title="${e(fullDate.format(date))} · 北京时间">${e(format.format(date))}</time>`;
 }
 function taskStatus(item) {
   const status =
@@ -139,11 +143,13 @@ function taskRow(item, state) {
   </button>`;
 }
 
+const periodLabel = (days) => (days === 1 ? "今天" : `近 ${days} 天`);
+
 function volumeChart(analytics) {
   const { daily, metrics, days } = analytics;
   const maximum = Math.max(0, ...daily.map((day) => day.total));
   const scaleMaximum = maximum ? Math.ceil(maximum / 2) * 2 : 0;
-  const period = days === 1 ? "今天" : `近 ${days} 天`;
+  const period = periodLabel(days);
   const tickCount = daily.length <= 7 ? daily.length : 5;
   const ticks = new Set(
     Array.from({ length: tickCount }, (_, index) =>
@@ -282,8 +288,52 @@ function enginesChart(analytics, mode) {
     <div class="report-footer"><span title="成功率仅计算已完成与失败的任务；平均耗时仅纳入有效测量。不同引擎的任务类型可能不同。">按分配任务统计</span>${uiButton({ label: "引擎设置", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="engines"', variant: "ghost", className: "report-link" })}</div>
   </section>`;
 }
-function recentTasks(analytics, state) {
-  const all = [...analytics.tasks].sort(
+function latestRun(tasks, now) {
+  let latest;
+  let lastStart = -Infinity;
+  for (const item of tasks) {
+    const startedAt = item.status?.startedAt ?? item.result?.timings?.startedAt;
+    const start = timestamp(startedAt);
+    if (
+      start > lastStart &&
+      start <= now &&
+      start >= timestamp(item.task.metadata.createdAt)
+    ) {
+      latest = { item, startedAt };
+      lastStart = start;
+    }
+  }
+  if (!latest)
+    return '<div class="home-last-run"><span>最近一次运行</span><strong>暂无运行记录</strong></div>';
+  const { item, startedAt } = latest;
+  return `<button type="button" class="home-last-run" data-action="open-task" data-id="${e(item.task.id)}" title="${e(item.title)} · ${e(item.task.id)}">
+    <span>最近一次运行 · ${timeLabel(startedAt, fullDate)} 北京时间</span>
+    <strong>${e(item.title)}</strong>${taskStatus(item)}
+    <span class="home-detail-link">查看详情 ${icon("ChevronRight", 13)}</span>
+  </button>`;
+}
+
+function historySummary(tasks, now) {
+  const jump = (view, label, icon) =>
+    uiButton({
+      label,
+      icon,
+      action: "navigate",
+      attrs: `data-view="${view}"`,
+      variant: "ghost",
+    });
+  return `<section class="home-history ui-card" aria-label="当前项目全部历史">
+    <button type="button" class="home-history-count" data-action="navigate" data-view="tasks">
+      <span>全部历史任务</span><strong>${tasks.length}</strong> 项
+      <span class="home-detail-link">查看全部任务 ${icon("ArrowUpRight", 13)}</span>
+    </button>
+    ${latestRun(tasks, now)}
+    <nav aria-label="快捷跳转">${jump("jenkins", "Jenkins", "Workflow")}${jump("trace", "全链路", "GitBranch")}${jump("activity", "操作记录", "History")}</nav>
+  </section>`;
+}
+
+function recentTasks(tasks, state) {
+  const all = [...tasks].sort(
     (a, b) =>
       timestamp(b.task.metadata?.createdAt) -
       timestamp(a.task.metadata?.createdAt),
@@ -302,7 +352,7 @@ function recentTasks(analytics, state) {
         : all
   ).slice(0, 4);
   return `<section class="report-card home-tasks ui-card" aria-labelledby="home-tasks-title">
-    <div class="home-tasks-toolbar"><h2 id="home-tasks-title"><span class="report-glyph" aria-hidden="true">${icon("History", 17)}</span>最近任务</h2>${uiButton({ label: "查看全部", icon: "ArrowUpRight", action: "dashboard-filter", attrs: 'data-dimension="all" data-value=""', variant: "ghost", className: "home-heading-link" })}</div>
+    <div class="home-tasks-toolbar"><h2 id="home-tasks-title"><span class="report-glyph" aria-hidden="true">${icon("History", 17)}</span>最近任务</h2><span class="report-header-note">全部历史 · 按创建时间</span></div>
     ${uiTabs({
       items: [
         { id: "focus", label: "全部", count: all.length },
@@ -314,27 +364,40 @@ function recentTasks(analytics, state) {
       label: "工作台任务视图",
       className: "home-task-tabs",
     })}
-    ${list.length ? `<div class="home-task-list">${list.map((item) => taskRow(item, state)).join("")}</div>` : uiEmpty({ icon: "Inbox", title: state.overviewTab === "review" ? "没有待审批任务" : state.overviewTab === "running" ? "没有运行或排队任务" : "当前范围没有任务", description: "可切换状态或调整时间范围。", className: "home-empty" })}
+    ${list.length ? `<div class="home-task-list">${list.map((item) => taskRow(item, state)).join("")}</div>` : uiEmpty({ icon: "Inbox", title: state.overviewTab === "review" ? "没有待审批任务" : state.overviewTab === "running" ? "没有运行或排队任务" : "当前范围没有任务", description: "切换到「全部」查看历史任务。", className: "home-empty" })}
   </section>`;
 }
 
 export function renderStudioDashboard(state) {
-  const analytics = getDashboardAnalytics(state.snapshot.tasks, {
-    days: state.days,
-    now: Date.now(),
-  });
+  const now = Date.now();
+  const tasks = filterTasks(projectTasks(state.snapshot), { days: 0, now });
+  const analytics = getDashboardAnalytics(tasks, { days: state.days, now });
+  const period = periodLabel(analytics.days);
   const { metrics, statuses } = analytics;
   const statusCount = (id) =>
     statuses.find((item) => item.id === id)?.count || 0;
   return `<div class="home-dashboard">
     <section class="home-metrics" aria-label="当前时间范围的运行统计">
-      <div class="home-stat">${uiMetric({ label: "任务总量", value: metrics.total, unit: "项", icon: "Layers", tone: "info", detail: `${statusCount("running")} 运行 · ${statusCount("pending")} 排队`, className: "home-metric" })}</div>
+      <div class="home-stat">${uiMetric({ label: `${period}任务总量`, value: metrics.total, unit: "项", icon: "Layers", tone: "info", detail: metrics.total ? `${statusCount("running")} 运行 · ${statusCount("pending")} 排队` : `${period}没有新任务`, className: "home-metric" })}</div>
       <div class="home-stat">${uiMetric({ label: state.mode === "demo" ? "修复成功率" : "任务成功率", value: metrics.successRate === null ? "—" : metrics.successRate.toFixed(1), unit: metrics.successRate === null ? "" : "%", icon: "CircleCheck", tone: "success", detail: `${metrics.completed} 完成 · ${metrics.failed} 失败`, className: "home-metric" })}</div>
       <div class="home-stat">${uiMetric({ label: state.mode === "demo" ? "平均修复耗时" : "平均任务耗时", value: formatDuration(metrics.averageDurationMs), icon: "Clock3", detail: metrics.averageDurationMs === null ? "暂无有效耗时" : "已结束任务的有效均值", className: "home-metric" })}</div>
-      <div class="home-stat">${uiMetric({ label: "待审批", value: statusCount("review"), unit: "项", icon: "GitPullRequestArrow", tone: "warning", detail: statusCount("review") ? "等待人工确认" : "无需处理", className: "home-metric" })}${uiButton({ label: "去审批", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="approvals"', variant: "ghost", className: "home-stat-action" })}</div>
+      <div class="home-stat">${uiMetric({ label: "待审批", value: statusCount("review"), unit: "项", icon: "GitPullRequestArrow", tone: "warning", detail: statusCount("review") ? "等待人工确认" : "本期暂无待审批任务", className: "home-metric" })}${statusCount("review") ? uiButton({ label: "去审批", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="approvals"', variant: "ghost", className: "home-stat-action" }) : ""}</div>
     </section>
-    ${isV20(state)
-      ? `<div class="v20-overview-grid"><div class="v20-overview-main">${volumeChart(analytics)}${recentTasks(analytics, state)}</div><aside class="v20-overview-side">${renderWorkspaceAttention(analytics.tasks, state)}${statusChart(analytics)}</aside></div><div class="v20-overview-analysis">${typesChart(analytics)}${enginesChart(analytics, state.mode)}</div>`
-      : `<div class="home-report-main">${volumeChart(analytics)}${statusChart(analytics)}</div><div class="home-report-bottom">${typesChart(analytics)}${enginesChart(analytics, state.mode)}${recentTasks(analytics, state)}</div>`}
+    ${historySummary(tasks, now)}
+    ${metrics.total ? `<div class="home-report-main">${volumeChart(analytics)}${statusChart(analytics)}</div>` : ""}
+    ${
+      tasks.length
+        ? `<div class="home-history-grid ${isV20(state) ? "v20-overview-grid" : ""}">
+      <div class="v20-overview-main">${recentTasks(tasks, state)}</div>
+      ${renderWorkspaceAttention(tasks, state)}
+    </div>`
+        : uiEmpty({
+            title: "当前项目暂无历史任务",
+            description:
+              "当前范围内没有任务，暂无问题类型数据，也暂无引擎任务数据。",
+            className: "ui-card",
+          })
+    }
+    ${metrics.total ? `<div class="home-report-bottom home-analysis">${typesChart(analytics)}${enginesChart(analytics, state.mode)}</div>` : ""}
   </div>`;
 }

@@ -2,6 +2,27 @@
 
 import { filterTasks } from "./model.js";
 import { applyDemoAction } from "./data.js";
+import { projectScope } from "./v20/domains/operations/delivery-model.js";
+
+export function projectTasks({ project, tasks } = {}) {
+  const scope = projectScope(project);
+  if (!scope || !Array.isArray(tasks)) return [];
+  return tasks.filter((item) => {
+    const binding = item?.deliveryBinding?.projectScope;
+    // Older tasks predate project bindings. Never override a conflicting binding.
+    return (
+      item?.task?.payload?.repo === project.repo &&
+      (binding == null || binding === scope)
+    );
+  });
+}
+
+export function taskListSource(state) {
+  const snapshot = state.snapshot;
+  return state.taskHistoryScope
+    ? projectTasks(snapshot ?? {})
+    : snapshot?.tasks ?? [];
+}
 
 export const DEFAULT_TASK_FILTERS = Object.freeze({
   query: "",

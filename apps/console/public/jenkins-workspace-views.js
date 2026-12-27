@@ -34,28 +34,48 @@ const directoryMessages = Object.freeze({
   unconfigured: "未配置流水线来源",
   "source-changed": "流水线来源已变更，请刷新",
   "stale-selection": "流水线列表已变化，请刷新",
-  "upstream-error": "流水线列表读取失败，请刷新",
+  "upstream-error": "流水线列表读取失败",
 });
 
 function jobPicker(work, source) {
   const query = work.jobQuery ?? "";
-  const needle = query.trim().toLowerCase();
+  const searching = Boolean(query.trim());
   const selected = work.job?.jobName ?? source?.jobName;
-  const options = jobOptions(work, source)
-    .filter(({ jobName }) => jobName.toLowerCase().includes(needle))
-    .map(({ jobName }) => ({ value: jobName, label: jobName }));
-  const count = options.length;
-  const status = directoryMessages[work.jobs?.state];
+  const jobs = jobOptions(work, source);
+  const options = jobs.map(({ jobName }) => ({ value: jobName, label: jobName }));
+  const count = jobs.length;
+  const state = work.jobs?.state;
+  const status = directoryMessages[state];
+  const noMatch = searching && !count && ["ready", "partial"].includes(state);
+  const message = [status, count ? count + " 条可选" : noMatch && "没有匹配的流水线"].filter(Boolean).join(" · ");
+  const expanded = searching || work.jobsOpen === true;
+  const unique = searching && count === 1;
   if (work.jobUnavailable || !options.some(({ value }) => value === selected)) {
-    const label = count ? "请选择流水线" : needle ? "没有匹配的流水线" : status ?? "暂无流水线";
+    const label = count ? "请选择流水线" : message || "暂无流水线";
     options.unshift({ value: "", label });
   }
-  return `<div class="jk-job-picker" role="group" aria-label="选择流水线">
-    ${uiSearch({ id: "jenkins-job-search", value: query, label: "搜索流水线路径", placeholder: "搜索流水线或文件夹" })}
+  const choices = expanded ? jobs.map(({ jobName, sourceFingerprint }) => {
+    const current = !work.jobUnavailable && jobName === selected;
+    return uiButton({
+      label: jobName, icon: current ? "CircleCheck" : "Workflow", variant: "ghost",
+      type: unique ? "submit" : "button", action: "jenkins-pick-job",
+      attrs: `id="jenkins-choice-${e(sourceFingerprint)}" data-job="${e(jobName)}" data-source="${e(sourceFingerprint)}" aria-current="${current}"`,
+    });
+  }).join("") : "";
+  const retry = ["upstream-error", "partial", "forbidden", "no-data"].includes(state)
+    ? uiButton({ label: "重试列表", icon: "RefreshCw", action: "jenkins-retry-jobs" }) : "";
+  return `<form class="jk-job-picker" role="search" aria-label="选择流水线">
+    ${uiSearch({ id: "jenkins-job-search", value: query, label: "搜索流水线路径", placeholder: "按 Job 名称或路径搜索" })}
+    ${unique ? "<small>回车切换</small>" : uiButton({
+      label: searching ? "选择结果" : expanded ? "收起列表" : "选择流水线", icon: "ChevronDown",
+      type: "submit", action: "jenkins-browse-jobs", disabled: !count || !work.jobs,
+      attrs: `id="jenkins-browse-jobs" aria-expanded="${expanded}" aria-controls="jenkins-job-results"`,
+    })}
     ${uiSelect({ id: "jenkins-build-job", label: "Jenkins 流水线", options,
-      value: work.jobUnavailable ? "" : selected, disabled: !count })}
-    <small role="status">${needle && !count ? "没有匹配的流水线" : [status, count ? count + " 条可选" : ""].filter(Boolean).join(" · ")}</small>
-  </div>`;
+      value: work.jobUnavailable ? "" : selected, disabled: !count || options.length === 1 })}
+    <small role="status">${message} ${retry}</small>
+    <div id="jenkins-job-results" data-job-query="${e(query)}" role="group" aria-label="流水线搜索结果" ${choices ? "" : "hidden"}>${choices}</div>
+  </form>`;
 }
 
 function traceButton(work, build) {
@@ -220,7 +240,9 @@ export function renderJenkinsBuildWorkspace(state) {
     work.tab !== "queue" && `可见 Executor 已占用 ${slots}`,
   ].filter(Boolean).join(" · ");
   let body;
-  if (work.jobUnavailable) body = help("当前流水线已不在可用列表中，请刷新或选择其他流水线。");
+  if (work.jobUnavailable) body = help(["ready", "no-data"].includes(work.jobs.state)
+    ? "当前流水线已不在可用列表中，请刷新或选择其他流水线。"
+    : directoryMessages[work.jobs.state] ?? "当前流水线不可用，请刷新列表后重试。");
   else if (work.tab === "queue") body = queuePane(work);
   else if (work.tab === "nodes") body = nodesPane(work);
   else if (!items.length) body = help(items.length === 0 && feed?.items?.length ? "没有匹配的构建。调整搜索或状态筛选。" : messages[feed?.state] ?? "正在读取构建记录中…", feed?.state);

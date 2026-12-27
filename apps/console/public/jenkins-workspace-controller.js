@@ -6,7 +6,7 @@ import {
 
 const filters = () => ({ query: "", status: "all" });
 const initial = (job) => ({
-  job, jobs: null, jobQuery: "", jobUnavailable: false,
+  job, jobs: null, jobQuery: "", jobsOpen: false, jobUnavailable: false,
   tab: "overview", part: "logs", ciBuildFilters: filters(), selection: null,
   builds: null, detail: null, meta: null, runtime: {}, importsOpen: false, selectionNotice: "",
 });
@@ -29,6 +29,42 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     }
   }
   let scope;
+  let interaction;
+  // Replacing the picker between pointerdown and click discards the click.
+  // Only defer renders within the same authenticated project and source.
+  function holdPicker(event) {
+    const element = event.target.closest?.(".jk-job-picker");
+    if (!element || !scope) return;
+    const kind = event.type === "compositionstart" ? "ime" :
+      event.target.id === "jenkins-build-job" ? "select" : "pointer";
+    interaction = { element, kind, deferred: false };
+  }
+  function finishPicker(event) {
+    const held = interaction;
+    if (!held) return;
+    if (event.type !== "blur") {
+      if (held.kind === "ime" && event.type !== "compositionend") return;
+      if (held.kind === "select" && !["change","focusout","pointercancel","keydown"].includes(event.type)) return;
+      if (held.kind === "pointer" && !["pointerup","pointercancel","click"].includes(event.type)) return;
+    }
+    if (event.type === "keydown" && event.key !== "Escape") return;
+    const release = () => {
+      if (interaction !== held) return;
+      interaction = null;
+      if (held.deferred) render();
+    };
+    if (["pointerup","focusout"].includes(event.type)) setTimeout(release, 0);
+    else release();
+  }
+  function deferRender() {
+    if (!interaction) return false;
+    if (!interaction.element.isConnected || scope !== binding()?.key) {
+      interaction = null;
+      return false;
+    }
+    interaction.deferred = true;
+    return true;
+  }
   const current = () => state.jenkinsWorkspace;
   function binding(catalog = false) {
     if (state.view !== "jenkins" || state.mode !== "live" || state.authRequired || state.authPending ||
@@ -55,6 +91,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     if (token && waiting.size) queueMicrotask(dispatch);
   }
   function reset() {
+    interaction = null;
     for (const key of requests.keys()) stop(key);
     scope = undefined;
     state.jenkinsWorkspace = null;
@@ -118,7 +155,8 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
   }
   function switchJob(work, job) {
     for (const key of requests.keys()) if (key !== "jobs") stop(key);
-    Object.assign(work, initial(job), { tab: work.tab, jobs: work.jobs });
+    const { tab, jobs, jobQuery, jobsOpen } = work;
+    Object.assign(work, initial(job), { tab, jobs, jobQuery, jobsOpen });
   }
   function loadJobs(work) {
     const source = state.snapshot.integrations?.jenkins;
@@ -272,15 +310,46 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     loadDetail(work);
     render();
   }
+  function selectJob(work, matches) {
+    const job = jobOptions(work, state.snapshot.integrations?.jenkins).find(matches);
+    if (!job) return;
+    work.jobsOpen = false;
+    work.jobQuery = "";
+    if (job.jobName !== work.job?.jobName || job.sourceFingerprint !== work.job.sourceFingerprint) {
+      switchJob(work, { jobName: job.jobName, sourceFingerprint: job.sourceFingerprint });
+      sync();
+    }
+    render();
+  }
   function handleClick(event, button) {
     const work = current();
     if (state.view === "jenkins" && button?.dataset.action === "ci-import-open" && !canImportJenkinsBuild(state)) {
       event.preventDefault?.();
       return true;
     }
-    if (!binding() || !work || button?.disabled) return false;
+    if (!binding() || !work || button?.disabled) {
+      if (button?.dataset.action === "jenkins-browse-jobs" || button?.dataset.action === "jenkins-pick-job") {
+        event.preventDefault?.();
+        return true;
+      }
+      return false;
+    }
     const { action, tab, number, timestamp, stage } = button.dataset;
-    if (action === "jenkins-workspace-tab") {
+    if (action === "jenkins-browse-jobs") {
+      const first = jobOptions(work, state.snapshot.integrations?.jenkins)[0];
+      if (work.jobQuery.trim() && first) {
+        focus(`jenkins-choice-${first.sourceFingerprint}`);
+      } else {
+        work.jobsOpen = !work.jobsOpen;
+        render();
+        focus("jenkins-job-search");
+      }
+    } else if (action === "jenkins-pick-job") {
+      selectJob(work, (job) => job.jobName === button.dataset.job && job.sourceFingerprint === button.dataset.source);
+      focus("jenkins-job-search");
+    } else if (action === "jenkins-retry-jobs") {
+      if (!requests.has("jobs")) sync(true);
+    } else if (action === "jenkins-workspace-tab") {
       if (!Object.hasOwn(jenkinsTabs, tab) || tab === work.tab) return true;
       stop("detail");
       work.detail = null;
@@ -327,6 +396,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     if (!binding() || !work) return false;
     if (event.target?.id === "jenkins-job-search") {
       work.jobQuery = event.target.value;
+      work.jobsOpen = false;
       if (!event.isComposing) render();
       return true;
     }
@@ -340,11 +410,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     if (!binding() || !work || !event.target) return false;
     const { id, value } = event.target;
     if (id === "jenkins-build-job") {
-      const target = jobOptions(work, state.snapshot.integrations?.jenkins).find((item) => item.jobName === value);
-      if (!target || (target.jobName === work.job?.jobName && target.sourceFingerprint === work.job.sourceFingerprint)) return true;
-      switchJob(work, { jobName: target.jobName, sourceFingerprint: target.sourceFingerprint });
-      sync();
-      render();
+      selectJob(work, (job) => job.jobName === value);
       return true;
     }
     if (id !== "jenkins-build-status") return false;
@@ -352,5 +418,5 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     applyFilter(work);
     return true;
   }
-  return { reset, sync, handleClick, handleInput, handleChange };
+  return { reset, sync, handleClick, handleInput, handleChange, holdPicker, finishPicker, deferRender };
 }

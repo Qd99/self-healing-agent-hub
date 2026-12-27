@@ -31,7 +31,10 @@ test("each sidebar route is the sole current link and the collapsed project keep
 if (process.env.NAV_BROWSER) {
   test("legacy console sidebar in a browser", async (t) => {
     const { chromium } = createRequire(import.meta.url)("playwright");
-    const browser = await chromium.launch({ channel: process.env.NAV_BROWSER });
+    const browser = await chromium.launch({
+      channel: process.env.NAV_BROWSER,
+      ignoreDefaultArgs: ["--hide-scrollbars"],
+    });
     t.after(() => browser.close());
     t.diagnostic(`Chrome ${browser.version()}`);
     const page = await browser.newPage({
@@ -94,7 +97,18 @@ if (process.env.NAV_BROWSER) {
       }
     }
     await t.test("full height", () => check(1920, 920, false, "overview"));
+    await t.test("reported viewport", () => check(1917, 850, false, "overview"));
     await t.test("laptop", () => check(1366, 768, false, "overview"));
+    await t.test("short desktops show all groups above settings", async () => {
+      const heights = [760, 759, 757, 740, 720, 700, 680, 660, 659, 640, 620, 600];
+      for (const height of heights) {
+        await page.setViewportSize({ width: 1366, height });
+        await afterLayout();
+        const result = await side.evaluate(measure);
+        assert.deepEqual(result.errors, [], `height ${height}`);
+        assert.ok(result.last <= result.scrollBottom, `height ${height}`);
+      }
+    });
     await t.test("resizing preserves manual sidebar scrolling", async () => {
       await page.setViewportSize({ width: 1366, height: 520 });
       await afterLayout();
@@ -120,6 +134,32 @@ if (process.env.NAV_BROWSER) {
       t.diagnostic(JSON.stringify({ tip, row }));
       assert.ok(tip && tip.x >= 64 && tip.y >= 0 && tip.y + tip.height <= 480);
       assert.equal(tip.y + tip.height / 2, row.y + row.height / 2);
+    });
+    await t.test("shrinking the rail keeps the active route visible", async () => {
+      for (const height of [360, 320, 280, 260, 240, 480, 600, 720, 768]) {
+        await page.setViewportSize({ width: 900, height });
+        await afterLayout();
+        const result = await side.evaluate(measure);
+        assert.deepEqual(result.errors, [], `height ${height}`);
+        if (height >= 600) assert.ok(result.last <= result.scrollBottom);
+      }
+    });
+    await t.test("drawer keeps the last route across density changes", async () => {
+      await page.setViewportSize({ width: 390, height: 660 });
+      await open.click();
+      await afterLayout();
+      const active = side.locator('[aria-current="page"]');
+      try {
+        for (const height of [660, 659, 640, 600, 240, 480, 660]) {
+          await page.setViewportSize({ width: 390, height });
+          await afterLayout();
+          assert.ok(await active.evaluate(hitTest), `height ${height}`);
+          assert.ok((await active.boundingBox()).height >= 42);
+          assert.ok(await side.locator(".sidebar-theme").evaluate(hitTest));
+        }
+      } finally {
+        await page.locator(".sidebar-close").click();
+      }
     });
     await t.test("narrow drawer after desktop collapse", async () => {
       await check(390, 640, false, "radar");
@@ -160,6 +200,15 @@ if (process.env.NAV_BROWSER) {
       await side.locator('[data-nav="overview"]').click();
       await side.locator('[data-nav="overview"][aria-current="page"]').waitFor();
       assert.equal(await page.evaluate(() => typeof ResizeObserver), "undefined");
+      await page.setViewportSize({ width: 900, height: 480 });
+      await page.goto(`${origin}/healing/?demo=1#radar`);
+      const active = side.locator('[data-nav="radar"][aria-current="page"]');
+      await active.waitFor();
+      await afterLayout();
+      assert.ok(await active.evaluate(hitTest));
+      await page.setViewportSize({ width: 900, height: 320 });
+      await afterLayout();
+      assert.ok(await active.evaluate(hitTest));
     });
     assert.deepEqual(errors, []);
   });
@@ -202,6 +251,8 @@ function measure(side) {
   const settings = rect(items.at(-1)).top;
   const iconX = center(rect(get(".nav-item svg")));
   if (collapsed && iconX !== width / 2) errors.push("rail center");
+  if (center(rect(get(".sidebar-theme"))) !== iconX)
+    errors.push("theme alignment");
   if (collapsed && center(rect(get(".project-avatar"))) !== iconX)
     errors.push("avatar");
   for (const item of items) {
@@ -240,10 +291,20 @@ function measure(side) {
     rect(get(".sidebar-tools")).bottom > rect(side).bottom
   )
     errors.push("footer overlap");
+  if (
+    settings - frame.bottom < 6 ||
+    rect(side).bottom - rect(get(".sidebar-tools")).bottom < 6
+  )
+    errors.push("footer spacing");
   if (rect(side).height >= 768 && width !== 224 && last > frame.bottom)
     errors.push("last clipped");
   if (scroll.scrollWidth > scroll.clientWidth || side.scrollWidth > width)
     errors.push("horizontal overflow");
+  if (
+    scroll.scrollHeight > scroll.clientHeight &&
+    style(scroll).scrollbarWidth === "none"
+  )
+    errors.push("hidden scrollbar");
   return {
     width,
     dotDelta,

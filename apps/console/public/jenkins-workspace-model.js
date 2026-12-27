@@ -108,6 +108,8 @@ export function canImportJenkinsBuild(state) {
 
 export function jobOptions(work, source) {
   const items = work.jobs?.items ?? [];
-  if (!source?.jobName || !source.sourceFingerprint) return items;
-  return [source, ...items.filter((job) => job.jobName !== source.jobName)];
+  const jobs = source?.jobName && source.sourceFingerprint
+    ? [source, ...items.filter((job) => job.jobName !== source.jobName)] : items;
+  const needle = work.jobQuery?.trim().toLowerCase();
+  return needle ? jobs.filter(({ jobName }) => jobName.toLowerCase().includes(needle)) : jobs;
 }

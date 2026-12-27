@@ -10,14 +10,18 @@ export const NAV_GROUPS = Object.freeze([
 ]);
 
 // The shell replaces the list on each render, including when the drawer opens.
-if (typeof customElements !== "undefined" && typeof ResizeObserver === "function") {
+if (typeof customElements !== "undefined") {
   customElements.define(
     "heal-nav-scroll",
     class extends HTMLElement {
       #alignedTop = 0;
-      #observer = new ResizeObserver(() => {
+      #align = () => {
         const limit = this.scrollHeight - this.clientHeight;
-        if (!this.clientHeight || Math.abs(this.scrollTop - Math.min(this.#alignedTop, limit)) > 1) return;
+        if (
+          !this.clientHeight ||
+          Math.abs(this.scrollTop - Math.min(this.#alignedTop, limit)) > 1
+        )
+          return;
         const current = this.querySelector('[aria-current="page"]');
         if (!current) return;
         const frame = this.getBoundingClientRect();
@@ -27,14 +31,21 @@ if (typeof customElements !== "undefined" && typeof ResizeObserver === "function
         else if (row.top < frame.top)
           this.scrollTop -= Math.ceil(frame.top - row.top);
         this.#alignedTop = this.scrollTop;
-      });
+      };
+      #observer =
+        typeof ResizeObserver === "function" ? new ResizeObserver(this.#align) : null;
 
       connectedCallback() {
-        this.#observer.observe(this);
+        if (this.#observer) this.#observer.observe(this);
+        else {
+          this.#align();
+          window.addEventListener("resize", this.#align);
+        }
       }
 
       disconnectedCallback() {
-        this.#observer.disconnect();
+        if (this.#observer) this.#observer.disconnect();
+        else window.removeEventListener("resize", this.#align);
       }
     },
   );
