@@ -9,7 +9,11 @@ import {
 } from "./console-domain.mjs";
 import { projectOf } from "./workbench-records.mjs";
 import { defaultStoreBytes } from "./console-store.mjs";
-import { readGrafanaWebhook, normalizeAlert } from "./grafana-webhook.mjs";
+import {
+  compareAlertTimes,
+  readGrafanaWebhook,
+  normalizeAlert,
+} from "./grafana-webhook.mjs";
 import {
   exportMonitoringConfig,
   normalizeMonitoringConfig,
@@ -62,21 +66,27 @@ function event(row, kind, at, groupKeyHash) {
 function ingest(rows, scope, alert, groupKeyHash, at) {
   const incoming = { ...alert, projectScope: scope };
   const key = seriesKey(incoming);
-  const latest = rows.find((row) => seriesKey(row) === key);
-  let row = rows.find(
-    (row) => seriesKey(row) === key && row.startsAt === alert.startsAt,
-  );
+  const series = rows.filter((item) => seriesKey(item) === key);
+  let row = series.find((item) => item.startsAt === alert.startsAt);
   let kind = alert.status;
-  if (
-    !row &&
-    latest &&
-    (latest.status === "firing" || alert.startsAt <= latest.endsAt)
-  ) {
-    if (alert.startsAt > latest.startsAt && latest.status === "firing")
+  if (!row) {
+    // A previously unseen closed interval may arrive after a newer incident.
+    // Insert it only into a disjoint gap, never relabel the newer incident.
+    const newer = series.findLast(
+      (item) => compareAlertTimes(item.startsAt, alert.startsAt) > 0,
+    );
+    const older = series.find(
+      (item) => compareAlertTimes(item.startsAt, alert.startsAt) < 0,
+    );
+    if (older && !older.endsAt)
       conflict("同指纹的上次告警尚未恢复，无法确认新的触发时间。");
-    row = latest;
-    kind = "late";
-  } else if (!row) {
+    if (
+      (older && compareAlertTimes(alert.startsAt, older.endsAt) <= 0) ||
+      (newer &&
+        (!alert.endsAt || compareAlertTimes(alert.endsAt, newer.startsAt) >= 0))
+    ) {
+      conflict("告警区间重叠或缺少恢复时间，请核对后重送。");
+    }
     if (rows.length >= maxFindings) capacity();
     row = {
       ...incoming,
@@ -86,7 +96,7 @@ function ingest(rows, scope, alert, groupKeyHash, at) {
       events: [],
       link: null,
     };
-    rows.unshift(row);
+    rows.splice(newer ? rows.indexOf(newer) + 1 : 0, 0, row);
   } else if (row.status === alert.status) {
     kind = "repeat";
   } else if (row.status === "resolved") {
@@ -96,12 +106,16 @@ function ingest(rows, scope, alert, groupKeyHash, at) {
     row.endsAt = alert.endsAt;
   }
   row.lastSeenAt = at;
-  row.groupKeyHash = groupKeyHash;
+  if (kind !== "late") row.groupKeyHash = groupKeyHash;
   row.deliveries++;
   event(row, kind, at, groupKeyHash);
 }
 
-export function validateMonitoringFindings({ grafanaFindings: rows, tasks }) {
+export function validateMonitoringFindings({
+  grafanaFindings: rows,
+  tasks,
+  activity,
+}) {
   if (rows === undefined) return;
   if (!Array.isArray(rows) || rows.length > maxFindings) invalid();
   const ids = new Set();
@@ -117,7 +131,6 @@ export function validateMonitoringFindings({ grafanaFindings: rows, tasks }) {
       !row.events.length ||
       !instant(row.firstSeenAt) ||
       !instant(row.lastSeenAt) ||
-      !instant(row.startsAt) ||
       !digest.test(row.groupKeyHash)
     )
       invalid();
@@ -131,18 +144,22 @@ export function validateMonitoringFindings({ grafanaFindings: rows, tasks }) {
       },
     });
     if (
+      normalized.startsAt !== row.startsAt ||
       normalized.endsAt !== row.endsAt ||
       normalized.severity !== row.severity
     )
       invalid();
     const key = seriesKey(row);
-    if (nextStart.has(key) && (!row.endsAt || row.endsAt >= nextStart.get(key)))
+    if (
+      nextStart.has(key) &&
+      (!row.endsAt || compareAlertTimes(row.endsAt, nextStart.get(key)) >= 0)
+    )
       invalid();
     nextStart.set(key, row.startsAt);
     let deliveries = 0,
       closed = false,
       linked = false;
-    let lastDelivery;
+    let lastDelivery, currentGroup;
     for (const e of row.events) {
       if (
         !instant(e.at) ||
@@ -164,12 +181,13 @@ export function validateMonitoringFindings({ grafanaFindings: rows, tasks }) {
       } else if (!deliveries || !["repeat", "late"].includes(e.kind)) invalid();
       deliveries += e.count;
       lastDelivery = e;
+      if (e.kind !== "late") currentGroup = e.groupKeyHash;
     }
     if (
       !Number.isSafeInteger(deliveries) ||
       row.events[0].at !== row.firstSeenAt ||
       lastDelivery?.at !== row.lastSeenAt ||
-      lastDelivery?.groupKeyHash !== row.groupKeyHash ||
+      currentGroup !== row.groupKeyHash ||
       deliveries !== row.deliveries ||
       closed !== (row.status === "resolved") ||
       linked !== (row.link !== null)
@@ -187,6 +205,14 @@ export function validateMonitoringFindings({ grafanaFindings: rows, tasks }) {
       )
         invalid();
     }
+  }
+  for (const item of activity) {
+    if (
+      item.action === "monitoring-repair" &&
+      (!item.projectScope ||
+        item.projectScope !== byTask.get(item.taskId)?.projectScope)
+    )
+      invalid();
   }
 }
 
@@ -279,7 +305,7 @@ export function createMonitoringService({
       const rows = (state.grafanaFindings ??= []);
       for (const alert of alerts.sort(
         (a, b) =>
-          a.startsAt.localeCompare(b.startsAt) ||
+          compareAlertTimes(a.startsAt, b.startsAt) ||
           a.status.localeCompare(b.status),
       ))
         ingest(rows, projectOf(config.project), alert, groupKeyHash, at);
@@ -391,6 +417,7 @@ export function createMonitoringService({
           at,
           taskId,
         );
+        state.activity[0].projectScope = row.projectScope;
         return { changed: true, value: { taskId, outcome, message } };
       },
       false,

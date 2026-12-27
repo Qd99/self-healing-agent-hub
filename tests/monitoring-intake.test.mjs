@@ -287,6 +287,58 @@ test("one mixed batch can close an old episode and begin the next, independent o
   assert.equal(rows[1].deliveries, 2);
 });
 
+test("sub-millisecond recurrence survives UTC conversion and rejects reversed intervals", async (t) => {
+  const h = await fixture(t, { HEALING_SHARED_STATE: "1" });
+  const first = { ...active, startsAt: "2026-12-27T01:00:00.000000100Z" };
+  const next = { ...active, startsAt: "2026-12-27T09:00:00.000000901+08:00" };
+  const closed = {
+    ...resolved,
+    startsAt: first.startsAt,
+    endsAt: "2026-12-27T01:00:00.000000900Z",
+  };
+  assert.equal((await h.send([first, closed])).status, 200);
+  assert.equal((await h.send([next])).status, 200);
+  const items = (await h.list()).items;
+  assert.deepEqual(
+    items.map((r) => r.status),
+    ["firing", "resolved"],
+  );
+  assert.equal(items[0].startsAt, "2026-12-27T01:00:00.000000901Z");
+  assert.equal(
+    (await h.send([{ ...closed, startsAt: next.startsAt }])).status,
+    400,
+  );
+  assert.equal((await h.list()).items[0].status, "firing");
+});
+
+test("out-of-order recovery preserves separate historical episodes and the current group", async (t) => {
+  const h = await fixture(t);
+  const old = {
+    ...resolved,
+    startsAt: "2026-12-27T00:00:00Z",
+    endsAt: "2026-12-27T00:30:00Z",
+  };
+  const peer = { ...active, fingerprint: "peer" };
+  await h.send([active, peer]);
+  const group = (await h.list()).items[0].groupKeyHash;
+  assert.equal((await h.send([old], h.key, "previous")).status, 200);
+  assert.equal(
+    (await h.send([{ ...old, status: "firing" }], h.key, "stale")).status,
+    200,
+  );
+  const rows = (await h.list()).items;
+  assert.equal(
+    rows.filter((x) => x.status === "firing" && x.groupKeyHash === group)
+      .length,
+    2,
+  );
+  assert.equal(rows.length, 3);
+  const historical = rows.find((x) => x.status === "resolved");
+  assert.equal(historical.endsAt, "2026-12-27T00:30:00.000Z");
+  assert.equal(historical.deliveries, 2);
+  assert.equal(historical.groupKeyHash, historical.events[0].groupKeyHash);
+});
+
 test("management ledger pagination cannot be widened or confused by query parameters", async (t) => {
   const h = await fixture(t);
   const batch = Array.from({ length: 16 }, (_, i) => ({

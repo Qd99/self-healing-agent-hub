@@ -90,7 +90,16 @@ function instant(value) {
     date.getUTCFullYear() > 9999
   )
     invalid();
-  return date.toISOString();
+  // Date converts offsets to UTC but discards everything after milliseconds.
+  const suffix = (value.match(/\.(\d+)/)?.[1] ?? "").slice(3).padEnd(6, "0");
+  const iso = date.toISOString();
+  return suffix === "000000" ? iso : iso.slice(0, -1) + suffix + "Z";
+}
+
+export function compareAlertTimes(a, b) {
+  const left = a.slice(0, -1).padEnd(29, "0");
+  const right = b.slice(0, -1).padEnd(29, "0");
+  return left === right ? 0 : left < right ? -1 : 1;
 }
 
 export function normalizeAlert(alert) {
@@ -109,7 +118,7 @@ export function normalizeAlert(alert) {
     invalid();
   const startsAt = instant(alert.startsAt);
   const endsAt = status === "resolved" ? instant(alert.endsAt) : null;
-  if (endsAt !== null && endsAt < startsAt) invalid();
+  if (endsAt !== null && compareAlertTimes(endsAt, startsAt) < 0) invalid();
   return {
     fingerprint,
     status,

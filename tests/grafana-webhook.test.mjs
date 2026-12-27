@@ -90,7 +90,7 @@ test("authenticates the exact chunked Grafana bytes and projects only safe field
     chunks: [bytes.subarray(0, cut), bytes.subarray(cut)],
   });
   const common = {
-    startsAt: "2026-12-25T00:50:01.123Z",
+    startsAt: "2026-12-25T00:50:01.123456789Z",
     namespace: "demo-app",
     alertName: "High CPU usage",
   };

@@ -209,6 +209,7 @@ async function fixture(
       buildNumber,
     });
   return {
+    configs,
     http,
     input,
     repair,
@@ -242,6 +243,32 @@ function receipt(data, outcome, taskId) {
   assert.equal(typeof data.message, "string");
   assert.deepEqual(data, { message: data.message, outcome, taskId });
 }
+
+test("repair audit does not expose the alert or its task link after a project change", async (t) => {
+  const h = await fixture(t);
+  const { taskId } = await h.repair();
+  const links = async () =>
+    (await h.snapshot()).activity.filter(
+      (e) =>
+        e.action === "monitoring-repair" &&
+        e.taskId === taskId &&
+        e.message.includes(h.id),
+    );
+  assert.equal((await links()).length, 1);
+  const path = join(h.configs, "healing-config.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...config,
+      project: { ...project, id: "other-project", repo: "other/project" },
+    }),
+  );
+  assert.equal((await h.list()).total, 0);
+  assert.equal((await links()).length, 0);
+  await writeFile(path, JSON.stringify(config));
+  assert.equal((await links()).length, 1);
+});
 
 test("manual repair binds only the verified Jenkins failure and queues diagnosis, never execution", async (t) => {
   const h = await fixture(t);
