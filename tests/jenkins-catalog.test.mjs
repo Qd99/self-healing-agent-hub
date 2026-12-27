@@ -652,3 +652,110 @@ test("catalog membership alone never grants raw logs, including cold reads", asy
   const report = validateExisting(detail, await read(detail, { ...query, part: "report" }));
   assert.deepEqual(report.data, { totalCount: 2, failCount: 1, skipCount: 0 });
 });
+
+function evidenceFixture({ onRead, steps = 4, report = 404 } = {}) {
+  const calls = [];
+  const hub = fixture((url, options) => {
+    const { pathname, searchParams } = new URL(url);
+    const path = pathname.slice(otherPath.length);
+    calls.push({ path: pathname, tree: searchParams.get("tree"), signal: options.signal });
+    if (pathname === root) return Response.json(directory());
+    assert.ok(pathname.startsWith(otherPath));
+    const build = { number: 7, timestamp: 101 };
+    if (path === "api/json") return Response.json({ builds: [build] });
+    if (path === "7/api/json") {
+      onRead?.(hub.config.jenkins);
+      return Response.json({
+        ...build, artifacts: [{ fileName: "release.json" }, { fileName: "../other" }],
+        actions: [{
+          _class: "hudson.model.ParametersAction",
+          parameters: [
+            { _class: "hudson.model.StringParameterValue", name: "CANDIDATE_SHA", value: "" },
+            { _class: "hudson.model.BooleanParameterValue", name: "FORCE_REBUILD", value: false },
+            { _class: "hudson.model.PasswordParameterValue", name: "SECRET", value: "must-never-return" },
+            { _class: "hudson.model.StringParameterValue", name: "UNTRUSTED", value: "must-never-return" },
+          ],
+        }],
+      });
+    }
+    if (path === "7/testReport/api/json") return new Response(null, { status: report });
+    if (path === "7/wfapi/describe") return Response.json({
+      id: "7", stages: [{ id: "3", name: "Gate", durationMillis: 123, status: "SUCCESS",
+        _links: { self: { href: "/execution/node/3/wfapi/describe" } } }],
+    });
+    if (path === "7/execution/node/3/wfapi/describe") return Response.json({
+      id: "3", stageFlowNodes: Array.from({ length: steps }, (_, i) => ({ id: i + 4, name: "Shell" })),
+    });
+    if (path.endsWith("/wfapi/log")) {
+      const id = path.split("/")[3];
+      return Response.json(id === "4" || id === "5" ? { text: null } : {
+        text: "<span>step " + id + "</span>\nTOKEN=do-not-echo\nAuthorization: Basic ZGlzYWxsb3c=\n" +
+          "fixture-token\nhttps://user:secret@ci.invalid/\nfinished", hasMore: id === "6",
+      });
+    }
+    throw new Error("unexpected read");
+  });
+  Object.assign(hub.config.jenkins, { catalogEvidence: "read", publicOrigin: "https://ci.example.org" });
+  async function select() {
+    const catalog = await hub.read(jobs);
+    calls.length = 0;
+    return queryFor(catalog.items.find((job) => job.jobName === other).sourceFingerprint);
+  }
+  return { ...hub, select, calls };
+}
+
+test("opt-in catalog logs stay bound, sanitized and paged under one read budget", async () => {
+  const { select, read, calls } = evidenceFixture();
+  const query = { ...await select(), part: "logs", stageId: "3" };
+  const first = validateExisting(detail, await read(detail, query));
+  assert.equal(first.state, "partial");
+  assert.equal(first.publicOrigin, "https://ci.example.org");
+  assert.deepEqual([first.page, first.pages], [1, 2]);
+  assert.equal(calls.length, 8);
+  assert.equal(new Set(calls.map((item) => item.signal)).size, 1);
+  assert.match(first.data.text, /step 6/);
+  assert.match(first.data.text, /finished/);
+  assert.doesNotMatch(JSON.stringify(first), /step 7|do-not-echo|ZGlzYWxsb3c|fixture-token|user:secret/);
+  const second = validateExisting(detail, await read(detail, { ...query, page: "2" }));
+  assert.equal(second.state, "ready");
+  assert.equal(second.page, 2);
+  assert.match(second.data.text, /step 7/);
+  assert.doesNotMatch(second.data.text, /step 6/);
+  for (const page of [0, "02", -1, 1.5, "bad", 10000000])
+    await assert.rejects(read(detail, { ...query, page }), { status: 400 });
+  await assert.rejects(read(detail, { ...query, page: 3 }), { status: 409 });
+  await assert.rejects(read(detail, { ...query, timestampMs: 100 }), { status: 409 });
+  await assert.rejects(read(detail, { ...query, stageId: "8" }), { status: 409 });
+  await assert.rejects(read(detail, { ...query, page: 2, part: "parameters", stageId: null }), { status: 400 });
+});
+
+test("catalog parameters are safe inputs only, never evidence of a verified revision", async () => {
+  const { select, read, calls } = evidenceFixture();
+  const query = await select();
+  const params = validateExisting(detail, await read(detail, { ...query, part: "parameters" }));
+  assert.equal(params.state, "ready");
+  assert.deepEqual(params.metadata, { jobName: other, branch: null, commitSha: null });
+  assert.deepEqual(params.data, { items: [
+    { name: "CANDIDATE_SHA", value: "" }, { name: "FORCE_REBUILD", value: false },
+  ], hidden: 2 });
+  assert.doesNotMatch(JSON.stringify(params), /must-never-return|UNTRUSTED|SECRET/);
+  assert.doesNotMatch(calls.at(-1).tree, /remoteUrls|buildsByBranchName|\*/);
+  const files = validateExisting(detail, await read(detail, query));
+  assert.equal(files.state, "partial");
+  assert.deepEqual(files.data.names, ["release.json"]);
+  const report = validateExisting(detail, await read(detail, { ...query, part: "report" }));
+  assert.equal(report.state, "not-collected");
+  assert.equal(report.data, null);
+});
+
+test("withdrawn catalog evidence approval discards in-flight reads and cannot be set by the client", async () => {
+  for (const part of ["logs", "parameters"]) {
+    const { read, select } = evidenceFixture({ onRead: (config) => { delete config.catalogEvidence; } });
+    const query = { ...await select(), part, stageId: part === "logs" ? "3" : null };
+    await assert.rejects(read(detail, query), { status: 409 });
+    await assert.rejects(read(detail, { ...query, catalogEvidence: "read" }), { status: 400 });
+    const denied = await read(detail, query);
+    assert.equal(denied.state, part === "logs" ? "forbidden" : "not-collected");
+    assert.equal(denied.data, null);
+  }
+});

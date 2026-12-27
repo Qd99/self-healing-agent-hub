@@ -131,6 +131,13 @@ Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务�
 
 ### Jenkins 来源和独立核验
 
+管理会话可在 Jenkins 工作区查询目录、最近六次构建和构建详情。默认只允许绑定作业读取阶段日志及核验 SCM。管理员可以在 Hub 的 `configs/healing-integrations.json` 中为 `jenkins` 设置以下可选字段。
+
+- `catalogEvidence: "read"` 允许管理会话在当前 Jenkins 读取账号的可见目录内读取所有流水线的阶段日志和安全参数。只对可信目录开启，授权范围会随目录变化。关闭时删除该字段。目录读取权限与执行、导入和 SCM 核验权限相互独立。
+- `publicOrigin` 指定浏览器访问 Jenkins 的 HTTPS 原站，例如 `https://ci.example.org`。只支持根路径，不传递 Hub 认证信息。未配置时隐藏外链。
+
+构建详情接口 `GET /workbench/jenkins-build-detail` 的 `logs` 可指定从 1 开始的 `page`，每组最多三个步骤。日志预览会对常见凭据信息做脱敏，仍需确保 Jenkins 自身正确屏蔽敏感输出。截断时可登录原站查看。参数只展示受限的 SHA 和布尔输入，未核实的候选值不参与导入。报告使用构建级 JUnit 汇总，未发布时仅供核对相关阶段。产物列表只含安全文件名。
+
 以上两个新接口均要求管理身份和浏览器 CSRF，Worker 令牌无权调用。导入 URL 由配置构造，buildNumber 必须是正整数；同一来源代次/构建编号按事件原子去重，结果 outcome 为 created、duplicate 或 ignored。运行中构建返回冲突，SCM 来源不支持返回 `SCM_PROVENANCE_UNSUPPORTED`。手动 trigger 无法注入 trustedSource。
 
 首次建单及重复投递均返回原始 `taskId` 和 `triggerEvent`，快照的原始任务也保留该记录。指纹 `fingerprint` 来自来源 ID、构建事件 ID、提交与失败结果。事件 ID 包含 Jenkins 地址、Job 路径、来源代次和构建号。每次独立投递增加 `count` 并更新 `lastSeenAt`，保留 `firstSeenAt`、任务版本和审批依据。同一操作者、项目、来源、SCM 绑定与请求内容重放相同 `requestId` 时，新版回执可在上游离线时返回，计数不增加。旧回执缺少任务和提交依据时仍需上游核验。投递时间取 Hub 时钟，`lastSeenAt` 在时钟回拨时不倒退。旧任务从一次投递开始计数，同一构建提交冲突返回 409。任务存在期间始终去重，重试任务不占用事件指纹。

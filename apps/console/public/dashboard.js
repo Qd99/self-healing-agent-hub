@@ -4,7 +4,12 @@ import {
   renderWorkspaceExecutionInline,
 } from "./workspace-views.js";
 import { icon } from "./icons.js";
-import { escapeHtml as e, filterTasks, formatDuration } from "./model.js";
+import {
+  escapeHtml as e,
+  filterTasks,
+  formatDuration,
+  getMetrics,
+} from "./model.js";
 import { projectTasks } from "./task-model.js";
 import { getDashboardAnalytics } from "./analytics-model.js";
 import { administrationEngineName } from "./administration-model.js";
@@ -144,6 +149,25 @@ function taskRow(item, state) {
 }
 
 const periodLabel = (days) => (days === 1 ? "今天" : `近 ${days} 天`);
+
+function periodHint(tasks, days, now) {
+  for (const wider of [7, 30]) {
+    if (wider <= days) continue;
+    const matches = filterTasks(tasks, { days: wider, now });
+    if (!matches.length) continue;
+    const { total, failed, completed } = getMetrics(matches);
+    const label = periodLabel(wider);
+    return `<div class="home-period-hint">
+      ${icon("ChartNoAxesCombined", 16)}
+      <div><strong>${label}有 ${total} 项任务</strong><span>${completed} 完成 · ${failed} 失败</span></div>
+      ${uiButton({ label: `查看${label}`, icon: "ArrowRight", action: "dashboard-period", attrs: `data-period="${wider}" aria-controls="period"` })}
+    </div>`;
+  }
+  return `<div class="home-period-hint">
+    ${icon("History", 16)}
+    <div><strong>历史任务均已超出近 30 天范围</strong><span>最近创建于 ${timeLabel(tasks[0].task.metadata.createdAt, fullDate)} 北京时间</span></div>
+  </div>`;
+}
 
 function volumeChart(analytics) {
   const { daily, metrics, days } = analytics;
@@ -332,12 +356,7 @@ function historySummary(tasks, now) {
   </section>`;
 }
 
-function recentTasks(tasks, state) {
-  const all = [...tasks].sort(
-    (a, b) =>
-      timestamp(b.task.metadata?.createdAt) -
-      timestamp(a.task.metadata?.createdAt),
-  );
+function recentTasks(all, state) {
   const reviews = all.filter((item) => item.reviewState === "pending");
   const running = all.filter(
     (item) =>
@@ -372,6 +391,11 @@ export function renderStudioDashboard(state) {
   const now = Date.now();
   const tasks = filterTasks(projectTasks(state.snapshot), { days: 0, now });
   const analytics = getDashboardAnalytics(tasks, { days: state.days, now });
+  const newestFirst = [...tasks].sort(
+    (a, b) =>
+      timestamp(b.task.metadata.createdAt) -
+      timestamp(a.task.metadata.createdAt),
+  );
   const period = periodLabel(analytics.days);
   const { metrics, statuses } = analytics;
   const statusCount = (id) =>
@@ -382,14 +406,15 @@ export function renderStudioDashboard(state) {
       <div class="home-stat">${uiMetric({ label: state.mode === "demo" ? "修复成功率" : "任务成功率", value: metrics.successRate === null ? "—" : metrics.successRate.toFixed(1), unit: metrics.successRate === null ? "" : "%", icon: "CircleCheck", tone: "success", detail: `${metrics.completed} 完成 · ${metrics.failed} 失败`, className: "home-metric" })}</div>
       <div class="home-stat">${uiMetric({ label: state.mode === "demo" ? "平均修复耗时" : "平均任务耗时", value: formatDuration(metrics.averageDurationMs), icon: "Clock3", detail: metrics.averageDurationMs === null ? "暂无有效耗时" : "已结束任务的有效均值", className: "home-metric" })}</div>
       <div class="home-stat">${uiMetric({ label: "待审批", value: statusCount("review"), unit: "项", icon: "GitPullRequestArrow", tone: "warning", detail: statusCount("review") ? "等待人工确认" : "本期暂无待审批任务", className: "home-metric" })}${statusCount("review") ? uiButton({ label: "去审批", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="approvals"', variant: "ghost", className: "home-stat-action" }) : ""}</div>
+      ${!metrics.total && tasks.length ? periodHint(newestFirst, analytics.days, now) : ""}
     </section>
     ${historySummary(tasks, now)}
     ${metrics.total ? `<div class="home-report-main">${volumeChart(analytics)}${statusChart(analytics)}</div>` : ""}
     ${
       tasks.length
         ? `<div class="home-history-grid ${isV20(state) ? "v20-overview-grid" : ""}">
-      <div class="v20-overview-main">${recentTasks(tasks, state)}</div>
-      ${renderWorkspaceAttention(tasks, state)}
+      <div class="v20-overview-main">${recentTasks(newestFirst, state)}</div>
+      ${renderWorkspaceAttention(newestFirst, state)}
     </div>`
         : uiEmpty({
             title: "当前项目暂无历史任务",

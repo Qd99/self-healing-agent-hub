@@ -70,9 +70,22 @@ test("zero in seven days shows actual history and read-only destinations in both
       html,
       /report-(trend|status|types|engines)|dashboard-filter/,
     );
-    for (const [, action] of html.matchAll(/data-action="([^"]+)"/g))
+    const actions = [...html.matchAll(/data-action="([^"]+)"/g)].map(
+      ([, action]) => action,
+    );
+    assert.equal(
+      actions.filter((action) => action === "dashboard-period").length,
+      1,
+    );
+    assert.match(
+      html,
+      /<button [^>]*data-action="dashboard-period"[^>]*data-period="30"/,
+    );
+    for (const action of actions)
       assert.ok(
-        ["open-task", "navigate", "overview-tab"].includes(action),
+        ["open-task", "navigate", "overview-tab", "dashboard-period"].includes(
+          action,
+        ),
         action,
       );
   }

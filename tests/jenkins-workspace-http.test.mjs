@@ -1102,3 +1102,93 @@ test("snapshots expose capacity approval and reveal withdrawal without changing 
   assert.equal(before.sourceFingerprint, after.sourceFingerprint);
   assert.equal(hub.calls.length, 0);
 });
+
+test("authorized inputs are typed and separate from verified SCM in both HTTP contracts", async (t) => {
+  const origin = "https://ci.example";
+  const hub = await connected(t, {
+    jenkins: { ...config, catalogEvidence: "read", publicOrigin: origin },
+    respond(call) {
+      if (call.path !== jobPath + "42/api/json") return upstream(call);
+      assert.match(call.tree, /parameters\[_class,name,value\]\{0,50\}/);
+      const data = buildData(42);
+      const string = "hudson.model.StringParameterValue";
+      const boolean = "hudson.model.BooleanParameterValue";
+      data.actions.push({
+        _class: "hudson.model.ParametersAction",
+        parameters: [
+          { _class: string, name: "SOURCE_SHA", value: "b".repeat(40) },
+          { _class: string, name: "BUNDLE_SHA", value: "F".repeat(64) },
+          { _class: boolean, name: "EMERGENCY", value: false },
+          { _class: string, name: "CANDIDATE_SHA", value: "secret-value" },
+          { _class: "hudson.model.PasswordParameterValue", name: "TREE_SHA", value: "d".repeat(40) },
+          { _class: string, name: "FORCE_REBUILD", value: "true" },
+          { _class: boolean, name: "MANUAL_DAYTIME", value: false },
+          { _class: boolean, name: "MANUAL_DAYTIME", value: true },
+          { _class: string, name: "CALLBACK_URL", value: "https://private.invalid/" },
+        ],
+      });
+      return Response.json(data);
+    },
+  });
+  const response = await selected(hub, "parameters");
+  assert.equal(response.publicOrigin, origin);
+  assert.equal(response.metadata.commitSha, commit);
+  assert.deepEqual(response.data, { items: [
+    { name: "SOURCE_SHA", value: "b".repeat(40) },
+    { name: "BUNDLE_SHA", value: "F".repeat(64) },
+    { name: "EMERGENCY", value: false },
+  ], hidden: 6 });
+  assert.doesNotMatch(JSON.stringify(response), /secret-value|private|CALLBACK_URL/);
+  for (const check of [validateExisting, browser.validateExisting]) {
+    for (const patch of [
+      { publicOrigin: "https://site.example/path" }, { publicOrigin: "http://site.example" },
+      { publicOrigin: "https://user@evil.example" }, { publicOrigin: "javascript:alert(1)" },
+      { data: { ...response.data, raw: true } }, { data: { ...response.data, hidden: -1 } },
+      { data: { items: [{ name: "EMERGENCY", value: "false" }], hidden: 0 } },
+      { data: { items: [{ name: "SOURCE_SHA", value: "private" }], hidden: 0 } },
+      { data: { items: [{ name: "SECRET", value: "b".repeat(40) }], hidden: 0 } },
+      { page: 1, pages: 2 },
+    ])
+      assert.throws(() => check("jenkinsBuildDetailRead", { ...response, ...patch }), { code: "INVALID_RESPONSE" });
+  }
+});
+
+test("HTTP step pages and logs keep the selected stage, suppress credentials and reject contradictory node IDs", async (t) => {
+  const jenkins = { ...config, catalogEvidence: "read", publicOrigin: "http://internal/" };
+  let mismatch = false;
+  const hub = await connected(t, {
+    jenkins,
+    respond(call) {
+      if (call.path.endsWith("/node/7/wfapi/describe"))
+        return Response.json({ id: 7, stageFlowNodes: [9, 10, 11, 12].map((id) => ({ id, name: "Run" })) });
+      if (call.path.endsWith("/wfapi/log"))
+        return Response.json({
+          nodeId: mismatch ? "99" : "12",
+          text: [
+            "build-complete", "+ docker login -p sample-one", "AWS_SECRET_ACCESS_KEY=sample-two",
+            "https://ci.example/log?signature=sample-three", "-----BEGIN PRIVATE KEY-----",
+            "sample-four", "-----END PRIVATE KEY-----", "output: fixture-token",
+            '<span class="timestamp">timestamp</span>safe-text',
+          ].join("\n"),
+        });
+      return upstream(call);
+    },
+  });
+  const params = { stageId: "7", page: 2 };
+  const url = hub.detail("logs", params);
+  assert.equal((await hub.request(url)).status, 401);
+  assert.equal(hub.calls.length, 0);
+  const item = await selected(hub, "logs", params);
+  assert.equal(item.state, "ready");
+  assert.deepEqual([item.page, item.pages], [2, 2]);
+  assert.equal(item.publicOrigin, undefined);
+  assert.match(item.data.text, /build-complete/);
+  assert.match(item.data.text, /safe-text/);
+  assert.doesNotMatch(item.data.text, /sample-|fixture-token|timestamp/);
+  mismatch = true;
+  assert.equal((await hub.get(url)).status, 409);
+  for (const check of [validateExisting, browser.validateExisting]) {
+    for (const patch of [{ page: 3 }, { page: undefined }, { pages: 1 }, { page: "2" }])
+      assert.throws(() => check("jenkinsBuildDetailRead", { ...item, ...patch }), { code: "INVALID_RESPONSE" });
+  }
+});

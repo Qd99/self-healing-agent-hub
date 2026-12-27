@@ -13,6 +13,15 @@ const initial = (job) => ({
 const isBuildTab = (tab) => tab === "overview" || tab === "history";
 const sameSelection = (a, b) => a?.buildNumber === b?.buildNumber && a?.timestampMs === b?.timestampMs && a?.stageId === b?.stageId;
 
+async function copyLog(button, text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "已复制";
+  } catch {
+    button.textContent = "复制失败，请手动选择";
+  }
+}
+
 export function createJenkinsWorkspaceController({ state, api, render, requireAuthentication, focus = () => {} }) {
   const requests = new Map();
   const waiting = new Map();
@@ -209,7 +218,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
         work.meta = { key, metadata: value.metadata };
     }, () => { work.meta = null; });
   }
-  function loadDetail(work, force = false) {
+  function loadDetail(work, force = false, page = 1) {
     const { selection: selected, part } = work;
     const b = binding();
     if (!b?.sourceFingerprint || !selected || work.tab !== "overview" || (!force && work.detail)) return;
@@ -220,11 +229,12 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     const stageId = part === "logs" ? selected.stageId : null;
     const params = { ...b.query, projectId: b.projectId, source: b.sourceFingerprint,
       number: selected.buildNumber, timestampMs: selected.timestampMs, part,
-      ...(stageId === null ? {} : { stageId }) };
+      ...(stageId === null ? {} : { stageId }), ...(page > 1 ? { page } : {}) };
     work.detail = { state: "loading" };
     read("detail", (options) => api.getJenkinsBuildDetail(params, options), (value) => {
+      const pagedLog = part === "logs" && ["ready", "partial", "not-collected"].includes(value.state);
       if (value.buildNumber === params.number && value.timestampMs === params.timestampMs &&
-          value.stageId === stageId && value.part === part) work.detail = value;
+          value.stageId === stageId && value.part === part && (!pagedLog || (value.page ?? 1) === page)) work.detail = value;
       else work.detail = { state: "stale-selection" };
     }, (status) => { work.detail = { state: status }; });
   }
@@ -363,12 +373,20 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       work.detail = null;
       loadDetail(work);
       render();
-    } else if (["jenkins-select-build", "jenkins-select-stage", "jenkins-history-cell"].includes(action)) {
+    } else if (action === "jenkins-log-page") {
+      const target = Number(button.dataset.page);
+      const { page, pages } = work.detail ?? {};
+      if (work.tab !== "overview" || work.part !== "logs" || !Number.isSafeInteger(target) ||
+          !Number.isSafeInteger(pages) || target < 1 || target > pages || Math.abs(target - page) !== 1) return true;
+      loadDetail(work, true, target);
+      render();
+    } else if (["jenkins-select-build", "jenkins-select-stage", "jenkins-history-cell", "jenkins-stage-log"].includes(action)) {
       const item = builds(work).find((build) => String(build.number) === number && String(build.timestampMs) === timestamp);
       if (!item || (stage && !item.stages.some(({ id }) => id === stage))) return true;
       const previous = work.selection;
       selection(work, { buildNumber: item.number, timestampMs: item.timestampMs, stageId: stage ?? (sameBuild(item, previous) ? previous.stageId : null) });
-      if (action === "jenkins-history-cell") {
+      if (action === "jenkins-history-cell" || action === "jenkins-stage-log") {
+        work.detail = null;
         work.tab = "overview";
         work.part = "logs";
         sync();
@@ -379,7 +397,8 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       if (action === "jenkins-history-cell" && stage) focus(`jenkins-stage-${item.number}-${stage}`);
     } else if (action === "jenkins-copy-log") {
       const text = work.detail?.data?.text;
-      if (typeof text === "string" && text) void navigator.clipboard?.writeText(text).catch(() => {});
+      if (work.part === "logs" && ["ready", "partial"].includes(work.detail?.state) && typeof text === "string" && text)
+        void copyLog(button, text);
     } else if (action === "jenkins-build-reset") {
       work.ciBuildFilters = filters();
       applyFilter(work);

@@ -83,6 +83,109 @@
   overflow-x: auto;
 }
 
+.jk-evidence-body h4,
+.jk-log-pages,
+.jk-original,
+.jk-checks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jk-evidence-body h4 {
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.jk-evidence-body h4 small {
+  font-weight: 400;
+}
+
+.jk-evidence-body .jk-notice,
+.jk-report > p,
+.jk-inputs > p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  padding: 6px 0 0;
+}
+
+.jk-original {
+  margin-top: 12px;
+}
+
+.jk-original a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--blue);
+}
+
+.jk-original a:hover {
+  text-decoration: underline;
+}
+
+.jk-log-pages {
+  justify-content: flex-end;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.jk-console header {
+  flex-wrap: wrap;
+}
+
+.jk-console .jk-copy,
+.jk-console-body {
+  font-size: 12px;
+}
+
+.jk-report dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 4px;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--subtle);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.jk-checks {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.jk-checks li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.jk-checks li > span:first-child {
+  flex: 1 1 8em;
+  overflow-wrap: anywhere;
+}
+
+.jk-checks small {
+  min-width: 4em;
+  text-align: right;
+}
+
+.jk-inputs h4:not(:first-child) {
+  margin-top: 18px;
+}
+
+.jk-parameters dt {
+  flex-shrink: 0;
+}
+
 @media (max-width: 920px) {
   .jk-job-picker {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -94,5 +197,21 @@
   .jk-job-picker > small[role="status"] {
     grid-column: 1 / -1;
     max-width: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .jk-parameters > div {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .jk-parameters dd {
+    text-align: left;
+  }
+  .jk-checks li > span:first-child {
+    flex-basis: 100%;
+  }
+  .jk-checks .ui-button {
+    margin-left: auto;
   }
 }
