@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { jenkinsBuildResults } from "../../../packages/contract/src/console-p1.mjs";
 import { expiredBuild, rejectUnverifiedSource } from "./jenkins-source.mjs";
 import { createJenkinsWorkspaceRead } from "./jenkins-workspace-read.mjs";
-import { verificationTarget } from "./github-verification.mjs";
+import { freezePolicyAtImport, inspectDeliveryBinding, verificationTarget } from "./github-verification.mjs";
 import {
   checkRevision,
   commandFingerprint,
@@ -86,6 +86,10 @@ function registerDelivery(entry, time, duplicate) {
     firstSeenAt: source.observedAt,
     lastSeenAt: source.observedAt,
   });
+  if (!duplicate && !Object.hasOwn(entry, "verificationPolicyFreeze")) {
+    const freeze = freezePolicyAtImport(entry);
+    if (freeze) entry.verificationPolicyFreeze = freeze;
+  }
   if (duplicate) {
     if (event.count === Number.MAX_SAFE_INTEGER)
       fail(503, "STORE_FULL", "事件计数已达到上限。");
@@ -99,6 +103,7 @@ function registerDelivery(entry, time, duplicate) {
 export function createCiVerificationService({
   idempotent,
   replayRequest,
+  managementTask = taskFor,
   clock,
   loadConfig,
   integrations,
@@ -118,6 +123,7 @@ export function createCiVerificationService({
           item.task.payload.context.source?.eventId === source.eventId,
       );
     if (existing) {
+      managementTask(state, existing.task.id);
       const original = existing.task.payload.context.source;
       if (
         ["repo", "branch", "commitSha", "sourceId"].some(
@@ -380,11 +386,11 @@ export function createCiVerificationService({
         (state, config, identity, time) => {
           if (!config.integrations.snapshot.verification.configured)
             fail(422, "VERIFICATION_UNAVAILABLE", "独立核验未配置或不可用。");
-          const entry = taskFor(state, id);
+          const entry = managementTask(state, id);
           checkRevision(body.expectedRevision, entry.revision);
           if (
             entry.proposal?.version !== 2 ||
-            !entry.verificationPolicy ||
+            !inspectDeliveryBinding(entry).binding.policyHash ||
             !entry.result?.changes?.pr ||
             !entry.result?.changes?.commit
           )
@@ -432,9 +438,10 @@ export function createCiVerificationService({
       const integration = await integrations();
       let verification = await integration.verifier.verify(input);
       return mutate(actor, (state, config, identity, time) => {
-        const entry = taskFor(state, id),
+        const entry = managementTask(state, id),
           attempt = entry.verificationAttempt;
         if (
+          !inspectDeliveryBinding(entry).binding.policyHash ||
           attempt?.id !== attemptId ||
           attempt.fingerprint !== fingerprint ||
           attempt.revision !== entry.revision ||

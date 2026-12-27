@@ -72,8 +72,13 @@ function review(entry) {
 
 function verification({ entry, target, ci }) {
   const receipt = entry.verification;
+  const origin = entry.deliveryBinding?.policyOrigin;
+  const originText = origin?.status === "confirmed"
+    ? "已确认 · 修订 " + text(origin.frozenRevision) + " · " + text(origin.recordRef)
+    : origin?.reasonCode === "policy-origin-unresolved" ? "未核验 · 冻结记录无法对应" : "未核验 · 缺少冻结记录";
   const conclusion = properties([
     ["当前 CI", badge(ci)],
+    ["策略冻结来源", originText],
     ...(ci.reason ? [["判定说明", text(ci.reason)]] : []),
   ]);
   if (!receipt) return conclusion;
@@ -95,6 +100,55 @@ function verification({ entry, target, ci }) {
     ]));
 }
 
+const evidenceReasons = {
+  "candidate-unbound": "缺少完整候选或冻结策略绑定",
+  "archive-missing": "缺少归档证据",
+  "archive-incomplete": "归档成员缺失、额外或超限",
+  "checksum-inventory": "校验和清单不完整或重复",
+  "checksum-mismatch": "归档字节与校验和不符",
+  "candidate-mismatch": "产品提交或 tree 与候选不符",
+  "packager-mismatch": "打包工具版本不符",
+  "behavior-invalid": "合成行为报告无效",
+  "build-mismatch": "构建来源或实例无法唯一绑定",
+  "build-time-invalid": "构建时间超出候选范围",
+  "target-unconfirmed": "目标未确认",
+  "target-unpinned": "目标版本未固定",
+  "target-manifest-invalid": "所选 Deployment 清单无效",
+  "target-product-mismatch": "所选清单的产品提交不符",
+  "target-digest-mismatch": "所选清单的运行包摘要不符",
+  "artifact-ambiguous": "目标无法唯一关联制品",
+  "evidence-limit": "证据超出核验限额",
+  "evidence-invalid": "证据集合格式或数量无效",
+  "evidence-unavailable": "合成来源读取失败",
+};
+const buildLabel = (ref) => text(ref.jobName) + " #" + text(ref.buildNumber) + " · " + text(ref.sourceFingerprint);
+const revisionLabel = (r) => r.gitRevision ? text(r.gitRevision) : text(r.chartVersion) + " · " + text(r.chartSha256);
+
+function artifactStage(ev) {
+  if (ev?.mode !== "fixture") return "<p>未核验 · 缺少绑定当前候选与制品 digest 的回执。</p>";
+  const reasons = ev.reasons.filter((code) => !code.startsWith("target-") && code !== "artifact-ambiguous");
+  const summary = ev.artifacts.length ? status("制品已核验 · 合成", "info") +
+    listTable(["构建来源", "产品 SHA / Tree", "打包工具 SHA", "运行包 SHA-256", "核验时间"],
+      ev.artifacts.map((a) => [buildLabel(a.ref), text(a.productSha) + " / " + text(a.treeSha),
+        text(a.packagerSha), text(a.runtimeSha256), text(a.checkedAt)])) : "未核验 · 合成制品";
+  return summary + (reasons.length ? "<p>" + reasons.map((r) => text(evidenceReasons[r])).join("；") + "</p>" : "");
+}
+
+function releaseStage(ev) {
+  if (ev?.mode !== "fixture") return "<p>未核验 · 缺少关联制品、目标环境和部署结果的回执。</p>";
+  const reasons = ev.reasons.filter((r) => (r.startsWith("target-") && r !== "target-unconfirmed") || r === "artifact-ambiguous");
+  const summary = ev.environments.length
+    ? listTable(["环境 / 应用", "已选目标 · 合成", "运行观察 · 合成"], ev.environments.map((row) => {
+      const { target, runtime } = row;
+      return [text(row.environment) + " / " + text(row.application),
+        [buildLabel(target.ref), revisionLabel(target.revision), text(target.selectedAt)].join("<br>"),
+        runtime.state === "verified" ? ["运行已核验", revisionLabel(runtime.revision),
+          text(runtime.runtimeSha256), text(runtime.observedAt)].join("<br>") : "运行未核验"];
+    }))
+    : "<p>未核验 · " + (ev.artifacts.length ? "已提供清单，目标未确认" : "目标未确认") + " · 运行未核验（合成）</p>";
+  return summary + (reasons.length ? "<p>" + reasons.map((r) => text(evidenceReasons[r])).join("；") + "</p>" : "");
+}
+
 function record(row, taskHref, expanded) {
   const { entry, ci, target } = row;
   const pr = target.prNumber ? ` #${text(target.prNumber)}` : " · 尚无 PR";
@@ -104,8 +158,8 @@ function record(row, taskHref, expanded) {
     <h3>开发</h3>${development(row)}
     <h3>独立 QA / Review</h3>${review(entry)}
     <h3>CI</h3>${verification(row)}
-    <h3>制品</h3><p>未核验 · 缺少绑定当前候选与制品 digest 的回执。</p>
-    <h3>发布</h3><p>未核验 · 缺少关联制品、目标环境和部署结果的回执。</p>
+    <h3>制品</h3>${artifactStage(entry.deliveryEvidence)}
+    <h3>发布</h3>${releaseStage(entry.deliveryEvidence)}
   </details>`;
 }
 

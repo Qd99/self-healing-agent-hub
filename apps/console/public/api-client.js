@@ -1,4 +1,4 @@
-import { existingOperations, existingPath, githubWorkspace, operations, validateExisting } from "./v20/api/contract.generated.js";
+import { existingOperations, existingPath, githubWorkspace, operations, sessionRecovery, validateExisting } from "./v20/api/contract.generated.js";
 
 const githubReads = Object.freeze({
   "github-issues": "githubIssues",
@@ -10,6 +10,9 @@ const findingsPath = "/api/healing/monitoring/findings";
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
+  get requiresLogin() {
+    return ["AUTH_REQUIRED", "PROJECT_CHANGED", "SESSION_CHANGED", "CSRF_REJECTED"].includes(this.code);
+  }
   constructor(
     message,
     { status = 0, code = "REQUEST_FAILED", fieldErrors } = {},
@@ -31,6 +34,15 @@ export function createApiClient({
 } = {}) {
   let csrfToken = "";
   let revision = -1;
+  let principal = null;
+  const projectOf = (s) => JSON.stringify([s.project?.id, s.project?.repo]);
+  function assertSession(snapshot) {
+    if (!principal || snapshot?.mode !== "live") return;
+    if (projectOf(snapshot) !== principal.project)
+      throw new ConsoleApiError("项目已变化，请重新登录。", { code: "PROJECT_CHANGED" });
+    if (snapshot.auth?.required !== true || snapshot.auth.actor !== principal.actor || snapshot.csrfToken !== csrfToken)
+      throw new ConsoleApiError("会话身份已变化，请重新登录。", { code: "SESSION_CHANGED" });
+  }
   let sessionGeneration = 0;
   if (!/^[a-f0-9]{16}$/.test(initialRelease)) initialRelease = undefined;
   let consoleUpdated = false;
@@ -42,10 +54,12 @@ export function createApiClient({
       : -1;
     if (nextRevision < revision) return;
     revision = nextRevision;
+    principal = snapshot.auth?.required === true ? { project: projectOf(snapshot), actor: snapshot.auth.actor } : null;
     if (typeof snapshot.csrfToken === "string") csrfToken = snapshot.csrfToken;
   }
   function clearSession() {
     csrfToken = "";
+    principal = null;
     revision = -1;
     sessionGeneration += 1;
     uncertainRequests.clear();
@@ -73,7 +87,8 @@ export function createApiClient({
       const headers = { Accept: "application/json" };
       if (body !== undefined) headers["Content-Type"] = "application/json";
       if (token !== undefined) headers.Authorization = `Bearer ${token}`;
-      else if (method !== "GET") headers["X-Heal-CSRF"] = csrfToken;
+      else if (method !== "GET" || (principal !== null && path.startsWith("/api/healing/") && path !== sessionRecovery.path))
+        headers["X-Heal-CSRF"] = csrfToken;
       if (editorToken !== undefined) {
         if (!path.startsWith("/api/healing/workbench/issue-publish"))
           throw new ConsoleApiError("编辑凭据只能发送到 Issue 发布接口。", {code:"INVALID_ACTION"});
@@ -85,7 +100,7 @@ export function createApiClient({
         credentials: "same-origin",
         cache: "no-store",
         signal: controller.signal,
-        ...(operationId === undefined ? {} : { redirect: "error" }),
+        ...(operationId !== undefined || headers["X-Heal-CSRF"] ? { redirect: "error" } : {}),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       if (!response.headers.get("content-type")?.includes("application/json"))
@@ -123,6 +138,7 @@ export function createApiClient({
           consoleUpdated ||= release !== initialRelease;
         }
       }
+      if (generation !== sessionGeneration) throw new ConsoleApiError("会话请求已过期。", {code: "STALE_RESPONSE"});
       if (!response.ok)
         throw new ConsoleApiError(
           typeof data?.error?.message === "string"
@@ -138,10 +154,17 @@ export function createApiClient({
         throw new ConsoleApiError("管理服务返回的数据格式不正确。", {
           code: "INVALID_RESPONSE",
         });
-      validateResponse({ method, path, data, operationId });
-      if (generation === sessionGeneration && (!acceptSnapshot || acceptSnapshot(data.snapshot || data))) {
-        setSnapshot(data.snapshot || data);
+      // Both delivery read entry points must see the same validated
+      // compatibility projection before any client adopts the snapshot.
+      if (operationId === "deliveryRead") {
+        try { data = validateExisting(operationId, data); }
+        catch { throw new ConsoleApiError("管理服务返回的数据格式不正确。", { code: "INVALID_RESPONSE" }); }
       }
+      validateResponse({ method, path, data, operationId });
+      const snapshot = data.snapshot || data;
+      const accepted = !acceptSnapshot || acceptSnapshot(snapshot);
+      assertSession(snapshot);
+      if (accepted) setSnapshot(snapshot);
       return data;
     } catch (error) {
       if (error instanceof ConsoleApiError) throw error;
@@ -250,6 +273,17 @@ export function createApiClient({
     async createSession(token) {
       clearSession();
       return request(operations.sessionCreate.path, { method: operations.sessionCreate.method, token });
+    },
+    async recoverSessionForLogout() {
+      clearSession();
+      const metadata = await request(sessionRecovery.path, {
+        method: sessionRecovery.method, acceptSnapshot: () => false,
+      });
+      if (metadata.auth?.required === false)
+        throw new ConsoleApiError("管理服务未配置会话鉴权。", { code: "AUTH_UNCONFIGURED" });
+      if (metadata.auth?.required !== true || typeof metadata.csrfToken !== "string" || !metadata.csrfToken)
+        throw new ConsoleApiError("管理会话信息无效。", { code: "INVALID_RESPONSE" });
+      csrfToken = metadata.csrfToken;
     },
     async deleteSession() {
       const result = await request(operations.sessionDelete.path, {

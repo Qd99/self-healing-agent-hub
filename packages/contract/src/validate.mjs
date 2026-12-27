@@ -186,6 +186,90 @@ const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
 const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
+const deliverySha = (v) => text(v) && /^[a-f0-9]{40}$/i.test(v);
+const deliveryDigest = (v) => text(v) && /^[a-f0-9]{64}$/.test(v);
+const exactKeys = (v, keys) => record(v) && Object.keys(v).length === keys.length &&
+  keys.every((key) => Object.hasOwn(v, key));
+function validDeliveryPolicyBinding(binding) {
+  const origin = binding?.policyOrigin;
+  if (!exactKeys(origin, ["status", "recordRef", "frozenRevision", "reasonCode"])) return false;
+  if (origin.status === "confirmed") return deliveryDigest(binding.policyHash) &&
+    nonempty(origin.recordRef) && origin.recordRef.length <= 160 && positiveInteger(origin.frozenRevision) &&
+    origin.reasonCode === null;
+  return origin.status === "unverified" && origin.recordRef === null && origin.frozenRevision === null &&
+    binding.policyHash === null && ["policy-origin-missing", "policy-origin-unresolved"].includes(origin.reasonCode);
+}
+export const isDeliveryBuildRef = (v) => exactKeys(v, ["sourceFingerprint", "jobName", "buildNumber"]) &&
+  deliveryDigest(v.sourceFingerprint) && isJenkinsJobName(v.jobName) && positiveInteger(v.buildNumber);
+export const isDeliveryName = (v) => nonempty(v) && v.length <= 128 && v === v.trim() && !/[\p{Cc}\p{Cs}]/u.test(v);
+export const isDeliveryRevision = (v) =>
+  (exactKeys(v, ["gitRevision"]) && deliverySha(v.gitRevision)) ||
+  (exactKeys(v, ["chartVersion", "chartSha256"]) && deliveryDigest(v.chartSha256) &&
+    text(v.chartVersion) && v.chartVersion.length <= 100 &&
+    /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(v.chartVersion));
+
+function delivery(value) {
+  check(value.mode === "live" && value.view === "delivery" && value.storage?.status === "read-only" &&
+    value.auth?.required === true && text(value.auth.actor) && nonempty(value.csrfToken) &&
+    integer(value.revision) && date(value.generatedAt) && record(value.project) &&
+    ["id", "repo", "defaultBranch"].every((key) => nonempty(value.project[key])) &&
+    Array.isArray(value.tasks) && value.tasks.length <= 10000);
+  const scope = JSON.stringify([value.project.id, value.project.repo]);
+  let normalizedRows;
+  for (const [i, row] of value.tasks.entries()) {
+    task(row);
+    const ev = row.deliveryEvidence;
+    const payload = row.task.payload;
+    const binding = row.deliveryBinding;
+    // The preceding wire format has exactly these two keys. A present but
+    // invalid origin is a current-format error, not a legacy downgrade.
+    const previous = exactKeys(binding, ["projectScope", "policyHash"]) &&
+      (binding.policyHash === null || deliveryDigest(binding.policyHash));
+    check(binding?.projectScope === scope && (previous || validDeliveryPolicyBinding(binding)) && nonempty(payload?.repo) &&
+      payload.repo.length <= 200 && payload.repo.trim().length > 0 &&
+      (payload.context?.source === undefined || payload.context.source?.repo === payload.repo) &&
+      exactKeys(ev, ["mode", "artifacts", "environments", "reasons"]) && ev.mode === "fixture" &&
+      [ev.artifacts, ev.environments, ev.reasons].every((a) => Array.isArray(a) && a.length <= 64) &&
+      ev.reasons.every((s) => text(s) && /^[a-z-]{1,48}$/.test(s)));
+    for (const a of ev.artifacts)
+      check(exactKeys(a, ["ref", "productSha", "treeSha", "packagerSha", "runtimeSha256", "checkedAt"]) &&
+        isDeliveryBuildRef(a.ref) && [a.productSha, a.treeSha, a.packagerSha].every(deliverySha) &&
+        deliveryDigest(row.deliveryBinding.policyHash) && a.productSha === row.result?.changes?.commit &&
+        a.treeSha === row.proposal?.candidate?.treeSha && deliveryDigest(a.runtimeSha256) &&
+        a.checkedAt === value.generatedAt);
+    for (const env of ev.environments) {
+      const { target, runtime } = env;
+      check(exactKeys(env, ["environment", "application", "target", "runtime"]) &&
+        isDeliveryName(env.environment) && isDeliveryName(env.application) &&
+        exactKeys(target, ["state", "ref", "revision", "selectedAt"]) && target.state === "selected" &&
+        isDeliveryBuildRef(target.ref) && isDeliveryRevision(target.revision) && date(target.selectedAt) &&
+        Date.parse(target.selectedAt) <= Date.parse(value.generatedAt));
+      const artifacts = ev.artifacts.filter((a) => Object.keys(target.ref).every((k) => a.ref[k] === target.ref[k]));
+      check(artifacts.length === 1);
+      check((exactKeys(runtime, ["state"]) && runtime.state === "unverified") ||
+        (exactKeys(runtime, ["state", "revision", "runtimeSha256", "observedAt"]) &&
+          runtime.state === "verified" && isDeliveryRevision(runtime.revision) &&
+          Object.keys(target.revision).every((k) => runtime.revision[k] === target.revision[k]) &&
+          runtime.runtimeSha256 === artifacts[0].runtimeSha256 && date(runtime.observedAt) &&
+          Date.parse(runtime.observedAt) >= Date.parse(target.selectedAt) &&
+          Date.parse(runtime.observedAt) <= Date.parse(value.generatedAt)));
+    }
+    // Check all original fields and receipt relationships before projecting
+    // the old row. Preserve independent task facts and the original CI receipt.
+    if (previous) {
+      normalizedRows ??= value.tasks.slice();
+      normalizedRows[i] = { ...row,
+        deliveryBinding: { projectScope: binding.projectScope, policyHash: null,
+          policyOrigin: { status: "unverified", recordRef: null, frozenRevision: null,
+            reasonCode: "policy-origin-missing" } },
+        deliveryEvidence: { ...ev, artifacts: [], environments: [],
+          reasons: ev.reasons.length ? ev.reasons : ["candidate-unbound"] },
+      };
+    }
+  }
+  return normalizedRows ? { ...value, tasks: normalizedRows } : value;
+}
+
 import { githubWorkspace } from "./github-workspace.mjs";
 export { githubWorkspace };
 
@@ -350,6 +434,8 @@ function jenkinsRuntime(value) {
 export function validateExisting(action, value) {
   check(Object.hasOwn(existingOperations, action) && record(value));
   switch (existingOperations[action].response) {
+    case "delivery":
+      return delivery(value);
     case "mutation":
     case "task-created":
     case "bulk": {

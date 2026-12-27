@@ -282,6 +282,8 @@ export function createAutoloopDispatch(report, { markReconciliation, audit }) {
     },
 
     prepare(state, project, entry) {
+      if (entry.projectScope !== projectOf(project))
+        conflict("任务归属未确认，不能建立新的报告派发。");
       if (observer && observer.binding.projectScope !== entry.projectScope)
         fail(422, "INVALID_REPORT_BINDING", "当前项目与可信报告观察绑定不一致。");
       const entries = mappings(state);

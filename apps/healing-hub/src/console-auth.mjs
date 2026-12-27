@@ -102,12 +102,17 @@ export function createConsoleAuth({
     }
     if (matches(bearer(request), consoleToken))
       return { actor, csrfToken: localCsrf, via: "bearer" };
-    const sessionId = cookieValue(request);
-    const session =
-      sessionId && sessions.get(digest(sessionId).toString("hex"));
-    if (!session)
+    return cookieIdentity(request);
+  }
+
+  function cookieIdentity(request, { business = false } = {}) {
+    const id = cookieValue(request);
+    const session = id && sessions.get(digest(id).toString("hex"));
+    if (!session || session.expiresAt <= clock())
       throw denied(401, "AUTH_REQUIRED", "请使用管理令牌登录工作台。");
-    return { actor, csrfToken: session.csrfToken, via: "session" };
+    if (business && session.projectChanged)
+      throw denied(403, "PROJECT_CHANGED", "项目已变化，请重新登录。");
+    return { actor, csrfToken: session.csrfToken, via: "session", projectScope: session.projectScope };
   }
 
   function assertWrite(request, identity) {
@@ -143,11 +148,13 @@ export function createConsoleAuth({
     if (sessions.size >= 1000) sessions.delete(sessions.keys().next().value);
     const id = secret();
     const csrfToken = secret();
-    sessions.set(digest(id).toString("hex"), {
+    const session = {
       csrfToken,
       expiresAt: clock() + sessionTtlMs,
-    });
+    };
+    sessions.set(digest(id).toString("hex"), session);
     return {
+      bindProject(scope) { session.projectScope = scope; },
       identity: { actor, csrfToken, via: "session" },
       cookie: cookie(id, Math.floor(sessionTtlMs / 1000)),
     };
@@ -183,6 +190,22 @@ export function createConsoleAuth({
   }
 
   return {
+    boundSession(request, { recovery = false } = {}) {
+      assertOrigin(request);
+      if (recovery && !consoleToken)
+        throw denied(403, "AUTH_UNCONFIGURED", "管理服务未配置会话鉴权。");
+      const identity = cookieIdentity(request, { business: !recovery });
+      if (!identity.projectScope)
+        throw denied(401, "AUTH_REQUIRED", "请使用当前项目的管理会话。");
+      if (!recovery && request.method === "GET" && request.headers["x-heal-csrf"] !== undefined)
+        assertWrite(request, identity);
+      return identity;
+    },
+    requireProjectLogin(request) {
+      const id = cookieValue(request);
+      const session = id && sessions.get(digest(id).toString("hex"));
+      if (session) session.projectChanged = true;
+    },
     authenticate,
     authenticateWorker,
     assertWrite,

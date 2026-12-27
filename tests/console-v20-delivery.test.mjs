@@ -1,9 +1,11 @@
+import { issuedEntry } from "./fixtures/delivery-b-formal-import.mjs";
+import { deliveryList } from "../apps/console/public/v20/domains/operations/delivery-model.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { routeHref } from "../apps/console/public/v20/app/routes.js";
 import { mountConsole } from "../apps/console/public/v20/app/main.js";
 import { createV20Client } from "../apps/console/public/v20/api/client.js";
-import { json, memoryStorage, snapshot } from "../apps/console/test/helpers/snapshot.mjs";
+import { deferred, json, memoryStorage, snapshot } from "../apps/console/test/helpers/snapshot.mjs";
 import { renderDelivery } from "../apps/console/public/v20/domains/operations/index.js";
 import {
   entryCandidateHash,
@@ -167,11 +169,20 @@ function currentCiText(html) {
 }
 const unresolved = /未核验|待核验|尚未核验|未确认|未验证|无法确认|缺少|缺失|不匹配|不一致|过期|重新核验|待核对|未绑定|未提供|stale|mismatch|unverified/i;
 
-test("publicTask projects the current scope and validated policy hash without publishing the policy", () => {
-  const entry = verifiedEntry(1);
+const absentFreeze = { status: "unverified", recordRef: null, frozenRevision: null, reasonCode: "policy-origin-missing" };
+const qaProject = { id: "qa", repo: "qa/console", defaultBranch: "main" };
+const ordinaryVerifiedEntry = (t, ciResult = "passed", { buildNumber = 7, head, prNumber = 732 } = {}) => issuedEntry(t, {
+  project: qaProject, checkCi: true, prNumber, context: "jenkins/test", creator: "ci[bot]", ciResult, buildNumber, head,
+});
+
+test("publicTask projects the current scope and validated policy hash without publishing the policy", async (t) => {
+  const entry = await ordinaryVerifiedEntry(t);
   const item = publicTask(entry);
   assert.match(policy.policyHash, /^[a-f0-9]{64}$/);
-  assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: policy.policyHash });
+  assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: policy.policyHash, policyOrigin: {
+    status: "confirmed", recordRef: entry.verificationPolicyFreeze.recordRef,
+    frozenRevision: entry.verificationPolicyFreeze.frozenRevision, reasonCode: null,
+  } });
   assert.equal(item.verification.target.policyHash, item.deliveryBinding.policyHash);
   assert.equal(item.verification.target.repo, entry.task.payload.repo);
   assert.ok(!Object.hasOwn(item, "verificationPolicy"));
@@ -180,7 +191,7 @@ test("publicTask projects the current scope and validated policy hash without pu
 test("publicTask projects null bindings for a legacy entry without scope or policy", () => {
   const entry = ordinary(1, "旧任务");
   delete entry.projectScope;
-  assert.deepEqual(publicTask(entry).deliveryBinding, { projectScope: null, policyHash: null });
+  assert.deepEqual(publicTask(entry).deliveryBinding, { projectScope: null, policyHash: null, policyOrigin: absentFreeze });
 });
 
 for (const policyState of ["missing", "inconsistent hash"]) {
@@ -189,7 +200,7 @@ for (const policyState of ["missing", "inconsistent hash"]) {
     if (policyState === "missing") delete entry.verificationPolicy;
     else entry.verificationPolicy = { ...policy, requiredStatusContexts: ["jenkins/other"] };
     const item = publicTask(entry);
-    assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: null });
+    assert.deepEqual(item.deliveryBinding, { projectScope, policyHash: null, policyOrigin: absentFreeze });
     const html = render([item]);
     assert.ok(listed(html, item));
     assert.match(currentCiText(html), unresolved);
@@ -220,8 +231,8 @@ test("the existing taskHref-only call escapes a remote title and links to the ta
   assert.match(html, /&lt;em&gt;外部标题&lt;\/em&gt; &amp; QA/);
 });
 
-test("a current GitHub verification with all four checks passing is visible as CI passed", () => {
-  const item = verified(1);
+test("a current GitHub verification with all four checks passing is visible as CI passed", async (t) => {
+  const item = publicTask(await ordinaryVerifiedEntry(t));
   const html = render([item], { deliveryStatus: "passed" });
   assert.ok(listed(html, item), "current matching verification must survive the passed filter");
   assert.equal(currentCiText(html), "CI 通过");
@@ -255,20 +266,42 @@ test("a receipt without a target policy hash cannot pass under the current polic
   assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item), "missing policy hash passed CI");
 });
 
-test("a source-repository delivery requires a receipt for that task's own repository", () => {
+test("the current source repository, PR and receipt are bound to a formal same-project import", async (t) => {
+  const item = publicTask(await ordinaryVerifiedEntry(t));
+  const result = deliveryList({ project: qaProject, generatedAt: at, tasks: [item] }, { deliveryStatus: "passed" });
+  assert.equal(result.rows.length, 1, "matching source-repository receipt must pass");
+  assert.equal(result.rows[0].target.repo, item.task.payload.repo);
+  assert.equal(result.rows[0].target.repo, item.verification.target.repo);
+  assert.equal(result.rows[0].target.prNumber, item.result.changes.pr);
+  assert.ok(listed(render([item], { deliveryStatus: "passed" }), item));
+});
+
+test("a listed historical source repository remains distinct without claiming current CI or artifact verification", () => {
+  // Ordinary, already returned history only. No request to the source project.
   const item = verified(41, { repo: "qa/atlas" });
-  const options = { deliveryStatus: "passed" };
-  assert.ok(listed(render([item], options), item), "matching source-repository receipt must pass");
-  item.verification.target.repo = "qa/console";
-  assert.ok(!listed(render([item], options), item), "project repository receipt passed for a source task");
+  const snapshot = { project: qaProject, generatedAt: at, tasks: [item] };
+  const { rows } = deliveryList(snapshot, { deliveryQuery: "#732" });
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.deepEqual(row.entry.deliveryBinding.policyOrigin, absentFreeze);
+  assert.equal(row.target.repo, "qa/atlas");
+  assert.notEqual(row.target.repo, qaProject.repo);
+  assert.equal(row.entry.task.payload.context.source.repo, row.target.repo);
+  assert.equal(row.entry.verification.target.repo, row.target.repo, "receipt retains its original source repository");
+  assert.equal(row.target.prNumber, item.result.changes.pr);
+  assert.equal(row.target.headCommitSha, item.result.changes.commit);
+  assert.equal(row.ci.state, "unknown");
+  assert.ok(listed(render([item]), item));
+  assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item));
+  assert.doesNotMatch(stageText(render([item]), "制品"), /制品已核验|制品已验证/);
 });
 
 for (const [outcome, label] of [
   ["failed", /failed|失败/i], ["pending", /pending|等待|进行中|待核验/i],
   ["error", /error|错误|异常|未完成|不可用/i], ["mismatch", /mismatch|不一致|不匹配/i],
 ]) {
-  test(`a ${outcome} verification shows its outcome and is excluded from current passes`, () => {
-    const item = verified(1, undefined, outcome);
+  test(`a ${outcome} verification shows its outcome and is excluded from current passes`, async (t) => {
+    const item = ["pending", "failed"].includes(outcome) ? publicTask(await ordinaryVerifiedEntry(t, outcome)) : verified(1, undefined, outcome);
     const html = render([item]);
     assert.ok(listed(html, item));
     assert.match(currentCiText(html), label);
@@ -450,6 +483,39 @@ for (const [field, query] of [
   });
 }
 
+async function currentSearchRows(t) {
+  // Ordinary candidate inputs vary before import, not after the receipt is generated.
+  const passed = publicTask(await ordinaryVerifiedEntry(t, "passed", { buildNumber: 41, prNumber: 921 }));
+  const failed = publicTask(await ordinaryVerifiedEntry(t, "failed", { buildNumber: 82, prNumber: 408 }));
+  assert.notEqual(passed.title, failed.title);
+  assert.notEqual(passed.task.id, failed.task.id);
+  return [passed, failed];
+}
+
+test("current CI status and text select formally imported rows while historical sources remain searchable", async (t) => {
+  const [passed, failed] = await currentSearchRows(t);
+  const [history] = searchTasks();
+  const rows = [history, passed, failed];
+  const snapshot = { project: qaProject, generatedAt: at, tasks: rows };
+  const ids = (query, status) => deliveryList(snapshot, { deliveryQuery: query, deliveryStatus: status })
+    .rows.map(({ entry }) => entry.task.id);
+  assert.deepEqual(ids("qa/", "passed"), [passed.task.id]);
+  assert.deepEqual(ids("qa/", "failed"), [failed.task.id]);
+  assert.deepEqual(ids(failed.title, "passed"), []);
+  assert.deepEqual(ids("qa/atlas", "all"), [history.task.id]);
+  assert.deepEqual(ids("qa/atlas", "passed"), []);
+  const old = deliveryList(snapshot, { deliveryQuery: history.task.id }).rows[0];
+  assert.equal(old.target.repo, "qa/atlas");
+  assert.equal(old.entry.verification.target.repo, old.target.repo);
+  assert.equal(old.target.prNumber, 921);
+  assert.equal(old.target.headCommitSha, head);
+  assert.deepEqual(old.entry.deliveryBinding.policyOrigin, absentFreeze);
+  assert.equal(old.ci.state, "unknown");
+  const html = render(rows, { deliveryStatus: "passed", deliveryQuery: "qa/" });
+  assert.ok(listed(html, passed));
+  assert.ok(!listed(html, failed) && !listed(html, history));
+});
+
 test("status and query intersect on the current snapshot", () => {
   const [passed, failed] = searchTasks();
   const stale = structuredClone(passed);
@@ -498,9 +564,15 @@ test("numeric PR remains exact while full numeric hashes, task ID and ordinary t
   }
 });
 
-test("explicit text: search finds numeric SHA and title while respecting status, with a discoverable hint", () => {
-  const tasks = numericSearchTasks();
-  const [, hash, title, digest] = tasks;
+test("explicit text: search finds numeric SHA and title while respecting status, with a discoverable hint", async (t) => {
+  const [pr, source, title, digest] = numericSearchTasks();
+  const hash = publicTask(await ordinaryVerifiedEntry(t, "failed", {
+    buildNumber: 82, prNumber: source.result.changes.pr, head: source.result.changes.commit,
+  }));
+  assert.equal(hash.result.changes.commit, "921" + "7".repeat(37));
+  assert.equal(hash.verification.target.headCommitSha, hash.result.changes.commit);
+  assert.equal(hash.verification.target.prNumber, 408);
+  const tasks = [pr, hash, title, digest];
   const html = render(tasks, { deliveryQuery: "text:921" });
   assert.ok(listed(html, hash), "explicit text must find the SHA containing 921");
   assert.ok(listed(html, title), "explicit text must find the title containing 921");
@@ -520,13 +592,13 @@ test("only the precisely bound canonical receipt passes; differently cased head 
   assert.ok(!listed(render([item], { deliveryStatus: "passed" }), item));
 });
 
-async function mountedDelivery(t) {
-  const [first, second] = searchTasks();
+async function mountedDelivery(t, [first, second] = searchTasks()) {
   const original = snapshot({
     project: { id: "qa", repo: "qa/console", defaultBranch: "main" },
     generatedAt: at, tasks: [first, second],
   });
   let current = structuredClone(original), html = "", details = [];
+  let loginRender, loginReadStarted = false;
   const requests = [];
   const events = () => {
     const listeners = new Map();
@@ -557,6 +629,8 @@ async function mountedDelivery(t) {
           matches(selector) { return selector.includes("data-delivery-id"); },
           closest(selector) { return this.matches(selector) ? this : null; },
         }));
+      if (loginReadStarted && (details.length || html.includes('id="v20-login-form"')))
+        loginRender?.resolve();
     },
   };
   const dialog = { ...events(), open: false, innerHTML: "", showModal() { this.open = true; }, close() { this.open = false; } };
@@ -564,6 +638,16 @@ async function mountedDelivery(t) {
   const api = createV20Client({
     fetch: async (path, init) => {
       requests.push([init.method, path]);
+      if (path === "/api/healing/workbench/delivery" && init.method === "GET") {
+        loginReadStarted = !!loginRender;
+        const { project, auth, csrfToken, revision, generatedAt, tasks } = current;
+        return json({ view: "delivery", mode: "live", storage: { status: "read-only" },
+          project, auth, csrfToken, revision, generatedAt,
+          tasks: tasks.map((item) => ({ ...item, deliveryEvidence: {
+            mode: "fixture", artifacts: [], environments: [], reasons: ["archive-missing"],
+          } })),
+        });
+      }
       if (path === "/api/healing/snapshot" && init.method === "GET") return json(current);
       if (path === "/api/healing/session" && init.method === "POST")
         return json({ message: "合成会话", snapshot: current });
@@ -574,6 +658,14 @@ async function mountedDelivery(t) {
   });
   // Simulate only the browser's form/DOM boundary, not the production filters,
   // session, client or composition root.
+  const read = api.read;
+  api.read = async (options) => {
+    try { return await read(options); }
+    catch (error) {
+      t.diagnostic(`GET ${requests.at(-1)?.[1]} rejected by client: ${error.code ?? error.name}`);
+      throw error;
+    }
+  };
   const NativeFormData = globalThis.FormData;
   globalThis.FormData = class extends NativeFormData {
     constructor(form) { super(); for (const [key, value] of Object.entries(form?.fields ?? {})) this.append(key, value); }
@@ -598,18 +690,29 @@ async function mountedDelivery(t) {
       root.fire("submit", { dataset: { local: "delivery" }, fields: { deliveryQuery, deliveryStatus } }),
     action,
     async update(mutator) { mutator(current); current.revision++; await action("refresh"); },
-    login: () => root.fire("submit", {
-      id: "v20-login-form", elements: { namedItem: () => ({ value: "test-only" }) }, reset() {},
-    }),
+    async login() {
+      loginReadStarted = false;
+      loginRender = deferred();
+      const timeout = setTimeout(() => loginRender.reject(new Error("post-login delivery render timed out")), 2000);
+      try {
+        await Promise.all([loginRender.promise, root.fire("submit", {
+          id: "v20-login-form", elements: { namedItem: () => ({ value: "test-only" }) }, reset() {},
+        })]);
+      } finally {
+        clearTimeout(timeout);
+        loginRender = undefined;
+      }
+    },
     signedOut: () => html.includes('id="v20-login-form"'),
   };
 }
 
 test("a disclosure temporarily hidden by query or CI filter remains expanded when shown again", async (t) => {
-  const h = await mountedDelivery(t);
+  const h = await mountedDelivery(t, await currentSearchRows(t));
   h.toggle(h.first, true);
   for (const hide of [[h.second.title, "all"], ["", "failed"]]) {
     await h.submit(...hide);
+    assert.ok(h.visible(h.second), "the matching row remains visible under both filters");
     assert.ok(!h.visible(h.first));
     await h.submit();
     assert.ok(h.visible(h.first) && h.open(h.first), "hidden disclosure must reopen on removing the filter");
@@ -647,6 +750,8 @@ test("delivery disclosure memory never crosses actor, project, logout or fresh l
   h.toggle(h.first, true);
   await h.submit(h.second.title);
   await h.update((value) => { value.auth.actor = "Second synthetic operator"; });
+  assert.ok(h.signedOut() && !h.visible(h.first) && !h.visible(h.second), "actor change withdraws both rows until login");
+  await h.login();
   assert.ok(h.visible(h.first) && !h.open(h.first), "actor switch clears prior state");
 
   h.toggle(h.first, true);

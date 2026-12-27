@@ -9,12 +9,13 @@ import {
 } from "./workbench-observation.mjs";
 import { projectOf } from "./workbench-records.mjs";
 import { loadHealingIntegrations } from "./healing-integrations.mjs";
-import { normalizeVerificationPolicy } from "./github-verification.mjs";
+import { migrateVerificationPolicy } from "./github-verification.mjs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConsoleStore, HealingError } from "./console-store.mjs";
 import { loadConsoleConfiguration } from "./console-config.mjs";
+import { createDeliveryEvidenceReader } from "./delivery-evidence.mjs";
 import {
   createMonitoringService,
   monitoringFor,
@@ -68,6 +69,11 @@ import { denyRepairScope } from "./repair-scope.mjs";
 
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
+function checkProjectScope(project, expected) {
+  if (projectOf(project) !== expected)
+    fail(403, "PROJECT_CHANGED", "项目已变化，请重新登录。");
+}
+
 /** Persistent control plane. Only authenticated workers provide execution evidence. */
 export function createHealingService({
   rootDir = defaultRoot,
@@ -80,6 +86,8 @@ export function createHealingService({
   integrationsEnv = process.env,
   grafanaWebhookSecret = "",
   autoloopReport,
+  deliveryEvidenceProvider,
+  managementIdentity = () => undefined,
 } = {}) {
   const root = resolve(rootDir);
   const reportDispatch = createAutoloopDispatch(autoloopReport, { markReconciliation, audit });
@@ -91,7 +99,14 @@ export function createHealingService({
   });
   const observations = createObservationBuffer();
   let observing = 0;
-  const loadConfig = () => loadConsoleConfiguration(root);
+  const sessionScope = () => managementIdentity()?.projectScope;
+  const mutationScopes = new WeakMap();
+  async function loadConfig() {
+    const config = await loadConsoleConfiguration(root);
+    const expected = sessionScope();
+    if (expected !== undefined) checkProjectScope(config.project, expected);
+    return config;
+  }
   const integrations = () =>
     loadHealingIntegrations({
       rootDir: root,
@@ -142,20 +157,15 @@ export function createHealingService({
           monitoring: state.revision,
         };
       for (const entry of state?.tasks ?? []) {
-        // Context matching became case-insensitive. Re-derive every stored
-        // policy hash from its canonical form so old stores still load instead
-        // of failing startup. A stored policy the strict rule no longer accepts
-        // (e.g. a case-variant duplicate that was legal to save before) loses
-        // its policy for THIS task: its verification becomes unavailable, the
-        // task itself stays loadable, and no store is wedged at startup.
         if (entry.verificationPolicy) {
-          entry.verificationPolicy = normalizeVerificationPolicy({
-            ...entry.verificationPolicy,
-            requiredStatusContexts:
-              entry.verificationPolicy.requiredStatusContexts?.map((context) =>
-                context.toLowerCase(),
-              ) ?? [],
-          });
+          const stored = entry.verificationPolicy;
+          const compatible = migrateVerificationPolicy(stored);
+          // Preserve the actual old policy before a compatibility conversion.
+          // This is historical data, never an import receipt.
+          if ((!compatible || compatible.hashDerivedByMigration) &&
+              stored.hashDerivedByMigration === undefined && !Object.hasOwn(entry, "legacyVerificationPolicy"))
+            entry.legacyVerificationPolicy = stored;
+          entry.verificationPolicy = compatible;
         }
       }
       for (const entry of state?.tasks ?? []) {
@@ -242,6 +252,7 @@ export function createHealingService({
   ) {
     if (state.activity.length >= MAX_EVENTS)
       fail(503, "STORE_FULL", "操作记录已达到存储上限。");
+    const scope = !taskId ? mutationScopes.get(state) ?? sessionScope() : undefined;
     state.activity.unshift({
       id: randomUUID(),
       at,
@@ -249,6 +260,7 @@ export function createHealingService({
       message,
       actor: actor.name,
       level,
+      ...(scope === undefined ? {} : { projectScope: scope }),
       ...(taskId ? { taskId } : {}),
       ...(ruleId ? { ruleId } : {}),
       ...(contextBudget ? { contextBudget: copy(contextBudget) } : {}),
@@ -324,8 +336,10 @@ export function createHealingService({
       usage,
     };
   }
-  function snapshotFor(config, state, time, stored) {
+  function snapshotFor(config, state, time, stored, scoped = Boolean(managementIdentity())) {
     const scope = projectOf(config.project);
+    const tasks = scoped ? state.tasks.filter((entry) => entry.projectScope === scope) : state.tasks;
+    const taskIds = scoped ? new Set(tasks.map((entry) => entry.task.id)) : null;
     const reportView = reportObservation.snapshot(state, scope, time);
     const storage = storageFor(state, stored);
     const paths = pathSnapshot(state, config);
@@ -371,7 +385,7 @@ export function createHealingService({
           ...copy(engine),
           implemented: connected,
           status: connected
-            ? state.tasks.some(
+            ? tasks.some(
                 (entry) =>
                   entry.engineId === engine.id &&
                   entry.status.status === "running",
@@ -388,7 +402,7 @@ export function createHealingService({
       rulesOverridden: state.ruleOverrides.length > 0,
       monitoring: monitoringFor(config, state),
       monitoringSource: state.monitoring === null ? "configuration" : "saved",
-      tasks: state.tasks.map((entry) => {
+      tasks: tasks.map((entry) => {
         const observation = observations.read(entry.task.id);
         return {
           ...publicTask(entry),
@@ -398,7 +412,8 @@ export function createHealingService({
       activity: copy(
         state.activity.filter(
           (event) =>
-            event.projectScope === undefined || event.projectScope === scope,
+            (event.projectScope === undefined || event.projectScope === scope) &&
+            (!scoped || (event.taskId ? taskIds.has(event.taskId) : event.projectScope === scope)),
         ),
       ),
     };
@@ -433,7 +448,8 @@ export function createHealingService({
   }
   async function refreshState(time, config) {
     const failedAcks = reportDispatch.pendingAckFailures();
-    const outcome = await store.transact((state) => {
+    const outcome = await store.transact(async (state) => {
+      if (sessionScope() !== undefined) await loadConfig();
       let changed = initializePathPolicy(state, config);
       changed = reportDispatch.recover(state, time.toISOString(), !recoveredReports, failedAcks) || changed;
       changed = retireWorkerLeases(state, time, { audit, markReconciliation }) || changed;
@@ -450,9 +466,16 @@ export function createHealingService({
     config.integrations = await integrations();
     const time = now();
     await refreshState(time, config);
-    const outcome = await store.transact((state) =>
-      operation(state, config, identity, time),
-    );
+    const outcome = await store.transact(async (state) => {
+      mutationScopes.set(state, projectOf(config.project));
+      if (sessionScope() === undefined) return operation(state, config, identity, time);
+      await loadConfig();
+      const result = operation(state, config, identity, time);
+      if (!result?.then) return result;
+      const settled = await result;
+      await loadConfig();
+      return settled;
+    });
     // A denial with an audit record must commit before the API returns the error.
     if (outcome.value instanceof HealingError) throw outcome.value;
     return {
@@ -473,6 +496,7 @@ export function createHealingService({
     const { state, storage } = await store.inspect();
     const previous = previousRequest(state, id, identity);
     if (!previous) return;
+    if (previous.result.taskId && sessionScope() !== undefined) managementTask(state, previous.result.taskId);
     const config = await loadConfig();
     config.integrations = await integrations();
     if (!matches(previous, state, config)) return;
@@ -610,9 +634,22 @@ export function createHealingService({
     recordRepairTriage(state, entry, actor, at, audit);
     return entry;
   }
-  function actionOn(state, config, id, action, body, actor, time) {
-    object(body);
+  function managementTask(state, id) {
     const entry = taskFor(state, id);
+    const scope = sessionScope();
+    if (scope !== undefined && entry.projectScope !== scope)
+      fail(404, "TASK_NOT_FOUND", "找不到指定任务。");
+    return entry;
+  }
+  // Receipts predate project binding. Validate the referenced tasks on replay too.
+  function scopedRequest(state, command, body, identity, operation, key) {
+    const result = idempotent(state, command, body, identity, operation, key);
+    if (result.value.taskId && sessionScope() !== undefined) managementTask(state, result.value.taskId);
+    return result;
+  }
+  function actionOn(state, config, entry, action, body, actor, time) {
+    object(body);
+    const id = entry.task.id;
     checkRevision(body.expectedRevision, entry.revision);
     const at = time.toISOString();
     if (entry.engineDispatch || (action === "retry" && autoloopOwns(entry.task.type)))
@@ -674,7 +711,8 @@ export function createHealingService({
     return { message: entry.status.message, taskId: id };
   }
   const { registerBuild, ...ciVerification } = createCiVerificationService({
-    idempotent,
+    idempotent: scopedRequest,
+    managementTask,
     replayRequest,
     clock: now,
     loadConfig,
@@ -737,7 +775,7 @@ export function createHealingService({
       if (!p) fail(422, "ADVANCED_PROFILE_UNAVAILABLE", "执行配置未启用。");
       let binding = null;
       if (p.kind === "red-green") {
-        const entry = taskFor(await store.read(), body.taskId);
+        const entry = managementTask(await store.read(), body.taskId);
         if (
           entry.task.payload.repo !== config.project.repo ||
           entry.proposal?.version !== 2 ||
@@ -827,8 +865,25 @@ export function createHealingService({
       dataDir: dataDir ?? join(root, ".healing"),
     }),
     ...ciVerification,
-    async snapshot() {
+    async readDelivery(projectScope) {
+      const { project } = await loadConfig();
+      checkProjectScope(project, projectScope);
+      const state = await store.readCommitted();
+      const generatedAt = now().toISOString();
+      const evidence = createDeliveryEvidenceReader(deliveryEvidenceProvider, generatedAt);
+      const tasks = [];
+      for (const entry of state.tasks) {
+        if (entry.projectScope !== projectScope) continue;
+        const row = publicTask(entry);
+        tasks.push({ ...row, deliveryEvidence: await evidence(entry, row) });
+      }
+      checkProjectScope((await loadConfig()).project, projectScope);
+      return { view: "delivery", mode: "live", project, revision: state.revision, generatedAt,
+        storage: { status: "read-only" }, tasks };
+    },
+    async snapshot(projectScope) {
       const config = await loadConfig();
+      if (projectScope !== undefined) checkProjectScope(config.project, projectScope);
       config.integrations = await integrations();
       const time = now();
       let outcome;
@@ -840,14 +895,16 @@ export function createHealingService({
         // Read the committed state, never the discarded expiry transaction.
         outcome = await store.inspect();
       }
-      return testRetention.withActivity(
-        snapshotFor(config, outcome.state, time, outcome.storage),
+      const data = await testRetention.withActivity(
+        snapshotFor(config, outcome.state, time, outcome.storage, projectScope !== undefined || Boolean(managementIdentity())),
       );
+      if (projectScope !== undefined) checkProjectScope((await loadConfig()).project, projectScope);
+      return data;
     },
     async trigger(body, actor) {
       let ticket;
       const result = await mutate(actor, (state, config, identity, time) =>
-        idempotent(state, "trigger", body, identity, () => {
+        scopedRequest(state, "trigger", body, identity, () => {
           if (config.triggers.manual?.enabled === false)
             fail(403, "TRIGGER_DISABLED", "手动创建任务已停用。");
           const entry = newTask(state, config, body, identity, time.toISOString());
@@ -871,25 +928,25 @@ export function createHealingService({
       }
     },
     taskAction(id, action, body, actor) {
-      return mutate(actor, (state, config, identity, time) =>
-        idempotent(state, `${action}:${id}`, body, identity, () => ({
+      return mutate(actor, (state, config, identity, time) => {
+        const entry = managementTask(state, id);
+        return scopedRequest(state, `${action}:${id}`, body, identity, () => ({
           changed: true,
-          value: actionOn(state, config, id, action, body, identity, time),
-        })),
-      );
+          value: actionOn(state, config, entry, action, body, identity, time),
+        }));
+      });
     },
     reconcile(id, body, actor) {
       return mutate(actor, (state, config, identity, time) => {
-        const target = state.tasks.find((entry) => entry.task.id === id);
-        const docTask = autoloopOwns(target?.task.type);
-        const docScope = docTask ? target.projectScope : undefined;
+        const entry = managementTask(state, id);
+        const docTask = autoloopOwns(entry.task.type);
+        const docScope = docTask ? entry.projectScope : undefined;
         if (docTask && docScope !== projectOf(config.project))
           conflict("文档任务核对不属于当前项目。");
         const message = docTask
-          ? `核对结论已保存；${target.engineDispatch ? "只读报告" : "旧文档任务"}仍不可重派，待后续核验。`
+          ? `核对结论已保存；${entry.engineDispatch ? "只读报告" : "旧文档任务"}仍不可重派，待后续核验。`
           : "核对结论已保存，可按实际情况重新尝试。";
-        const response = idempotent(state, `reconcile:${id}`, body, identity, () => {
-          const entry = taskFor(state, id);
+        const response = scopedRequest(state, `reconcile:${id}`, body, identity, () => {
           checkRevision(body.expectedRevision, entry.revision);
           if (
             !["failed", "cancelled"].includes(entry.status.status) ||
@@ -956,8 +1013,12 @@ export function createHealingService({
         new Set(items.map((item) => item.id)).size !== items.length
       )
         invalid();
-      return mutate(actor, (state, config, identity, time) =>
-        idempotent(state, "bulk", body, identity, () => {
+      return mutate(actor, (state, config, identity, time) => {
+        const targets = new Map(state.tasks.map((entry) => [entry.task.id, entry]));
+        const scope = sessionScope();
+        if (scope !== undefined && items.some(({ id }) => targets.has(id) && targets.get(id).projectScope !== scope))
+          fail(404, "TASK_NOT_FOUND", "找不到指定任务。");
+        return scopedRequest(state, "bulk", body, identity, () => {
           const report = {
             type: body.type,
             requested: items.length,
@@ -965,14 +1026,13 @@ export function createHealingService({
             skipped: [],
           };
           for (const item of items) {
-            const title =
-              state.tasks.find((entry) => entry.task.id === item.id)?.title ??
-              item.id;
+            const entry = targets.get(item.id);
+            const title = entry?.title ?? item.id;
             try {
               const result = actionOn(
                 state,
                 config,
-                item.id,
+                entry ?? taskFor(state, item.id),
                 body.type,
                 { expectedRevision: item.revision },
                 identity,
@@ -1001,13 +1061,13 @@ export function createHealingService({
               report,
             },
           };
-        }),
-      );
+        });
+      });
     },
     decide(id, body, actor) {
       return mutate(actor, async (state, config, identity, time) => {
         object(body);
-        const entry = taskFor(state, id);
+        const entry = managementTask(state, id);
         checkRevision(body.expectedRevision, entry.revision);
         const decision = member(
           body.decision,

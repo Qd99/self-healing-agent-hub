@@ -1,6 +1,7 @@
 const marker = "heal-v20-logout-pending";
 const scope = (s) => JSON.stringify([s?.project?.id, s?.project?.repo]);
 const messages = {
+  SESSION_CHANGED: "会话身份已变化，请重新登录。",
   AUTH_REQUIRED: "请使用管理令牌登录。",
   AUTH_UNCONFIGURED: "管理服务未配置会话鉴权，请先在服务端配置管理令牌。",
   NETWORK_ERROR: "连接中断，请检查网络后重试。",
@@ -35,9 +36,11 @@ export function createSessionController({
   onChange = () => {},
   now = Date.now,
   storage = browserStorage(),
+  readContext = () => null,
 }) {
   let value = {
     status: "signed-out",
+    identity: null,
     snapshot: null,
     error: null,
     loadedAt: 0,
@@ -70,6 +73,7 @@ export function createSessionController({
       throw Object.assign(new Error(), { code: "AUTH_UNCONFIGURED" });
     emit({
       status: "ready",
+      identity: { scope: scope(next), actor: next.auth.actor },
       snapshot: safeSnapshot(next),
       error: null,
       loadedAt: now(),
@@ -80,8 +84,9 @@ export function createSessionController({
     api.clear();
     emit({
       status: error?.code === "AUTH_UNCONFIGURED" ? "blocked" : "signed-out",
+      identity: null,
       snapshot: null,
-      error: displayError(error),
+      error: displayError(error?.code === "CSRF_REJECTED" ? { code: "SESSION_CHANGED" } : error),
       loadedAt: 0,
     });
   };
@@ -90,48 +95,44 @@ export function createSessionController({
       return;
     const g = generation,
       n = ++sequence,
-      before = value.snapshot;
+      before = value.snapshot,
+      context = readContext(),
+      delivery = context !== null;
+    const visible = (before?.view === "delivery") === delivery ? before : null;
     let changedProject = false;
-    emit({ status: "loading", error: null });
+    emit({ status: "loading", snapshot: visible, error: null });
     const acceptable = (next) => {
-      if (before && scope(next) !== scope(before)) changedProject = true;
-      return (
-        current(g, n) &&
-        !changedProject &&
-        (!before || next.revision >= before.revision)
-      );
+      if (!current(g, n) || context !== readContext()) return false;
+      changedProject = !!value.identity && scope(next) !== value.identity.scope;
+      return !changedProject && (!before || next.revision >= before.revision);
     };
     try {
-      const next = await api.read({ acceptSnapshot: acceptable });
+      const next = await api.read({ delivery, acceptSnapshot: acceptable });
       if (!current(g, n)) return;
-      if (before && scope(next) !== scope(before)) changedProject = true;
-      if (changedProject) return deny({ code: "PROJECT_CHANGED" });
-      if (!acceptable(next)) {
-        emit({ status: before ? "ready" : "signed-out" });
-        return;
-      }
+      if ((next.view === "delivery") !== delivery)
+        throw Object.assign(new Error(), { code: "INVALID_RESPONSE" });
+      if (!acceptable(next)) throw Object.assign(new Error(), { code: "STALE_RESPONSE" });
       adopt(next);
     } catch (error) {
       if (!current(g, n)) return;
-      if (changedProject) return deny({ code: "PROJECT_CHANGED" });
-      if (error.code === "STALE_RESPONSE") {
-        emit({ status: before ? "ready" : "signed-out" });
-        return;
-      }
+      if (changedProject || error.code === "PROJECT_CHANGED") return deny({ code: "PROJECT_CHANGED" });
       if (
-        [401, 403].includes(error.status) ||
+        error.requiresLogin || [401, 403].includes(error.status) ||
         error.code === "AUTH_UNCONFIGURED"
       )
         return deny(error);
       emit({
-        status: before ? "stale" : "signed-out",
-        snapshot: before,
+        status: "stale",
+        snapshot: delivery && visible
+          ? { ...visible, tasks: visible.tasks.map((row) => ({ ...row, deliveryEvidence: undefined })) }
+          : visible,
         error: displayError(error),
       });
     }
   }
   return {
     state,
+    requireLogin: deny,
     async execute(action, options) {
       if (
         disposed ||
@@ -160,8 +161,8 @@ export function createSessionController({
       } catch (error) {
         if (disposed || g !== generation) return null;
         if (
-          error.status === 401 ||
-          ["AUTH_REQUIRED", "AUTH_UNCONFIGURED", "PROJECT_CHANGED"].includes(
+          error.requiresLogin || error.status === 401 ||
+          ["AUTH_REQUIRED", "AUTH_UNCONFIGURED", "PROJECT_CHANGED", "SESSION_CHANGED", "CSRF_REJECTED"].includes(
             error.code,
           )
         ) {
@@ -170,7 +171,6 @@ export function createSessionController({
           error.status === 409 ||
           error.status >= 500 ||
           [
-            "CSRF_REJECTED",
             "CSRF_REQUIRED",
             "TIMEOUT",
             "NETWORK_ERROR",
@@ -195,8 +195,8 @@ export function createSessionController({
         emit({ writePending: false });
       }
     },
-    async refresh() {
-      if (value.snapshot) await load();
+    async refresh({ changeView = false } = {}) {
+      if (value.identity || value.status === "stale" || (changeView && value.status === "loading")) await load();
     },
     async start() {
       if (disposed || busy || value.status === "blocked") return;
@@ -235,7 +235,7 @@ export function createSessionController({
       busy = true;
       invalidate();
       const g = generation;
-      emit({ status: "loading", snapshot: null, error: null, loadedAt: 0 });
+      emit({ status: "loading", identity: null, snapshot: null, error: null, loadedAt: 0 });
       try {
         const next = await api.login(token);
         if (!disposed && g === generation) {
@@ -258,7 +258,7 @@ export function createSessionController({
       } catch {
         /* Keep the in-memory blocked state. */
       }
-      emit({ status: "logging-out", snapshot: null, error: null, loadedAt: 0 });
+      emit({ status: "logging-out", identity: null, snapshot: null, error: null, loadedAt: 0 });
       try {
         await api.logout({ currentSession });
         if (!disposed && g === generation) {

@@ -23,6 +23,9 @@ export const operations = Object.freeze({
   ),
 });
 
+// Session-only metadata used by explicit logout confirmation.
+export const sessionRecovery = operation("GET", "/session", "session-csrf", "management-session");
+
 const read = (route, response = "list") =>
   operation("GET", route, response, "management-session");
 const write = (
@@ -118,6 +121,7 @@ export const existingOperations = Object.freeze({
   runnerRead: dashboardRead("/api/console/runner", "runner"),
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
+  deliveryRead: read("/workbench/delivery", "delivery"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
   jenkinsJobsRead: read("/workbench/jenkins-jobs", "jenkins-jobs"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),

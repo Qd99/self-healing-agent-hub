@@ -334,7 +334,7 @@ export function createWorkerProtocol({
               (task) =>
                 !autoloopOwns(task.task.type) &&
                 task.engineId === engineId &&
-                (!task.projectScope || task.projectScope === owner) &&
+                task.projectScope === owner &&
                 (repo === undefined || task.task.payload.repo === repo) &&
                 (branch === undefined || task.task.payload.branch === branch) &&
                 (!filters.actions ||

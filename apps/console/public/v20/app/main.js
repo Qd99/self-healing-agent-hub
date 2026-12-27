@@ -15,7 +15,6 @@ import {
   taskOffers,
 } from "../domains/tasks/index.js";
 import {
-  projectScope,
   renderAudit,
   renderDelivery,
   renderHealing,
@@ -101,9 +100,7 @@ export function mountConsole({
   const workspace = createWorkspaceLoader({
     api,
     onChange: () => render(),
-    onUnauthorized: () => {
-      void session.refresh();
-    },
+    onUnauthorized: (error) => session.requireLogin(error),
   });
   function syncWorkspace() {
     const { snapshot, status, writePending } = sessionState;
@@ -134,14 +131,17 @@ export function mountConsole({
   }
   function onSession(next) {
     const previous = sessionState;
-    sessionState = next;
-    if (
-      !next.snapshot ||
-      projectScope(next.snapshot.project) !== projectScope(previous.snapshot?.project) ||
-      next.snapshot.auth?.actor !== previous.snapshot?.auth?.actor
-    )
+    const wrongView = next.snapshot && (next.snapshot.view === "delivery") !== isTab("delivery");
+    sessionState = wrongView ? { ...next, snapshot: null, status: "loading" } : next;
+    if (wrongView && ["ready", "stale"].includes(next.status) && !next.writePending)
+      queueMicrotask(() => session.refresh());
+    const identityChanged = next.identity?.scope !== previous.identity?.scope ||
+      next.identity?.actor !== previous.identity?.actor;
+    if (identityChanged) {
+      query = "";
+      page = 1;
+      auditQuery = "";
       resetDelivery();
-    if (!next.snapshot) {
       creating = false;
       selected.clear();
       drafts.clear();
@@ -156,12 +156,13 @@ export function mountConsole({
     )
       readCycle++;
     syncWorkspace();
-    render();
+    render(identityChanged);
   }
   const session = createSessionController({
     api,
     storage,
     now,
+    readContext: () => isTab("delivery") ? "delivery" : null,
     onChange: onSession,
   });
   function pageContent(s) {
@@ -242,7 +243,7 @@ export function mountConsole({
     ];
     return panel("逐项回执", listTable(["任务", "结果"], rows));
   }
-  function render() {
+  function render(identityChanged = false) {
     if (disposed) return;
     const active = doc.activeElement;
     const restore =
@@ -254,7 +255,7 @@ export function mountConsole({
     // Preserve an in-flight form's DOM while unrelated read panels finish loading.
     const form = active?.closest?.("form[data-command], form[data-local]");
     if (
-      form &&
+      !identityChanged && form &&
       root.contains(form) &&
       !busy &&
       snapshot &&
@@ -267,8 +268,7 @@ export function mountConsole({
       if (detail.open) expandedDelivery.add(detail.dataset.deliveryId);
       else expandedDelivery.delete(detail.dataset.deliveryId);
     }
-    if (!snapshot) expandedDelivery.clear();
-    else if (expandedDelivery.size)
+    if (snapshot && expandedDelivery.size)
       expandedDelivery = retainDeliveryExpansion(snapshot, expandedDelivery);
     root.innerHTML = renderShell({
       route,
@@ -328,6 +328,7 @@ export function mountConsole({
     if (!detailDialog.open) detailDialog.showModal();
   }
   function setRoute(next, writeHash = true) {
+    const changeView = (next.page === "delivery") !== isTab("delivery");
     if (next.scope !== route.scope) resetDelivery();
     if (next.page !== route.page || next.scope !== route.scope) {
       page = 1;
@@ -344,6 +345,11 @@ export function mountConsole({
     }
     route = next;
     if (writeHash) host.location.hash = routeHref(next);
+    if (changeView) {
+      void session.refresh({ changeView: true });
+      if (sessionState.snapshot && (sessionState.snapshot.view === "delivery") !== isTab("delivery"))
+        sessionState = { ...sessionState, snapshot: null, status: "loading" };
+    }
     syncWorkspace();
     render();
   }
@@ -606,12 +612,21 @@ export function mountConsole({
   route = normalizeHash();
   render();
   const ready = session.start();
+  const toggled = ({ target }) => {
+    if (!isTab("delivery") || !root.contains(target) || !target.matches?.("details[data-delivery-id]")) return;
+    const id = target.dataset.deliveryId;
+    if (expandedDelivery.has(id) === target.open) return;
+    if (target.open) expandedDelivery.add(id);
+    else expandedDelivery.delete(id);
+  };
+  root.addEventListener("toggle", toggled, true);
   return {
     ready,
     dispose() {
       disposed = true;
       session.dispose();
       workspace.dispose();
+      root.removeEventListener("toggle", toggled, true);
       for (const [name, fn] of Object.entries(rootEvents))
         root.removeEventListener(name, fn);
       for (const [name, fn] of Object.entries(dialogEvents))

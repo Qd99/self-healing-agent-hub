@@ -8,7 +8,7 @@ function machine(request,token,other){
   const supplied=request.headers.authorization;
   if(typeof supplied!=="string"||!/^Bearer \S+$/i.test(supplied)||!timingSafeEqual(hash(supplied.slice(7)),hash(token)))denied();
 }
-export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl,clock}){
+export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,readBody,requireMethod,json,managementJson=json,fetchImpl,clock}){
   const advanced=service.advanced;
   const external=createAdvancedExternal({service,env,fetchImpl,clock});
   const machineRoutes=new Set(["/advanced/otlp/v1/traces","/advanced/runner/claim","/advanced/runner/complete","/advanced/runner/abort","/advanced/runner/status","/advanced/runner/test-retention"]);
@@ -41,21 +41,21 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
         requireMethod(req,"GET");
         req.resume();
         const id=new URL(req.url,"http://localhost").searchParams.get("runId");
-        json(res,200,await service.traceQuality.read(await service.advancedProject(),id??undefined));
+        await managementJson(res,200,await service.traceQuality.read(await service.advancedProject(),id??undefined));
         return true;
       }
       if(route==="/advanced/test-retention"){
         requireMethod(req,"GET");
         req.resume();
         const id=new URL(req.url,"http://localhost").searchParams.get("id");
-        json(res,200,await service.testRetention.read(id??undefined));
+        await managementJson(res,200,await service.testRetention.read(id??undefined));
         return true;
       }
       if(route==="/advanced/test-retention/policy" || route==="/advanced/test-retention/decision"){
         requireMethod(req,"POST");
         auth.assertWrite(req,identity);
         const operation=route.endsWith("/policy")?"propose":"decide";
-        json(res,200,await service.testRetention[operation](await readBody(req),identity.actor));
+        await managementJson(res,200,await service.testRetention[operation](await readBody(req),identity.actor));
         return true;
       }
       if(!managerRoutes.has(route))return false;
@@ -85,7 +85,7 @@ export function createAdvancedRoutes({service,env,consoleToken,workerToken,auth,
         else if(route==="/advanced/job")value=await advanced.job(project,p.get("id"));
         else value=await advanced.list(project,route.slice("/advanced/".length),Number(p.get("page")||1));
       }
-      json(res,200,value);return true;
+      await managementJson(res,200,value);return true;
     }
   };
 }

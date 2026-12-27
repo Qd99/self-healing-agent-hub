@@ -374,5 +374,12 @@ export function createMonitoringController({
     event.preventDefault();
     return true;
   }
-  return { reconcile, handleInput, handleChange, handleSubmit, handleClick };
+  function reset() {
+    currentKey = "";
+    lastSnapshot = null;
+    draftEditGeneration++;
+    invalidateCheck();
+    setConfig(undefined, "server");
+  }
+  return { reset, reconcile, handleInput, handleChange, handleSubmit, handleClick };
 }

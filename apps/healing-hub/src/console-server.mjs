@@ -1,16 +1,18 @@
-import { API_PREFIX, existingOperations, operations } from "../../../packages/contract/src/console-p1.mjs";
+import { API_PREFIX, existingOperations, operations, sessionRecovery } from "../../../packages/contract/src/console-p1.mjs";
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
+import { projectOf } from "./workbench-records.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
 import { readSecretFile } from "./secrets.mjs";
@@ -20,7 +22,7 @@ import {
   fail,
   json,
   pathname,
-  readBody,
+  readBody as readJsonBody,
   requireMethod,
   staticFile,
   withinDirectory,
@@ -62,14 +64,22 @@ export function createConsoleServer({
   integrationsFetch = globalThis.fetch,
   integrationsEnv = process.env,
   autoloopReport,
+  deliveryEvidenceProvider,
 } = {}) {
   const assetRoot = resolve(publicDir);
   const revision = consoleRevision(rootDir);
   const storageRoot = resolve(dataDir);
   if (withinDirectory(assetRoot, storageRoot))
     throw new Error("The persistent data directory must be outside publicDir.");
+  // A request owns its authenticated scope across body reads, config reloads and queued work.
+  const management = new AsyncLocalStorage();
+  const managementIdentity = () => {
+    const context = management.getStore();
+    return context?.session ? context.session() : context?.identity;
+  };
   const signingKey = readSecretFile(integrationsEnv, "HUB_GRAFANA_WEBHOOK_SECRET");
   const service = createHealingService({
+    managementIdentity,
     grafanaWebhookSecret: [consoleToken, workerToken, grafanaToken].includes(signingKey) ? "" : signingKey,
     rootDir: resolve(rootDir),
     dataDir: storageRoot,
@@ -78,6 +88,7 @@ export function createConsoleServer({
     integrationsFetch,
     integrationsEnv,
     autoloopReport,
+    deliveryEvidenceProvider,
     ...(leaseMs === undefined ? {} : { leaseMs }),
   });
   const auth = createConsoleAuth({
@@ -87,6 +98,18 @@ export function createConsoleServer({
     secureCookies,
     clock,
   });
+  async function checkManagementProject() {
+    if (management.getStore()?.session) await service.advancedProject();
+  }
+  async function readBody(request) {
+    const body = await readJsonBody(request);
+    await checkManagementProject();
+    return body;
+  }
+  async function managementJson(response, status, data) {
+    await checkManagementProject();
+    json(response, status, data);
+  }
   const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
   const issueDrafts = createIssueDraftStore({
     dataDir: storageRoot,
@@ -95,7 +118,7 @@ export function createConsoleServer({
   });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
-  const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
+  const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,managementJson,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
   let shutdownPromise;
   let closingService;
@@ -114,9 +137,10 @@ export function createConsoleServer({
     return canonicalStorage;
   }
   const server = createServer((request, response) => {
-    advancedMetrics.record(request,response);
-    void (async () => {
+    const context = {};
+    void management.run(context, async () => {
       const path = pathname(request);
+      if (path !== existingOperations.deliveryRead.path) advancedMetrics.record(request,response);
       const canonicalStorage = await assertSafeStorage();
       if (path !== "/api" && !path.startsWith("/api/")) {
         if (path === "/v20") {
@@ -143,9 +167,12 @@ export function createConsoleServer({
       }
       if(await advancedRoutes.machine(route,request,response))return;
       if (route === operations.sessionCreate.route) {
-        requireMethod(request, [operations.sessionCreate.method, operations.sessionDelete.method]);
+        requireMethod(request, [sessionRecovery.method, operations.sessionCreate.method, operations.sessionDelete.method]);
         request.resume();
-        if (request.method === operations.sessionDelete.method) {
+        if (request.method === sessionRecovery.method) {
+          const identity = auth.boundSession(request, { recovery: true });
+          json(response, 200, auth.decorate({}, identity));
+        } else if (request.method === operations.sessionDelete.method) {
           const cookie = auth.logout(request);
           json(
             response,
@@ -155,10 +182,13 @@ export function createConsoleServer({
           );
         } else {
           const session = auth.login(request);
+          const scope = projectOf(await service.advancedProject());
+          context.identity = { ...session.identity, projectScope: scope };
           const snapshot = auth.decorate(
-            await service.snapshot(),
+            await service.snapshot(scope),
             session.identity,
           );
+          session.bindProject?.(scope);
           if (revision) response.setHeader("X-Heal-Console", revision);
           json(
             response,
@@ -200,12 +230,29 @@ export function createConsoleServer({
         json(response, 200, result);
         return;
       }
+      if (route === existingOperations.deliveryRead.route) {
+        context.session = () => auth.boundSession(request);
+        const identity = context.session();
+        requireMethod(request, existingOperations.deliveryRead.method);
+        request.resume();
+        if (request.url.includes("?"))
+          throw new ConsoleError(400, "BAD_REQUEST", "交付读取不接受查询参数。");
+        const data = await service.readDelivery(identity.projectScope);
+        context.session(); // A logout during the provider read revokes this response.
+        json(response, 200, auth.decorate(data, identity));
+        return;
+      }
       const identity = auth.authenticate(request);
+      context.identity = identity;
+      if (identity.via === "session") {
+        context.session = () => auth.boundSession(request);
+        await checkManagementProject();
+      }
       if (route === "/monitoring/findings") {
         requireMethod(request, "GET");
         request.resume();
         const params = new URL(request.url, "http://localhost").searchParams;
-        json(response, 200, await service.monitoringFindings.list(params));
+        await managementJson(response, 200, await service.monitoringFindings.list(params));
         return;
       }
       const repair = /^\/monitoring\/findings\/([a-f0-9-]{36})\/repair$/.exec(route);
@@ -213,20 +260,20 @@ export function createConsoleServer({
         requireMethod(request, "POST");
         auth.assertWrite(request, identity);
         const body = await readBody(request);
-        json(response, 200, await service.monitoringFindings.repair(repair[1], body, identity.actor));
+        await managementJson(response, 200, await service.monitoringFindings.repair(repair[1], body, identity.actor));
         return;
       }
       if (route === "/repair-policy") {
         requireMethod(request, "GET");
         request.resume();
-        json(response, 200, await service.repairPolicy.read());
+        await managementJson(response, 200, await service.repairPolicy.read());
         return;
       }
       if (route === "/repair-policy/propose" || route === "/repair-policy/decision") {
         requireMethod(request, "POST");
         auth.assertWrite(request, identity);
         const operation = route.endsWith("/propose") ? "propose" : "decide";
-        json(response, 200, await service.repairPolicy[operation](await readBody(request), identity.actor));
+        await managementJson(response, 200, await service.repairPolicy[operation](await readBody(request), identity.actor));
         return;
       }
       if(await advancedRoutes.manager(route,request,response,identity))return;
@@ -234,40 +281,49 @@ export function createConsoleServer({
         requireMethod(request, operations.snapshotRead.method);
         request.resume();
         if (revision) response.setHeader("X-Heal-Console", revision);
-        json(response, 200, auth.decorate(await service.snapshot(), identity));
+        const data = await service.snapshot();
+        await managementJson(response, 200, auth.decorate(data, identity));
         return;
       }
       if (route === existingOperations.issueEditStatus.route) {
         requireMethod(request, "GET");request.resume();
-        json(response, 200, { enabled: issuePublisher.available() && identity.via === "session" });
+        await managementJson(response, 200, { enabled: issuePublisher.available() && identity.via === "session" });
         return;
       }
       if (route === existingOperations.issuePublish.route) {
         requireMethod(request, ["GET", "POST"]);
+        let body;
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          body = await readBody(request);
+        }
         const current = await service.snapshot();
         const project = current.project;
         const editor = { ...identity, editorToken: request.headers["x-issue-editor-token"] };
         if (request.method === "POST") {
-          auth.assertWrite(request, identity);
           if(current.storage?.status==="read-only") throw new ConsoleError(503,"STORE_READ_ONLY","主存储只读，暂停新的外部更新。");
-          json(response, 200, await issuePublisher.publish(project, editor, await readBody(request)));
+          await managementJson(response, 200, await issuePublisher.publish(project, editor, body));
         } else {
           request.resume();
           const id = new URL(request.url, "http://localhost").searchParams.get("requestId");
-          json(response, 200, await issuePublisher.reconcile(project, editor, id));
+          await managementJson(response, 200, await issuePublisher.reconcile(project, editor, id));
         }
         return;
       }
       if (route === existingOperations.issueDraftRead.route) {
         requireMethod(request, ["GET", "POST"]);
+        let body;
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          body = await readBody(request);
+        }
         const snapshot = await service.snapshot();
         if (request.method === "GET") {
           request.resume();
           const params = new URL(request.url, "http://localhost").searchParams;
-          json(response, 200, await issueDrafts.read(snapshot.project, Number(params.get("number"))));
+          await managementJson(response, 200, await issueDrafts.read(snapshot.project, Number(params.get("number"))));
         } else {
-          auth.assertWrite(request, identity);
-          json(response, 200, await issueDrafts.save(snapshot.project, await readBody(request), identity.actor));
+          await managementJson(response, 200, await issueDrafts.save(snapshot.project, body, identity.actor));
         }
         return;
       }
@@ -276,7 +332,7 @@ export function createConsoleServer({
         if(request.method==="GET"){
           request.resume();
           const p=new URL(request.url,"http://localhost").searchParams;
-          json(response,200,await service.workbenchRecords({kind:p.get("kind"),key:p.get("key")||undefined,page:Number(p.get("page")||1),pageSize:Number(p.get("pageSize")||20),history:p.get("history")==="1",issueNumber:p.has("issueNumber")?Number(p.get("issueNumber")):undefined,contractHash:p.get("contractHash")||undefined,baselineSha:p.get("baselineSha")||undefined}));
+          await managementJson(response,200,await service.workbenchRecords({kind:p.get("kind"),key:p.get("key")||undefined,page:Number(p.get("page")||1),pageSize:Number(p.get("pageSize")||20),history:p.get("history")==="1",issueNumber:p.has("issueNumber")?Number(p.get("issueNumber")):undefined,contractHash:p.get("contractHash")||undefined,baselineSha:p.get("baselineSha")||undefined}));
           return;
         }
         auth.assertWrite(request,identity);
@@ -288,7 +344,7 @@ export function createConsoleServer({
           if(current.item.state!=="open"||current.item.bodyTruncated||current.item.bodyRedacted) throw new ConsoleError(409,"WORKBENCH_REVIEW_STALE","已关闭或未完整读取的需求不能追加当前评审。");
           binding={projectId:snapshot.project.id,repo:snapshot.project.repo,issueNumber:current.item.number,contractHash:current.item.contractHash,baselineSha:current.item.baselineSha};
         }
-        json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding));
+        await managementJson(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding));
         return;
       }
       const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts)$/.exec(route);
@@ -296,13 +352,13 @@ export function createConsoleServer({
         requireMethod(request,"GET");
         request.resume();
         const params=new URL(request.url,"http://localhost").searchParams;
-        json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        await managementJson(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
         return;
       }
       if(route==="/workbench/autoloop"){
         requireMethod(request,"GET");
         request.resume();
-        json(response,200,await autoloop.read());
+        await managementJson(response,200,await autoloop.read());
         return;
       }
       if (route === existingOperations.jenkinsStagesRead.route) {
@@ -310,7 +366,7 @@ export function createConsoleServer({
         request.resume();
         if (new URL(request.url, "http://localhost").searchParams.size)
           throw new ConsoleError(400, "BAD_REQUEST", "Jenkins 阶段查询不接受参数。");
-        json(response, 200, await service.readJenkinsStages());
+        await managementJson(response, 200, await service.readJenkinsStages());
         return;
       }
       const jenkinsWorkspaceAction = jenkinsWorkspaceOperations.get(route);
@@ -319,7 +375,7 @@ export function createConsoleServer({
         request.resume();
         const params = new URL(request.url, "http://localhost").searchParams;
         const query = parseJenkinsWorkspaceQuery(jenkinsWorkspaceAction, params);
-        json(
+        await managementJson(
           response, 200,
           await service.readJenkinsWorkspace(jenkinsWorkspaceAction, query),
         );
@@ -362,7 +418,7 @@ export function createConsoleServer({
         });
         // Bind this result to the configuration captured before the outbound
         // request; a concurrent save must not relabel a different connection.
-        json(response, 200, {
+        await managementJson(response, 200, {
           check,
           monitoring: snapshot.monitoring,
           revision: snapshot.revision,
@@ -402,11 +458,12 @@ export function createConsoleServer({
         result = await service.decide(decision[1], body, identity.actor);
       else if (rule)
         result = await service.toggleRule(rule[1], body, identity.actor);
-      json(response, route === "/trigger" ? 201 : 200, {
+      await managementJson(response, route === "/trigger" ? 201 : 200, {
         ...result,
         snapshot: auth.decorate(result.snapshot, identity),
       });
-    })().catch((error) => {
+    }).catch((error) => {
+      if (context.session && error.code === "PROJECT_CHANGED") auth.requireProjectLogin(request);
       request.resume();
       if (response.headersSent || response.destroyed) {
         response.destroy();

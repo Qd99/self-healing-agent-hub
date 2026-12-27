@@ -180,6 +180,40 @@ function harness(fetch, { realTasks = false } = {}) {
   };
 }
 
+test("legacy job detail prompts for login and withdraws the old workbench on project change", async () => {
+  const job = { id: "qa-job", profile: "qa-profile", kind: "test", state: "queued" };
+  const requests = [];
+  const app = harness(async (path, { method }) => {
+    requests.push([method, path]);
+    if (path === "/api/healing/advanced/profiles?") return json({ enabled: true, profiles: [{ id: job.profile, kind: job.kind }] });
+    if (path === "/api/healing/advanced/jobs?page=1") return json({ items: [job] });
+    assert.equal(path, "/api/healing/advanced/job?id=qa-job");
+    return json({ error: { code: "PROJECT_CHANGED", message: "请重新登录。" } }, 403);
+  });
+  app.setSnapshot(snapshot());
+  app.state.view = "tests";
+  app.state.loading = false;
+  clickAction(app, "wb-tab", undefined, "advanced-jobs");
+  await new Promise((resolve) => setImmediate(resolve));
+  const before = renderShell(app.state);
+  assert.match(before, /data-id="qa-job"/);
+  assert.match(before, /id="adv-enqueue-form"/);
+  clickAction(app, "adv-job", job.id);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, [
+    ["GET", "/api/healing/advanced/profiles?"],
+    ["GET", "/api/healing/advanced/jobs?page=1"],
+    ["GET", "/api/healing/advanced/job?id=qa-job"],
+  ]);
+  const after = renderShell(app.state);
+  assert.deepEqual({
+    loginForm: after.includes('id="session-form"'),
+    snapshotCleared: app.state.snapshot === null,
+    jobVisible: after.includes('data-id="qa-job"'),
+    enqueueVisible: after.includes('id="adv-enqueue-form"'),
+  }, { loginForm: true, snapshotCleared: true, jobVisible: false, enqueueVisible: false });
+});
+
 test("the task inspector reads durable Worker observations after a Hub restart", async () => {
   const taskId = "93e56dd6-8496-477b-9133-d3066a0469b2";
   const current = snapshot();

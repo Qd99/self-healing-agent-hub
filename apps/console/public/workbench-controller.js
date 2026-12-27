@@ -229,7 +229,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           w.error = "没有读取权限。" + w.error;
         }
       }
-      if(error.status===401){requireAuthentication(error);render();return;}
+      if(error.requiresLogin || error.status===401){requireAuthentication(error);render();return;}
     }finally{
       if(isCurrent(w,g)){w.loading=false;w.loadedAt=now();render();}
     }
@@ -334,7 +334,12 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         w.issuePublishReceipt=result;
         if(result.state==="verified"){w.issueEditing=false;w.issuePublishConfirm=false;void sync(true);}
         render();
-      }).catch(error=>{if(state.workbench===w){w.error=error.message;render();}});
+      }).catch(error => {
+        if (state.workbench !== w) return;
+        if (error.requiresLogin || error.status === 401) requireAuthentication(error);
+        else w.error = error.message;
+        render();
+      });
     }else if(action==="wb-editor-cancel"&&w.issueEditing){
       w.issueEditing=false;w.editorBody="";w.issuePublishToken="";w.issuePublishConfirm=false;render();
     }else if(action==="wb-tab"){
@@ -571,7 +576,13 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     else if(action==="adv-radar-pick"){w.advancedRadarIndex=Number(b.dataset.index);w.advancedDraft={};render();}
     else if(action==="adv-job"){
       const g=++generation;request?.abort();const ctrl=new AbortController();request=ctrl;w.loading=true;w.error="";w.advancedDraft={};w.advancedCasePage=1;w.advancedRadarIndex=null;render();
-      void api.readAdvanced("job",{id:b.dataset.id},{signal:ctrl.signal}).then(data=>{if(isCurrent(w,g))w.advancedDetail=data;}).catch(err=>{if(isCurrent(w,g))w.error=err.message;}).finally(()=>{if(isCurrent(w,g)){w.loading=false;render();}});
+      void api.readAdvanced("job",{id:b.dataset.id},{signal:ctrl.signal}).then(data=>{
+        if(isCurrent(w,g))w.advancedDetail=data;
+      }).catch(error=>{
+        if(!isCurrent(w,g))return;
+        if(error.requiresLogin || error.status===401){requireAuthentication(error);render();return;}
+        w.error=error.message;
+      }).finally(()=>{if(isCurrent(w,g)){w.loading=false;render();}});
     }
   }
   async function advancedSubmit(w,form){
