@@ -105,7 +105,7 @@ export function createTracePipelines({ state, api, render, requireAuthentication
       pipeline.status = pipeline.build ? "ready" : pipeline.number == null ? "no-data" : "build-missing";
     } catch (error) {
       if (!current()) return;
-      if (error.status === 401) {
+      if (error.requiresLogin || error.status === 401) {
         reset();
         requireAuthentication(error);
         render();

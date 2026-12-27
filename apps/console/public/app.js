@@ -59,6 +59,7 @@ const state = {
   refreshing: false,
   pendingAction: "",
   authRequired: false,
+  loginRequired: false,
   authError: "",
   authPending: false,
   createDraft: null,
@@ -583,15 +584,37 @@ function setSnapshot(next) {
   return true;
 }
 function requireAuthentication(error) {
+  ++loadSequence;
+  abortController?.abort();
+  api.clearSession();
+  state.snapshot = null;
+  state.loading = false;
+  state.refreshing = false;
+  state.authRequired = true;
+  state.loginRequired = true;
+  state.authError = error?.message ?? "";
+  state.createDraft = null;
+  state.createError = "";
+  state.expandedTask = "";
+  state.approvalTaskId = "";
+  state.approvalNodeId = "";
+  state.approvalComment = "";
+  state.approvalError = "";
+  state.reconciliationError = "";
+  state.reconciliationSuccess = "";
+  taskController.reset(true);
+  administrationController.reset();
+  monitoringController.reset();
+  ciController.reset();
   workbenchController.reset();
   jenkinsController.reset();
+  tracePipelines.reset();
   resetTrace();
-  state.authRequired = true;
-  state.authError = error?.message || "登录已过期，请重新输入管理令牌。";
-  state.resumeCreate = createDialog.open || state.resumeCreate;
-  if (detailDialog.open) detailDialog.close();
+  closeDetail();
   closeCreate();
   if (bulkDialog.open) bulkDialog.close();
+  for (const dialog of [detailDialog, createDialog, bulkDialog]) dialog.innerHTML = "";
+  render();
 }
 async function loadData(mode = state.mode, { background = false } = {}) {
   if (state.authPending) return;
@@ -616,6 +639,13 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     resetTrace();
   }
   state.mode = mode;
+  if (mode === "live" && state.loginRequired) {
+    state.authRequired = true;
+    state.loading = false;
+    state.refreshing = false;
+    render();
+    return;
+  }
   state.loading = !state.snapshot;
   state.refreshing = Boolean(state.snapshot);
   if (!background) state.error = "";
@@ -635,7 +665,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
   } catch (error) {
     if (seq !== loadSequence || error.name === "AbortError") return;
     state.error = error.message;
-    if (error.status === 401) requireAuthentication(error);
+    if (error.requiresLogin || error.status === 401) requireAuthentication(error);
   } finally {
     if (seq === loadSequence) {
       state.loading = false;
@@ -649,25 +679,24 @@ async function runMutation(key, request, { onSuccess, onError, isCurrent } = {})
     return null;
   const mode = state.mode;
   const projectId = state.snapshot?.project.id;
+  const csrf = state.snapshot?.csrfToken;
+  const current = () => !state.authRequired && mode === state.mode &&
+    projectId === state.snapshot?.project.id && csrf === state.snapshot?.csrfToken &&
+    (!isCurrent || isCurrent());
   state.pendingAction = key;
   state.error = "";
   refreshWorkspace();
   try {
     const result = await request();
-    if (
-      state.mode !== mode ||
-      state.snapshot?.project.id !== projectId ||
-      (isCurrent && !isCurrent())
-    )
-      return null;
+    if (!current()) return null;
     if (result.snapshot) setSnapshot(result.snapshot);
     const showSuccess = onSuccess?.(result) !== false;
     if (showSuccess && result.message) toast(result.message, "success");
     return result;
   } catch (error) {
-    if (isCurrent && !isCurrent()) return null;
+    if (!current()) return null;
     onError?.(error);
-    if (error.status === 401) requireAuthentication(error);
+    if (error.requiresLogin || error.status === 401) requireAuthentication(error);
     if (error.status === 409) await loadData(state.mode, { background: true });
     toast(error.message, "error");
     return null;
@@ -692,11 +721,8 @@ async function authenticate(form) {
   try {
     const result = await api.createSession(token);
     setSnapshot(result.snapshot);
+    state.loginRequired = false;
     state.loading = false;
-    if (state.resumeCreate) {
-      state.resumeCreate = false;
-      openCreate(state.createMode);
-    }
     toast(result.message || "已连接管理服务", "success");
   } catch (error) {
     state.authRequired = true;
@@ -982,21 +1008,7 @@ document.addEventListener("click", (event) => {
   } else if (action === "session-logout") {
     void runMutation("session-logout", () => api.deleteSession(), {
       onSuccess() {
-        loadSequence += 1;
-        abortController?.abort();
-        state.snapshot = null;
-        state.authRequired = true;
-        state.authError = "";
-        state.createDraft = null;
-        state.approvalComment = "";
-        state.monitoringDirty = false;
-        ciController.reset();
-    jenkinsController.reset();
-        workbenchController.reset();
-        resetTrace();
-        closeDetail();
-        closeCreate();
-        taskController.reset(true);
+        requireAuthentication();
       },
     });
   } else if (action === "task-action") {

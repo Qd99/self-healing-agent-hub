@@ -43,16 +43,58 @@ export function normalizeVerificationPolicy(config) {
       .digest("hex"),
   };
 }
-export function inspectDeliveryBinding({ projectScope, verificationPolicy }) {
+// Normalization keeps legacy stores usable; only an originally matching
+// digest is a frozen binding. Keep migrated provenance on subsequent loads
+// and on retry copies instead of turning a compatibility hash into evidence.
+export function migrateVerificationPolicy(stored) {
+  const original = normalizeVerificationPolicy(stored);
+  if (!original) return null;
+  if (original.policyHash === stored.policyHash && stored.hashDerivedByMigration === undefined)
+    return stored;
+  const canonical = normalizeVerificationPolicy({
+    ...original,
+    requiredStatusContexts: original.requiredStatusContexts.map((context) => context.toLowerCase()),
+  });
+  return { ...canonical, hashDerivedByMigration: true };
+}
+
+// An import is the existing transaction that first stores both the policy
+// and the original trigger event. A retry or duplicate is not a new freeze.
+function importRecordRef(entry) {
+  const source = entry.task?.payload?.context?.source;
+  const fingerprint = entry.triggerEvent?.fingerprint;
+  if (!entry.projectScope || !entry.task?.id || source?.kind !== "jenkins" ||
+      entry.task.payload.context.retryOf || typeof fingerprint !== "string" ||
+      !/^[a-f0-9]{64}$/.test(fingerprint)) return null;
+  return "jenkins-trigger:" + entry.task.id + ":" + fingerprint;
+}
+
+export function freezePolicyAtImport(entry) {
+  const policy = entry.verificationPolicy;
+  const hash = normalizeVerificationPolicy(policy)?.policyHash;
+  const recordRef = importRecordRef(entry);
+  if (!recordRef || !hash || hash !== policy?.policyHash || policy.hashDerivedByMigration !== undefined ||
+      !Number.isSafeInteger(entry.revision) || entry.revision < 1) return null;
+  return { recordRef, frozenRevision: entry.revision, projectScope: entry.projectScope,
+    taskId: entry.task.id, policyHash: hash };
+}
+
+export function inspectDeliveryBinding(entry) {
+  const { projectScope, verificationPolicy, verificationPolicyFreeze: freeze } = entry;
   const hash = normalizeVerificationPolicy(verificationPolicy)?.policyHash;
   const policyHashMismatch = hash !== verificationPolicy?.policyHash;
-  return {
-    policyHashMismatch,
-    binding: {
-      projectScope: projectScope ?? null,
-      policyHash: policyHashMismatch ? null : (hash ?? null),
-    },
-  };
+  const recordRef = importRecordRef(entry);
+  const confirmed = Boolean(freeze && recordRef && hash && !policyHashMismatch &&
+    verificationPolicy.hashDerivedByMigration === undefined && freeze.recordRef === recordRef &&
+    freeze.projectScope === projectScope && freeze.taskId === entry.task.id && freeze.policyHash === hash &&
+    Number.isSafeInteger(freeze.frozenRevision) && freeze.frozenRevision > 0 &&
+    Number.isSafeInteger(entry.revision) && freeze.frozenRevision <= entry.revision);
+  const policyOrigin = confirmed
+    ? { status: "confirmed", recordRef, frozenRevision: freeze.frozenRevision, reasonCode: null }
+    : { status: "unverified", recordRef: null, frozenRevision: null,
+      reasonCode: freeze === undefined ? "policy-origin-missing" : "policy-origin-unresolved" };
+  return { policyHashMismatch, binding: { projectScope: projectScope ?? null,
+    policyHash: confirmed ? hash : null, policyOrigin } };
 }
 
 export function verificationTarget({ task, proposal, result, policy }) {

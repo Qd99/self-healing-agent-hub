@@ -194,11 +194,10 @@ export function createWorkspaceLoader({
             (error) => {
               if (signal.aborted) return;
               if (
-                error?.status === 401 &&
-                error.code === "AUTH_REQUIRED" &&
+                (error?.requiresLogin || (error?.status === 401 && error.code === "AUTH_REQUIRED")) &&
                 !["runnerRead", "feishuRead"].includes(spec.action)
               ) {
-                onUnauthorized();
+                onUnauthorized(error);
                 return;
               }
               settle(spec, { state: errorState(error) });

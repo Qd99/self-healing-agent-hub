@@ -136,7 +136,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
         else receive(value);
       } catch (error) {
         if (!valid()) return;
-        if (error.status === 401) {
+        if (error.requiresLogin || error.status === 401) {
           reset();
           requireAuthentication(error);
           render();

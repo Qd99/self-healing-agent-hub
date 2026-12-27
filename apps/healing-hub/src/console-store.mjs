@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -284,6 +285,26 @@ export function createConsoleStore({
   }
 
   return {
+    // Writers publish by rename. An open descriptor pins one committed version,
+    // including in shared mode, without initializing the store or taking its lock.
+    async readCommitted() {
+      let file;
+      try {
+        file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const info = await file.stat();
+        if (!info.isFile() || info.size > maxBytes) throw new Error();
+        const loaded = JSON.parse(await file.readFile("utf8"));
+        migrate(loaded);
+        validate(loaded);
+        return loaded;
+      } catch (error) {
+        if (error.code === "ENOENT" && !bytes && !await statIfPresent(markerPath))
+          return structuredClone(initialState);
+        throw failure("STORE_READ_ERROR", "无法读取已提交的任务状态。");
+      } finally {
+        await file?.close();
+      }
+    },
     hasPersistedState: () => enqueue(hasPersistedState),
     read: () => serialize("read", () => structuredClone(state)),
     inspect: () =>

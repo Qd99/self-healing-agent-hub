@@ -732,6 +732,21 @@ test("expired leases become failed once and cannot be reclaimed or completed", a
   assert.equal(entry(retried.snapshot, id).status.status, "failed");
 });
 
+test("local administrator rule changes appear in the current project's activity", async (t) => {
+  const { open } = await fixture(t);
+  const service = open({ managementIdentity: () => ({ via: "local", actor: manager.name }) });
+  const before = await service.snapshot();
+  assert.deepEqual(before.activity, []);
+  const updated = await service.toggleRule("lint", { enabled: false, expectedRevision: before.revision }, manager);
+  assert.equal(updated.snapshot.rules.find((rule) => rule.id === "lint").enabled, false);
+
+  const current = await service.snapshot();
+  assert.deepEqual(current.project, before.project);
+  assert.ok(current.activity.some((event) =>
+    event.action === "toggle-rule" && event.ruleId === "lint" && event.actor === manager.name
+  ), "the current activity list includes the administrator's new rule change");
+});
+
 test("rule overrides persist and disabled rules are not used by trigger or retry", async (t) => {
   const { service, open } = await fixture(t);
   const created = await service.trigger(input, manager);

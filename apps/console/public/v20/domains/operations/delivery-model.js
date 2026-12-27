@@ -87,6 +87,8 @@ function verificationState(entry, target, generatedAt) {
   if (!receipt.target) return { state: "unknown", reason: "缺少回执目标" };
   if (entry.proposal?.version !== 2 || entry.proposal.candidate?.version !== 2)
     return { state: "unknown", reason: "缺少可供 GitHub 核验的 V2 候选" };
+  if (entry.deliveryBinding?.policyOrigin?.status !== "confirmed")
+    return { state: "unknown", reason: "当前候选的策略冻结来源未核验" };
   for (const [key, label, valid] of targetFields) {
     if (!valid(target[key]) || !valid(receipt.target[key]))
       return { state: "unknown", reason: label + " 缺失或格式无效" };

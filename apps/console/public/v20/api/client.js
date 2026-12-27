@@ -2,6 +2,7 @@ import { createApiClient, ConsoleApiError } from "../../api-client.js";
 import {
   existingOperations,
   operations,
+  sessionRecovery,
   validateExisting,
   validateResponse,
 } from "./contract.generated.js";
@@ -45,6 +46,7 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         }
         return;
       }
+      if (path === sessionRecovery.path && method === sessionRecovery.method) return;
       const id = Object.keys(operations).find(
         (key) =>
           operations[key].method === method && operations[key].path === path,
@@ -115,6 +117,10 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
       });
       if (started !== generation)
         throw failure("STALE_RESPONSE", "已忽略上一次会话的读取结果。");
+      if (action === "deliveryRead") {
+        if (scope(value) !== activeScope) throw failure("PROJECT_CHANGED", "项目已变化，请重新登录。");
+        return projection(value);
+      }
       return value;
     },
     async mutateExisting(action, options) {
@@ -137,22 +143,30 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         return value;
       });
     },
-    async read({ signal, acceptSnapshot = () => true } = {}) {
+    async read({ signal, delivery = false, acceptSnapshot = () => true } = {}) {
       assertIdle();
       const g = generation,
         sequence = ++readSequence;
       let accepted;
-      const pending = await legacy.getSnapshot({
+      const options = {
         signal,
         acceptSnapshot(raw) {
-          if (g !== generation || sequence !== readSequence) return false;
+          if (g !== generation || sequence !== readSequence)
+            throw failure("STALE_RESPONSE", "已忽略过期的读取结果。");
+          if ((raw.view === "delivery") !== delivery)
+            throw failure("INVALID_RESPONSE", "管理服务返回的快照视图不正确。");
           const view = projection(raw);
+          if (activeScope && scope(raw) !== activeScope)
+            throw failure("PROJECT_CHANGED", "项目已变化，请重新登录。");
           // Revisions order results within a project, not across projects.
           if (!acceptSnapshot(view) || raw.revision < revision) return false;
           accepted = view;
           return true;
         },
-      });
+      };
+      const pending = delivery
+        ? await legacy.callExisting("deliveryRead", options)
+        : await legacy.getSnapshot(options);
       if (g !== generation || sequence !== readSequence || !accepted)
         throw failure("STALE_RESPONSE", "已忽略过期的读取结果。");
       revision = pending.revision;
@@ -176,10 +190,9 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
       return withAuthentication(async () => {
         try {
           if (currentSession) {
-            legacy.clearSession();
             csrfAvailable = false;
             revision = -1;
-            await legacy.getSnapshot();
+            await legacy.recoverSessionForLogout();
             csrfAvailable = true;
           }
           if (!csrfAvailable)
