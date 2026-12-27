@@ -106,7 +106,7 @@ export function createCiVerificationService({
   newTask,
   audit,
 }) {
-  const readJenkinsWorkspaceImpl = createJenkinsWorkspaceRead(clock);
+  const readJenkinsWorkspaceImpl = createJenkinsWorkspaceRead(clock, assertCurrentConnection);
 
   function registerBuild(state, config, identity, time, buildNumber, read) {
     const source = read.source;
@@ -227,6 +227,23 @@ export function createCiVerificationService({
     return jenkins.workspaceConnection(project);
   }
 
+  // Recheck between discovery and use, and again before returning evidence.
+  async function assertCurrentConnection(connection, { view, part }) {
+    const current = await jenkinsWorkspaceConnection();
+    if (
+      current.scope !== connection.scope ||
+      ((view === "summary" || view === "nodes") &&
+        connection.capacityApproved &&
+        !current.capacityApproved) ||
+      (part === "parameters" && current.scmScope !== connection.scmScope)
+    )
+      fail(
+        409,
+        "JENKINS_SOURCE_CHANGED",
+        "Jenkins 来源或读取授权已变更，请刷新工作区。",
+      );
+  }
+
   // One read budget per Hub process. Configuration is reloaded before joining.
   let stageRead;
   async function coalesceStageRead(key, read) {
@@ -259,24 +276,10 @@ export function createCiVerificationService({
       const result = await readJenkinsWorkspaceImpl(connection, action, query);
       if (
         !connection.scope ||
-        (query.view === "nodes" && !connection.capacityApproved)
+        (result.view === "nodes" && !connection.capacityApproved)
       )
         return result;
-      // A reload can revoke access while the bounded read is in flight.
-      const current = await jenkinsWorkspaceConnection();
-      if (
-        current.scope !== connection.scope ||
-        (result.nodes &&
-          connection.capacityApproved &&
-          !current.capacityApproved) ||
-        (query.part === "parameters" &&
-          current.scmScope !== connection.scmScope)
-      )
-        fail(
-          409,
-          "JENKINS_SOURCE_CHANGED",
-          "Jenkins 来源或读取授权已变更，请刷新工作区。",
-        );
+      await assertCurrentConnection(connection, result);
       return result;
     },
 

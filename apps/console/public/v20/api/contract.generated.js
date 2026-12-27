@@ -120,6 +120,7 @@ export const existingOperations = Object.freeze({
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
+  jenkinsJobsRead: read("/workbench/jenkins-jobs", "jenkins-jobs"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
   jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
@@ -332,6 +333,14 @@ export const isJenkinsArtifactName = (value) =>
   text(value) && value === value.trim() && value !== "." && value !== ".." &&
   /^[\p{L}\p{N}._-][\p{L}\p{N} ._()+-]{0,199}$/u.test(value);
 
+export function isJenkinsJobName(value) {
+  if (!text(value) || value.length > 2000 || /[\\?#:\p{Cc}\p{Cs}]/u.test(value)) return false;
+  // Inspect encoded traversal without changing literal %2F in multibranch job identities.
+  const path = value.replace(/%(?:25)+/g, "%").replace(/%2e/gi, ".");
+  return !/%5c/i.test(path) && path.split(/\/|%2f/i).every((part) =>
+    part.length > 0 && part === part.trim() && part !== "." && part !== "..");
+}
+
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
 const positiveInteger = (value) => integer(value) && value > 0;
@@ -417,11 +426,27 @@ function githubDetail(value) {
   githubPage(value);
 }
 
+const jenkinsFingerprint = (value) => text(value) && jenkinsWorkspace.sourceFingerprint.test(value);
+const jenkinsObservedAt = (value) => date(value) && new Date(value).toISOString() === value;
+
 function jenkinsBinding(value) {
-  check(nonempty(value.projectId) && date(value.observedAt) &&
-    new Date(value.observedAt).toISOString() === value.observedAt &&
-    (value.sourceFingerprint === null || (text(value.sourceFingerprint) &&
-      jenkinsWorkspace.sourceFingerprint.test(value.sourceFingerprint))));
+  check(nonempty(value.projectId) && jenkinsObservedAt(value.observedAt) &&
+    (value.sourceFingerprint === null || jenkinsFingerprint(value.sourceFingerprint)));
+}
+
+function jenkinsJobs({ projectId, sourceFingerprint, observedAt, state, items }) {
+  check(nonempty(projectId) && projectId.trim() && one(state, jenkinsStates) &&
+    (jenkinsFingerprint(sourceFingerprint) || (state === "unconfigured" && sourceFingerprint === null)) &&
+    (observedAt === undefined || jenkinsObservedAt(observedAt)) &&
+    Array.isArray(items) && (one(state, ["ready", "partial"]) || items.length === 0));
+  const names = new Set();
+  const fingerprints = new Set();
+  for (const item of items) {
+    check(record(item) && isJenkinsJobName(item.jobName) && !names.has(item.jobName) &&
+      jenkinsFingerprint(item.sourceFingerprint) && !fingerprints.has(item.sourceFingerprint));
+    names.add(item.jobName);
+    fingerprints.add(item.sourceFingerprint);
+  }
 }
 
 function jenkinsBuilds(value) {
@@ -431,12 +456,14 @@ function jenkinsBuilds(value) {
   for (const [i, build] of value.items.entries()) {
     check(record(build) && positiveInteger(build.number) && (i === 0 || value.items[i - 1].number > build.number) &&
       integer(build.timestampMs) && typeof build.building === "boolean" &&
+      (build.eventId === undefined || jenkinsFingerprint(build.eventId)) &&
       (build.result === null || one(build.result, jenkinsBuildResults)) && nullableInteger(build.durationMs) &&
       one(build.stagesState, jenkinsResourceStates) && Array.isArray(build.stages) && build.stages.length <= maxJenkinsStages);
     const ids = new Set();
     for (const stage of build.stages) {
       check(record(stage) && text(stage.id) && jenkinsWorkspace.stageId.test(stage.id) && !ids.has(stage.id) &&
         nonempty(stage.name) && stage.name.length <= 200 && stage.name.trim() &&
+        (stage.startTimeMillis === undefined || integer(stage.startTimeMillis)) &&
         text(stage.status) && /^[A-Z][A-Z0-9_]{0,39}$/.test(stage.status) && integer(stage.durationMs));
       ids.add(stage.id);
     }
@@ -528,6 +555,9 @@ export function validateExisting(action, value) {
       break;
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "jenkins-jobs":
+      jenkinsJobs(value);
       break;
     case "jenkins-builds":
       jenkinsBuilds(value);

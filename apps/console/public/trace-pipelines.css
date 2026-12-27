@@ -1,0 +1,82 @@
+.trace-page .trace-pipeline-tools {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr) 160px auto;
+  align-items: end;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.trace-pipeline-tools .ui-select {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.trace-pipeline-tools .ui-select-label,
+.trace-page .trace-header > p,
+.trace-linked-runs p {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.trace-pipeline-tools .ui-select-input.ui-select-input {
+  text-overflow: ellipsis;
+}
+
+.trace-page .trace-run .trace-run-title,
+.trace-pipeline-stage .trace-span-name > span,
+.trace-pipeline-stage .trace-span-name small,
+.trace-linked-runs code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.trace-page .trace-pipeline-chart {
+  --trace-columns: minmax(170px, 26%) minmax(0, 1fr) 98px;
+  --trace-state: var(--muted);
+}
+
+.trace-page .trace-pipeline-chart .trace-axis,
+.trace-page .trace-pipeline-stage {
+  min-width: 600px;
+}
+
+.trace-page .trace-pipeline-stage {
+  display: grid;
+  grid-template-columns: var(--trace-columns);
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+
+.trace-pipeline-stage .trace-span-name {
+  padding-block: 9px;
+}
+
+.trace-pipeline-stage .trace-span-name small {
+  max-width: 40%;
+  margin-inline-start: auto;
+}
+
+.trace-pipeline-chart + .trace-foot {
+  margin: 0;
+  border-top: 0;
+}
+
+.trace-linked-runs h2 {
+  margin: 16px 12px 6px;
+  font-size: 14px;
+}
+
+.trace-linked-runs p {
+  margin: 6px 12px 16px;
+}
+
+@media (max-width: 820px) {
+  .trace-page .trace-pipeline-tools {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .trace-pipeline-tools .ui-select:not([for="trace-build"]) {
+    grid-column: 1 / -1;
+  }
+}

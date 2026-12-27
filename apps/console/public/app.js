@@ -7,6 +7,8 @@ import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
+import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
+import { createTracePipelines } from "./trace-pipelines.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
 import { getApprovalFlow } from "./approvals.js";
@@ -127,14 +129,15 @@ const ciController = createCiController({
   runMutation,
   refreshWorkspace,
 });
+const tracePipelines = createTracePipelines({ state, api, render, requireAuthentication });
 const jenkinsController = createJenkinsWorkspaceController({
   state, api, render: () => render(), requireAuthentication,
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
 const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
-const flowResizeObserver = new ResizeObserver((entries) => {
+const flowResizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
   for (const { target } of entries) fitFlowCanvas(target);
-});
+}) : null;
 
 function fitFlowCanvas(canvas) {
   const space = canvas.querySelector(".af-canvas-space");
@@ -201,11 +204,11 @@ function render() {
   }
 
   const canvas = document.querySelector(".af-canvas-scroll");
-  flowResizeObserver.disconnect();
+  flowResizeObserver?.disconnect();
   if (canvas) {
     fitFlowCanvas(canvas);
     canvas.scrollLeft = flowScroll;
-    flowResizeObserver.observe(canvas);
+    flowResizeObserver?.observe(canvas);
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
@@ -314,7 +317,8 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   render();
   refreshDetail();
   refreshCreate();
-  void workbenchController.sync(state.view === "trace" && manualRefresh);
+  void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);
+  void tracePipelines.sync(manualRefresh);
   jenkinsController.sync(manualRefresh);
 }
 function closeDetail() {
@@ -431,7 +435,10 @@ function resetTrace() {
   Object.assign(state, initialTrace);
 }
 function setView(view) {
-  if (state.view === "trace" && view !== "trace") resetTrace();
+  if (state.view === "trace" && view !== "trace") {
+    tracePipelines.reset();
+    resetTrace();
+  }
   state.view = view;
 }
 function go(view) {
@@ -715,6 +722,20 @@ document.addEventListener("click", (event) => {
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (!button || button.disabled) return;
+  if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
+    const { job, build } = button.dataset;
+    const list = state.jenkinsWorkspace?.builds;
+    const selected = list?.items.find(item => String(item.number) === build);
+    if (job === list?.jobName && selected) {
+      tracePipelines.open(job, selected.number, { timestamp: selected.timestampMs });
+      go("trace");
+    }
+    return;
+  }
+  if (tracePipelines.click(button)) {
+    if (button.dataset.action === "trace-pipeline-run") void workbenchController.sync();
+    return;
+  }
   if(workbenchController.handleClick(event,button))return;
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
@@ -1058,6 +1079,7 @@ document.addEventListener("compositionend", (event) => {
   if (event.target.id === "task-search") taskController.handleInput(event);
 });
 document.addEventListener("change", (event) => {
+  if (tracePipelines.change(event.target)) return;
   if (state.view === "trace" && event.target.id === "trace-run-status") {
     state.traceStatus = String(event.target.value ?? "all");
     render();
@@ -1096,6 +1118,7 @@ document.addEventListener("submit", (event) => {
   if(workbenchController.handleSubmit(event))return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();
+    if (state.view === "jenkins" && !canImportJenkinsBuild(state)) return;
     ciController.importBuild(Object.fromEntries(new FormData(event.target)));
     return;
   }

@@ -239,9 +239,10 @@ export function createApiClient({
       const { path, method } = existingOperations[id];
       return validateExisting(id, await request(path, { method, signal, operationId: id }));
     },
-    getJenkinsBuilds: (options = {}) => checkedRead("jenkinsBuildsRead", {}, options),
+    getJenkinsJobs: (options = {}) => checkedRead("jenkinsJobsRead", {}, options),
+    getJenkinsBuilds: ({ job, source, ...options } = {}) => checkedRead("jenkinsBuildsRead", { job, source }, options),
     getJenkinsBuildDetail: (query, options = {}) => checkedRead("jenkinsBuildDetailRead", query, options),
-    getJenkinsRuntime: (view, options = {}) => checkedRead("jenkinsRuntimeRead", { view }, options),
+    getJenkinsRuntime: (view, { job, source, ...options } = {}) => checkedRead("jenkinsRuntimeRead", { view, job, source }, options),
     verifyTask: (id, body) =>
       request(`${taskPath(id)}/verification`, { method: "POST", body }),
     taskAction(id, action, body) {

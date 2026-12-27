@@ -12,8 +12,29 @@ export const requirementSections = (tab) => tab === "github-prs"
   : [["document", "需求"], ["reviews", "三方评审"]];
 export const requirementPaneKey = (workbench, ...identity) =>
   JSON.stringify([workbench.scope, workbench.tab, ...identity]);
-// Include monitoring configuration identity so old responses cannot be labeled with new settings.
-export const workbenchScope=(s)=>JSON.stringify([s.mode,s.snapshot?.project?.id,s.snapshot?.project?.repo,s.view==="metrics"?s.snapshot?.monitoring:null]);
+// Scope keys can reach the DOM. Only expose a local serial, never the session credential.
+const metricSessions = new WeakMap();
+let nextSession = 0;
+function metricSession(state) {
+  const token = state.snapshot?.csrfToken;
+  if (!token) {
+    metricSessions.delete(state);
+    return null;
+  }
+  const current = metricSessions.get(state);
+  if (current?.token === token) return current.serial;
+  const serial = ++nextSession;
+  metricSessions.set(state, { token, serial });
+  return serial;
+}
+
+export function workbenchScope(state) {
+  const { project, monitoring } = state.snapshot ?? {};
+  const scope = [state.mode, project?.id, project?.repo];
+  if (state.view === "metrics") scope.push(monitoring, metricSession(state));
+  else scope.push(null);
+  return JSON.stringify(scope);
+}
 export const isAdvanced=tab=>typeof tab==="string"&&tab.startsWith("advanced-");
 export const isWorkbench=view=>Object.hasOwn(workbenchTabs,view);
 export function initialWorkbench(view){

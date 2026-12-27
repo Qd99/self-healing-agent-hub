@@ -119,6 +119,7 @@ export const existingOperations = Object.freeze({
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
+  jenkinsJobsRead: read("/workbench/jenkins-jobs", "jenkins-jobs"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
   jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),

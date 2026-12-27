@@ -1,0 +1,51 @@
+.jk-job-picker {
+  display: grid;
+  grid-template-columns: minmax(160px, 22%) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.jk-job-picker .ui-search,
+.jk-job-picker .ui-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.jk-job-picker small {
+  max-width: 18em;
+}
+
+.jk-job-current {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.jk-job-current strong {
+  color: var(--ink);
+}
+
+.jk-job-current,
+.jk-buildtop > div,
+.jk-node-row > strong,
+.jk-slot,
+.jk-section-heading h3 {
+  overflow-wrap: anywhere;
+}
+
+.jk-prototype .jk-tabs {
+  overflow-x: auto;
+}
+
+@media (max-width: 750px) {
+  .jk-job-picker {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .jk-job-picker .ui-select {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .jk-job-picker small {
+    max-width: 10em;
+  }
+}

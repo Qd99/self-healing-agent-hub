@@ -3,6 +3,32 @@ import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,is
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
 
+function checkMonitoringResult(tab, query, data) {
+  const invalid = () => { throw new Error("监控响应与当前查询不符或格式错误。"); };
+  if (query.namespace && data.namespace !== query.namespace) invalid();
+  if (tab === "metrics") {
+    const unit = { cpu: "cores", memory: "bytes", restarts: "count" }[query.metric];
+    if (data.metric !== query.metric || data.range !== query.range || data.unit !== unit ||
+        !Number.isFinite(data.start) || !Number.isFinite(data.end) || data.start >= data.end ||
+        !Array.isArray(data.points) || data.points.length > 241) invalid();
+    let previous = -Infinity;
+    for (const point of data.points) {
+      if (!Array.isArray(point) || point.length !== 2) invalid();
+      const [at, value] = point;
+      if (!Number.isFinite(at) || at < data.start || at > data.end || at <= previous ||
+          (value !== null && !Number.isFinite(value))) invalid();
+      previous = at;
+    }
+    return;
+  }
+  if (!Array.isArray(data.items) || data.items.some(row => !row || typeof row !== "object")) invalid();
+  if (tab === "alerts") {
+    if (data.items.some(row => row.namespace !== query.namespace)) invalid();
+  } else if (data.page !== query.page || data.items.some(row => !Number.isFinite(Date.parse(row.at)))) {
+    invalid();
+  }
+}
+
 export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,now=Date.now}){
   let generation=0,request;
   const projectKey=()=>workbenchScope(state);
@@ -15,9 +41,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   function ensure(){
     if(!isWorkbench(state.view)){if(state.workbench)reset();return null;}
-    if(state.workbench?.view!==state.view||state.workbench?.scope!==projectKey()){
+    const scope = projectKey();
+    if(state.workbench?.view!==state.view||state.workbench?.scope!==scope){
       reset();
-      state.workbench={...initialWorkbench(state.view),scope:projectKey()};
+      state.workbench={...initialWorkbench(state.view),scope};
     }
     return state.workbench;
   }
@@ -69,6 +96,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     const controller=new AbortController();
     request=controller;
     const read=(kind,params)=>api.readWorkbench(kind,params,{signal:controller.signal});
+    if (w.view === "metrics") w.advancedProfiles = null;
     w.loading=true;w.error="";render();
     let readingGithub = null;
     try{
@@ -76,11 +104,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const data = await api.readAdvanced("trace", { workflow: historyTask }, { signal: controller.signal });
         if (isCurrent(w,g)) w.data = data;
       } else if(isAdvanced(w.tab)){
-        const config=await api.readAdvanced("profiles",{},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedProfiles=config;
+        const config=await api.readAdvanced("profiles",{},{signal:controller.signal});if(!isCurrent(w,g))return;
+        if (w.view === "metrics" && typeof config.enabled !== "boolean") throw new Error("无法确认高级监控是否启用。");
+        w.advancedProfiles=config;
         if(!config.enabled){w.data=null;return;}
         const kind=["advanced-jobs","advanced-evaluations","advanced-radar"].includes(w.tab)?"jobs":w.tab.slice(9);
         const params=kind==="trace"?{workflow:w.advancedWorkflow,after:w.advancedAfter,until:w.advancedUntil}:{page:w.page};
-        const data=await api.readAdvanced(kind,params,{signal:controller.signal});if(!isCurrent(w,g))return;w.data=data;
+        const data=await api.readAdvanced(kind,params,{signal:controller.signal});if(!isCurrent(w,g))return;
+        if (w.view === "metrics") checkMonitoringResult(w.tab, params, data);
+        w.data=data;
         if(kind==="jobs"&&w.advancedDetail?.id){const detail=await api.readAdvanced("job",{id:w.advancedDetail.id},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedDetail=detail;}
       }else if(w.view==="requirements"){
         readingGithub = "list";
@@ -136,9 +168,22 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           if(!isCurrent(w,g))return;
           w.reviews=reviews;
         }
+      }else if (w.view === "metrics") {
+        const namespace = w.namespace || state.snapshot.monitoring?.namespaces?.[0];
+        if (!namespace) throw new Error("未配置监控命名空间。");
+        const params = w.tab === "alerts" ? { namespace } : { namespace, metric: w.metric, range: w.range };
+        const data = await read(w.tab, params);
+        if (!isCurrent(w,g)) return;
+        checkMonitoringResult(w.tab, params, data);
+        if (w.tab === "metrics" && w.sampleIndex !== null) {
+          const at = w.data?.points?.[w.sampleIndex]?.[0];
+          const index = data.points.findIndex(point => point[0] === at);
+          w.sampleIndex = index < 0 ? null : index;
+        }
+        w.data = data;
       }else{
         const kind=recordTabs.has(w.tab)?"records":w.tab;
-        const params=kind==="records"?{kind:w.tab,page:w.page,pageSize:20,...(w.historyKey?{key:w.historyKey,history:1}:{})}:w.view==="metrics"?{namespace:w.namespace||state.snapshot.monitoring?.namespaces?.[0]||"",metric:w.metric,range:w.range}:{page:w.page};
+        const params=kind==="records"?{kind:w.tab,page:w.page,pageSize:20,...(w.historyKey?{key:w.historyKey,history:1}:{})}:{page:w.page};
         const data=await read(kind,params);
         if(!isCurrent(w,g))return;
         w.data=data;
@@ -146,7 +191,6 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           const selected=(data.items||[]).find(x=>recordIdentity(x)===w.selected)||(data.items||[])[0];
           w.selected=selected?recordIdentity(selected):null;
         }
-        if(w.view==="metrics"&&w.tab==="metrics"&&w.sampleIndex!==null&&w.sampleIndex>=data.points?.length)w.sampleIndex=null;
       }
     }catch(error){
       if(!isCurrent(w,g)||error.name==="AbortError")return;
@@ -156,6 +200,16 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       }
       if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
+      if (w.view === "metrics") {
+        w.data = null;
+        w.sampleIndex = null;
+        if (error.code === "ADVANCED_DISABLED") {
+          w.advancedProfiles = { enabled: false };
+          w.error = "";
+        } else if (error.status === 403) {
+          w.error = "没有读取权限。" + w.error;
+        }
+      }
       if(error.status===401){requireAuthentication(error);render();return;}
     }finally{
       if(isCurrent(w,g)){w.loading=false;w.loadedAt=now();render();}
