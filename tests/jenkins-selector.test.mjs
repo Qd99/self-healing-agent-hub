@@ -62,6 +62,31 @@ function harness() {
   };
 }
 const importButton = (html) => html.match(/<button[^>]*data-action="ci-import-open"[^>]*>/)?.[0];
+
+test("polling cannot replace a picker mid-gesture, but auth and source changes invalidate it", async () => {
+  for (const [type, id, end] of [
+    ["pointerdown", "jenkins-choice", "click"],
+    ["pointerdown", "jenkins-build-job", "change"],
+    ["compositionstart", "jenkins-job-search", "compositionend"],
+  ]) {
+    const h = harness();
+    await h.list();
+    const picker = { isConnected: true };
+    const target = { id, closest: () => picker };
+    h.controller.holdPicker({ type, target });
+    h.controller.sync();
+    assert.equal(h.controller.deferRender(), true);
+    h.controller.finishPicker({ type: end, target });
+    assert.equal(h.controller.deferRender(), false);
+    h.controller.holdPicker({ type, target });
+    h.state.snapshot.csrfToken = "different-session";
+    assert.equal(h.controller.deferRender(), false);
+    h.controller.sync();
+    h.controller.holdPicker({ type, target });
+    h.state.authRequired = true;
+    assert.equal(h.controller.deferRender(), false);
+  }
+});
 const picker = (html) => html.match(/<select[^>]*id="jenkins-build-job"[^>]*>[\s\S]*?<\/select>/)?.[0] ?? "";
 
 test("partial catalog keeps default, searches complete paths, and accepts only listed jobs", async () => {
@@ -500,4 +525,125 @@ test("neither a shared name nor a shared fingerprint alone authorizes imports", 
     assert.match(importButton(h.html()), /disabled/);
     assert.equal(h.click("ci-import-open"), true);
   }
+});
+
+const longJobs = Array.from({ length: 10 }, (_, index) => ({
+  jobName: "研发/" + "same-long-prefix-".repeat(7) + `Release-${index} & 发布/main`,
+  sourceFingerprint: (index + 1).toString(16).padStart(64, "0"),
+}));
+const directory = { ...catalog, state: "ready", items: [home, ...longJobs] };
+const choices = (html) => html.match(/<button[^>]*data-action="jenkins-pick-job"[^>]*>/g) ?? [];
+const pick = (h, job) => h.click("jenkins-pick-job", { job: job.jobName, source: job.sourceFingerprint });
+
+test("browse and filter ten full paths without changing Job, submit only a unique match", async () => {
+  const h = harness();
+  await h.list(directory);
+  const count = h.calls.length;
+  assert.equal(h.click("jenkins-browse-jobs"), true);
+  assert.equal(choices(h.html()).length, 11);
+  h.search("RELEASE-");
+  assert.equal(choices(h.html()).length, 10);
+  assert.equal(choices(h.html()).some((tag) => tag.includes('type="submit"')), false);
+  h.search("release-9");
+  h.controller.sync();
+  assert.equal(h.calls.length, count);
+  assert.match(h.html(), /Release-9 &amp; 发布\/main<\/span>/);
+  assert.doesNotMatch(h.html(), /Release-8/);
+  assert.match(h.html(), /<button type="submit"[^>]*data-action="jenkins-pick-job"/);
+  assert.match(picker(h.html()), /Release-9/);
+  pick(h, longJobs[8]);
+  pick(h, { ...longJobs[9], sourceFingerprint: home.sourceFingerprint });
+  assert.equal(h.calls.length, count);
+  assert.equal(pick(h, longJobs[9]), true);
+  assert.equal(h.last("builds").job, longJobs[9].jobName);
+  assert.match(importButton(h.html()), /disabled/);
+  assert.equal(choices(h.html()).length, 0);
+  assert.match(picker(h.html()), /Release-9 &amp; 发布\/main" selected/);
+  h.change(home.jobName);
+  assert.equal(h.last("builds").job, undefined);
+});
+
+test("picker switch in history replaces identical build and stage coordinates, including during refresh", async () => {
+  const h = harness();
+  await h.list(directory);
+  h.last("builds").resolve(feed(home, "old-stage"));
+  await settle();
+  const log = h.last("logs");
+  h.tab("history");
+  h.search("release-");
+  pick(h, longJobs[4]);
+  const next = h.last("builds");
+  assert.equal(next.job, longJobs[4].jobName);
+  assert.doesNotMatch(h.html(), /old-stage/);
+  h.controller.sync(true);
+  const count = h.calls.length;
+  h.search("release-8");
+  pick(h, longJobs[8]);
+  assert.equal(h.calls.length, count);
+  await h.list(directory);
+  assert.equal(choices(h.html()).length, 1);
+  assert.equal(h.last("builds").job, longJobs[4].jobName);
+  h.last("builds").resolve(feed(longJobs[4], "current-stage"));
+  log.resolve(evidence(log, { data: { text: "stale-log" } }));
+  await settle();
+  assert.match(h.html(), /构建阶段历史[\s\S]*current-stage/);
+  h.click("jenkins-history-cell", { number: "42", timestamp: "4200", stage: "7" });
+  const current = h.last("logs");
+  assert.equal(current.job, longJobs[4].jobName);
+  assert.equal(current.source, longJobs[4].sourceFingerprint);
+  current.resolve(evidence(current, { data: { text: "current-log" } }));
+  await settle();
+  assert.match(h.html(), /current-log/);
+  assert.doesNotMatch(h.html(), /old-stage|stale-log/);
+});
+
+test("failed directory preserves the query for retry and never trusts an expired result", async () => {
+  const h = harness();
+  await h.list(directory);
+  h.change(longJobs[1].jobName);
+  h.search("release-2");
+  h.controller.sync(true);
+  h.last("jobs").reject({ status: 503 });
+  await settle();
+  assert.match(h.html(), /流水线列表读取失败/);
+  assert.doesNotMatch(h.html(), /没有匹配的流水线|当前流水线已不在可用列表中/);
+  assert.match(h.html(), /value="release-2"/);
+  assert.match(h.html(), /data-action="jenkins-retry-jobs"/);
+  const prior = h.last("jobs");
+  const count = h.calls.length;
+  pick(h, longJobs[2]);
+  assert.equal(h.calls.length, count);
+  h.click("jenkins-retry-jobs");
+  assert.notEqual(h.last("jobs"), prior);
+  h.click("jenkins-retry-jobs");
+  assert.equal(h.calls.length, count + 1);
+  await h.list(directory);
+  assert.equal(h.last("builds").job, longJobs[1].jobName);
+  assert.match(h.html(), /Release-2/);
+  pick(h, longJobs[2]);
+  assert.equal(h.last("builds").job, longJobs[2].jobName);
+  h.controller.sync(true);
+  await h.list({ ...directory, state: "forbidden", items: [] });
+  assert.match(h.html(), /无权列出流水线/);
+  assert.doesNotMatch(h.html(), /jenkins-pick-job/);
+  assert.match(importButton(h.html()), /disabled/);
+  h.change(home.jobName);
+  assert.doesNotMatch(importButton(h.html()), /disabled/);
+});
+
+test("a session transition blocks both picker submissions and the select shortcut", async () => {
+  const h = harness();
+  await h.list(directory);
+  h.search("release-3");
+  const target = longJobs[3];
+  h.state.authPending = true;
+  const count = h.calls.length;
+  let prevented = false;
+  h.controller.handleClick({ preventDefault() { prevented = true; } }, {
+    dataset: { action: "jenkins-pick-job", job: target.jobName, source: target.sourceFingerprint },
+  });
+  h.change(target.jobName);
+  assert.ok(prevented);
+  assert.equal(h.calls.length, count);
+  assert.match(importButton(h.html()), /disabled/);
 });

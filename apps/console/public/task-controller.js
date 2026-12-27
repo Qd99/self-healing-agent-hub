@@ -1,6 +1,7 @@
 import {
   DEFAULT_TASK_FILTERS,
   getTaskList,
+  taskListSource,
   planBulkAction,
   applyDemoBulkAction,
   exportTasksCSV,
@@ -60,7 +61,7 @@ export function createTaskController({
   });
   let bulkReturnSelector = "";
   const list = () =>
-    getTaskList(state.snapshot?.tasks || [], {
+    getTaskList(taskListSource(state), {
       filters: state.taskFilters,
       sort: state.taskSort,
       page: state.taskPage,
@@ -234,7 +235,7 @@ export function createTaskController({
   function download(selectedOnly) {
     const ids = new Set(state.selectedTaskIds);
     const tasks = selectedOnly
-      ? (state.snapshot?.tasks || []).filter((t) => ids.has(t.task.id))
+      ? taskListSource(state).filter((t) => ids.has(t.task.id))
       : list().filtered;
     if (!tasks.length) {
       toast("当前没有可导出的任务。");
@@ -409,7 +410,7 @@ export function createTaskController({
       const ids = new Set(state.selectedTaskIds);
       if (
         el.checked &&
-        state.snapshot?.tasks.some((t) => t.task.id === el.dataset.id)
+        taskListSource(state).some((t) => t.task.id === el.dataset.id)
       )
         ids.add(el.dataset.id);
       else ids.delete(el.dataset.id);
@@ -570,9 +571,11 @@ export function createTaskController({
         if (!valid) return false;
       }
       closeBulk();
+      state.taskHistoryScope = true;
       state.taskFilters = {
         ...DEFAULT_TASK_FILTERS,
-        days: [1, 7, 30].includes(Number(days)) ? Number(days) : 7,
+        days: dimension === "all" && days === 0
+          ? 0 : [1, 7, 30].includes(Number(days)) ? Number(days) : 7,
         ...(dimension === "all" ? {} : { [dimension]: value }),
       };
       state.taskPage = 1;
@@ -587,7 +590,7 @@ export function createTaskController({
       return true;
     },
     reconcile() {
-      const ids = new Set(state.snapshot?.tasks.map((t) => t.task.id) || []);
+      const ids = new Set(taskListSource(state).map((t) => t.task.id));
       state.selectedTaskIds = state.selectedTaskIds.filter((id) => ids.has(id));
       if (state.snapshot && state.view === "tasks")
         state.taskPage = list().page;
@@ -605,7 +608,10 @@ export function createTaskController({
       state.taskDisplayOpen = false;
       state.bulkResult = null;
       state.taskPage = 1;
-      if (sourceChanged) state.taskFilters = { ...DEFAULT_TASK_FILTERS };
+      if (sourceChanged) {
+        state.taskHistoryScope = false;
+        state.taskFilters = { ...DEFAULT_TASK_FILTERS };
+      }
     },
     onNavigate() {
       state.taskRowMenu = "";

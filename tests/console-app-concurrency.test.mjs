@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { createApiClient } from "../apps/console/public/api-client.js";
+import { createTaskController } from "../apps/console/public/task-controller.js";
 import { createCiController } from "../apps/console/public/ci-controller.js";
 import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
 import { createTracePipelines } from "../apps/console/public/trace-pipelines.js";
@@ -48,7 +49,7 @@ const snapshot = (csrfToken = "current-session") => ({
 
 // Execute the application and its event listeners. Only browser rendering and
 // network delivery are replaced so request ordering stays under test control.
-function harness(fetch) {
+function harness(fetch, { realTasks = false } = {}) {
   const listeners = new Map();
   let poll;
   const node = () => ({
@@ -106,7 +107,7 @@ function harness(fetch) {
   const context = {
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
-    createTaskController: controller,
+    createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
     createMonitoringController: controller,
     createCiController,
@@ -167,6 +168,8 @@ function harness(fetch) {
   );
   return {
     ...context.application,
+    window: context.window,
+    location: context.location,
     listeners,
     createDialog: nodes.get("#create-dialog"),
     detailDialog: nodes.get("#detail-dialog"),
@@ -757,6 +760,52 @@ test("CI disclosures remain open through task refresh", () => {
   assert.equal(nodes[".ci-contexts"].open, true);
 });
 
+
+test("release reload is opt-in and unavailable while an action is pending", () => {
+  const app = harness(() => assert.fail("unexpected request"));
+  let reloads = 0;
+  app.location.reload = () => { reloads++; };
+  app.state.consoleUpdated = true;
+  const click = () => app.listeners.get("click")({
+    target: { closest: (s) => s === "[data-action]" ? { dataset: { action: "reload-console" } } : null },
+    preventDefault() {},
+  });
+  app.window.confirm = () => false;
+  click();
+  assert.equal(reloads, 0);
+  app.window.confirm = () => true;
+  app.state.pendingAction = "trigger";
+  click();
+  assert.equal(reloads, 0);
+  app.state.pendingAction = "";
+  click();
+  assert.equal(reloads, 1);
+});
+
+test("opening all dashboard history clears stale filters while ordinary sidebar navigation keeps them", () => {
+  const app = harness(() => assert.fail("unexpected mutation"), { realTasks: true });
+  app.setSnapshot(snapshot());
+  Object.assign(app.state.taskFilters, { query: "absent", days: 7, status: "failed" });
+  app.go("tasks");
+  assert.equal(app.state.taskFilters.days, 7);
+  app.go("overview");
+  app.listeners.get("click")({
+    target: { closest: (selector) => selector === "[data-action]" ?
+      { dataset: { action: "navigate", view: "tasks" } } : null },
+    preventDefault() {},
+  });
+  assert.equal(app.state.view, "tasks");
+  assert.equal(app.state.taskFilters.days, 0);
+  assert.equal(app.state.taskFilters.query, "");
+  assert.equal(app.state.taskFilters.status, "all");
+  assert.equal(app.state.taskHistoryScope, true);
+  Object.assign(app.state.taskFilters, { query: "new search", days: 30 });
+  app.go("overview");
+  assert.equal(app.state.taskHistoryScope, false);
+  app.go("tasks");
+  assert.equal(app.state.taskFilters.query, "new search");
+  assert.equal(app.state.taskFilters.days, 30);
+});
 
 test("Jenkins workspace search, chart filters and paging do not issue mutations", () => {
   const app = harness(() => {

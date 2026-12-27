@@ -6,6 +6,7 @@ import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConsoleError } from "./console-config.mjs";
@@ -31,6 +32,18 @@ const jenkinsWorkspaceOperations = new Map(
 );
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
+// The release controller installs this file alongside the runtime before start.
+// Development and isolated previews have no release manifest.
+function consoleRevision(root) {
+  try {
+    const { tree } = JSON.parse(readFileSync(join(root, ".release-manifest.json"), "utf8"));
+    return typeof tree === "string" && /^[0-9a-f]{40}$/.test(tree) ? tree.slice(0, 16) : null;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 /** Same-origin management service. Execution is performed only by authenticated Agents. */
 export function createConsoleServer({
   rootDir = defaultRoot,
@@ -51,6 +64,7 @@ export function createConsoleServer({
   autoloopReport,
 } = {}) {
   const assetRoot = resolve(publicDir);
+  const revision = consoleRevision(rootDir);
   const storageRoot = resolve(dataDir);
   if (withinDirectory(assetRoot, storageRoot))
     throw new Error("The persistent data directory must be outside publicDir.");
@@ -118,6 +132,8 @@ export function createConsoleServer({
       if (!path.startsWith(API_PREFIX + "/"))
         throw new ConsoleError(404, "NOT_FOUND", "API route not found.");
       const route = path.slice(API_PREFIX.length);
+      if (revision && (route === operations.snapshotRead.route || route === operations.sessionCreate.route))
+        response.setHeader("X-Heal-Console", revision);
       if (route === "/webhooks/grafana") {
         requireMethod(request, "POST");
         if (request.url !== API_PREFIX + route)

@@ -30,6 +30,8 @@ export function createApiClient({
   let csrfToken = "";
   let revision = -1;
   let sessionGeneration = 0;
+  let initialRelease;
+  let consoleUpdated = false;
   const uncertainRequests = new Map();
   function setSnapshot(snapshot) {
     if (!snapshot || snapshot.mode !== "live") return;
@@ -97,6 +99,14 @@ export function createApiClient({
           status: response.status,
           code: "INVALID_RESPONSE",
         });
+      }
+      if (!controller.signal.aborted && sessionGeneration === generation &&
+          (path === operations.snapshotRead.path || path === operations.sessionCreate.path)) {
+        const release = response.headers.get("x-heal-console");
+        if (release && /^[0-9a-f]{16}$/.test(release)) {
+          initialRelease ??= release;
+          consoleUpdated ||= release !== initialRelease;
+        }
       }
       if (!response.ok)
         throw new ConsoleApiError(
@@ -176,6 +186,7 @@ export function createApiClient({
     return validateExisting(operationId, value);
   }
   return {
+    get consoleUpdated() { return consoleUpdated; },
     setSnapshot,
     clearSession,
     invalidateReads,

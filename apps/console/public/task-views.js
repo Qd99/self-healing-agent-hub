@@ -8,6 +8,7 @@ import {
   getTaskDisplayStatus,
   getTaskFilterOptions,
   getTaskList,
+  taskListSource,
   planBulkAction,
 } from "./task-model.js";
 
@@ -396,7 +397,7 @@ function renderBulkResult(result, mode = "demo") {
 
 /** Presentation only: filtering and mutation eligibility come from the shared model. */
 export function renderTaskPage(state) {
-  const tasks = state.snapshot?.tasks || [];
+  const tasks = taskListSource(state);
   const filters = { ...DEFAULT_TASK_FILTERS, ...state.taskFilters };
   const list = getTaskList(tasks, {
     filters,
@@ -418,7 +419,7 @@ export function renderTaskPage(state) {
     ).length +
     (["pending", "cancelled", "skipped"].includes(filters.status) ? 1 : 0);
   const tabs = [
-    ["all", "全部"],
+    ["all", state.taskHistoryScope ? "当前项目" : "全部"],
     ["running", "运行中"],
     ["review", "待审批"],
     ["failed", "失败"],
