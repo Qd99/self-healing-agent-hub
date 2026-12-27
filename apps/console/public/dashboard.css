@@ -66,6 +66,36 @@
   font-size: 11px;
   line-height: 1.5;
 }
+.home-period-hint {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12px;
+}
+.home-period-hint > div {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 14px;
+  color: var(--muted);
+}
+.home-period-hint strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+.home-period-hint .ui-button {
+  min-height: 30px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--blue);
+}
 .home-dashboard .home-stat-action.ui-button {
   position: absolute;
   right: 12px;
@@ -878,6 +908,7 @@ button.report-rank-row:hover .report-rank-fill {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
 }
 .home-history-grid h2 {
   font-size: 13px;
@@ -889,6 +920,68 @@ button.report-rank-row:hover .report-rank-fill {
 }
 .home-history-grid .v20-observation-note {
   margin-top: 10px;
+}
+.home-attention-scope {
+  margin: 3px 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.home-build-group {
+  border-top: 1px solid var(--line-soft);
+}
+.home-build-group summary,
+.home-build-members button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 12px 0;
+  cursor: pointer;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.home-build-group summary::-webkit-details-marker {
+  display: none;
+}
+.home-build-group summary:hover,
+.home-build-members button:hover {
+  background: var(--subtle);
+}
+.home-failure-count {
+  justify-self: end;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--red);
+  background: var(--red-bg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.home-build-group small,
+.home-build-members button {
+  color: var(--muted);
+  font-size: 11px;
+}
+.home-build-group .home-detail-link {
+  justify-self: end;
+  font-size: 11px;
+}
+.home-build-group[open] .home-detail-link svg {
+  transform: rotate(180deg);
+}
+.home-build-members {
+  max-height: 240px;
+  overflow-y: auto;
+}
+.home-build-members button {
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 10px 4px;
+  border-top: 1px solid var(--line-soft);
+  text-align: left;
+}
+.home-build-members code {
+  color: var(--ink);
+  white-space: normal;
 }
 .home-history-grid .v20-attention-row {
   display: grid;

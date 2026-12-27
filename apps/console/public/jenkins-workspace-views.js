@@ -1,5 +1,6 @@
 /** Prototype-derived Jenkins workspace. Reads are controlled outside this view. */
 import { escapeHtml as e, formatDuration } from "./model.js";
+import { isJenkinsArtifactName, isJenkinsInput, isJenkinsJobName, isJenkinsPublicOrigin } from "./v20/api/contract.generated.js";
 import { icon } from "./icons.js";
 import { uiButton, uiSearch, uiSelect } from "./ui.js";
 import {
@@ -112,53 +113,113 @@ function stageStrip(build, selection) {
       <span class="sr-only">${status.label} · ${e(stage.status)}</span></button></li>`;
   }).join("")}</ol></div>`;
 }
+function originalLink(origin, jobName, number, part, hasReport) {
+  if (!isJenkinsPublicOrigin(origin) || !isJenkinsJobName(jobName) || !Number.isSafeInteger(number) || number < 1) return "";
+  const path = jobName.split("/").map((name) => "job/" + encodeURIComponent(name) + "/").join("");
+  const [suffix, label] = part === "artifacts" ? ["", "查看构建主页"]
+    : part === "parameters" ? ["parameters/", "查看原始参数"]
+    : hasReport ? ["testReport/", "查看测试报告"] : ["console", "查看完整控制台"];
+  return `<div class="jk-original"><a href="${e(origin + "/" + path + number + "/" + suffix)}" target="_blank" rel="noopener noreferrer">${label}${icon("ArrowUpRight", 13)}</a><small>Jenkins 原站需独立登录</small></div>`;
+}
+
+function logPanel({ state, data, page, pages }, stage) {
+  const grouped = Number.isSafeInteger(pages) && pages > 1 && Number.isSafeInteger(page) && page >= 1 && page <= pages;
+  const move = (label, to) => uiButton({
+    label, action: "jenkins-log-page", disabled: to < 1 || to > pages, attrs: `data-page="${to}"`,
+  });
+  const pager = grouped ? `<nav class="jk-log-pages" aria-label="阶段日志分组">
+    ${move("上一组", page - 1)}<span>第 ${page} / ${pages} 组</span>${move("下一组", page + 1)}</nav>` : "";
+  const log = ["ready", "partial"].includes(state) && data?.text;
+  const truncated = state === "partial" || data?.truncated;
+  const tag = !log ? "未采集" : truncated ? "已截断" : "真实阶段日志";
+  const copy = log ? `<button type="button" class="jk-copy" aria-live="polite" data-action="jenkins-copy-log">${grouped || truncated ? "复制当前内容" : "复制"}</button>` : "";
+  const content = log ? `<pre class="jk-console-body" tabindex="0">${e(log)}</pre>`
+    : `<div>${icon("Terminal", 21)}<p>${grouped ? "本组没有可读取的日志" : stage ? "该阶段没有可读取的日志" : "暂无可查看的阶段日志"}</p></div>`;
+  return `${pager}<div class="jk-console"><header>${icon("Terminal", 13)}<span>阶段日志</span>
+    <span class="jk-console-tag">${tag}</span>${copy}</header>${content}</div>
+    ${log && truncated ? help("当前日志已截断，完整输出请在 Jenkins 原站查看。") : ""}`;
+}
+
+const testStage = /\b(?:gates?|tests?|testing|junit|verify|checks?|lint|e2e|qa)\b|门禁|测试|单测|校验|检查|验证|回归/i;
+
+function reportPanel(detail, build, stage) {
+  if (detail.state === "ready" && detail.data) {
+    const { totalCount, failCount, skipCount } = detail.data;
+    const counts = [["通过", totalCount - failCount - skipCount], ["总数", totalCount], ["失败", failCount], ["跳过", skipCount]];
+    return `<section class="jk-report"><h4>构建级报告 · #${build.number}</h4><dl>${counts.map(([label, count]) =>
+      `<div><dt>${label}</dt><dd>${e(count)}</dd></div>`).join("")}</dl>${help("JUnit 汇总覆盖整个构建，不区分阶段。")}</section>`;
+  }
+  if (!["not-collected", "no-data"].includes(detail.state)) return help("暂时无法核对测试报告。");
+  const checks = build.stages.filter(({ name }) => testStage.test(name));
+  const rows = checks.length ? checks : stage ? [stage] : [];
+  return `<section class="jk-report"><h4>该构建未发布测试报告</h4>
+    <p>构建 #${build.number} 没有 JUnit 汇总，阶段成功不代表测试通过。</p>
+    ${rows.length ? `<ul class="jk-checks" aria-label="${checks.length ? "门禁与测试阶段" : "当前阶段"}">${rows.map((item) =>
+      `<li><span>${e(item.name)}</span>${pill(stageStatus(item))}<small>${duration(item.durationMs)}</small>
+        ${uiButton({ label: "查看日志", action: "jenkins-stage-log", attrs: `${attr(build, item)} aria-label="查看日志 · ${e(item.name)}"` })}</li>`,
+    ).join("")}</ul>` : help("暂无可核对的阶段记录。")}</section>`;
+}
+
+function artifactPanel({ state, data }, build) {
+  if (state === "no-data") return `<div class="jk-evidence-empty">${icon("PackageCheck", 20)}<strong>该构建没有归档产物</strong></div>`;
+  if (!["ready", "partial"].includes(state)) return help("暂时无法核对归档产物。");
+  const names = data.names.filter(isJenkinsArtifactName);
+  const partial = state === "partial" || names.length < data.names.length;
+  return `<section class="jk-artifacts"><h4>构建 #${build.number} 的归档产物 · ${partial ? "已显示 " : ""}${names.length} 件</h4>
+    ${names.map((name) => `<p>${icon("PackageCheck", 14)}<code>${e(name)}</code></p>`).join("")}
+    ${partial ? help("列表不完整，仅展示可读取的安全文件名。") : ""}</section>`;
+}
+
+function parameterPanel({ state, data, metadata }, build, jobName) {
+  const rows = (entries) => `<dl class="jk-parameters">${entries.map(([name, value]) =>
+    `<div><dt>${e(name)}</dt><dd><code>${e(value)}</code></dd></div>`).join("")}</dl>`;
+  const inputs = state === "ready" ? data : null;
+  const items = inputs?.items.filter(({ name, value }) => isJenkinsInput(name, value)) ?? [];
+  const showHidden = Number.isSafeInteger(inputs?.hidden) && inputs.hidden >= 0;
+  return `<section class="jk-inputs"><h4>构建参数${showHidden ? `<small>已隐藏 ${inputs.hidden} 项</small>` : ""}</h4>
+    ${items.length ? rows(items.map(({ name, value }) => [name, value === "" ? "空字符串" : value]))
+      : inputs?.hidden === null ? help("参数数量超出读取上限，无法确认同名参数的取值，本次不展示输入值。")
+      : help(inputs ? "没有可展示的参数。" : "当前未提供参数明细。")}
+    <p>凭据不展示。${items.some(({ name }) => name === "CANDIDATE_SHA") ? "候选 SHA 仅为构建输入，实际提交以源码核验为准。" : ""}</p>
+    <h4>构建来源</h4>${rows([
+      ["Job", metadata?.jobName ?? jobName], ["Build", `#${build.number}`],
+      ["构建分支", metadata?.branch ?? "未核实"], ["GIT_SHA", metadata?.commitSha ?? "未核实"],
+    ])}</section>`;
+}
+
 function evidence(work, build, stage) {
   const detail = work.detail;
   const part = work.part ?? "logs";
   let body;
   if (!detail || detail.state === "loading") body = help("正在读取选中构建的证据…");
   else if (detail.state === "forbidden") body = help(
-    part === "logs" ? "无权查看此流水线的原始日志。仍可查看构建阶段、历史和测试报告。" : "当前证据读取权限不足。",
+    part === "logs" ? "无权查看此流水线的原始日志。仍可查看构建阶段、历史和测试报告。" : `无权查看当前构建的${jenkinsParts[part]}。`,
     "forbidden",
   );
   else if (["stale-selection", "source-changed"].includes(detail.state)) body = help("构建或来源已变化，请刷新后重新选择。");
   else if (detail.state === "upstream-error") body = help("读取构建证据失败，请刷新重试。", "upstream-error");
-  else if (part === "logs") {
-    const log = detail.data;
-    body = detail.state === "ready" || detail.state === "partial"
-      ? `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span>${detail.state === "partial" ? '<span class="jk-console-tag">已截断</span>' : '<span class="jk-console-tag">真实阶段日志</span>'}<button type="button" class="jk-copy" data-action="jenkins-copy-log">复制</button></header><pre class="jk-console-body" tabindex="0">${e(log.text)}</pre></div>${detail.state === "partial" ? help("日志超过展示上限，已截断；完整内容请在 Jenkins 查看。") : ""}`
-      : `<div class="jk-console"><header>${icon("Terminal", 13)}<span>Console output</span><span class="jk-console-tag">未采集</span></header><div>${icon("Terminal", 21)}<p>该阶段没有可读取的日志</p><small>阶段 ${e(stage?.name ?? "未提供")} 在 Jenkins 中没有可读取的控制台输出。</small></div></div>`;
-  }
-  else if (part === "report") {
-    const counts = detail.data;
-    body = detail.state === "ready" && counts
-      ? `<section class="jk-report"><h4>构建级报告 · #${build.number}</h4><dl><div><dt>全部</dt><dd>${counts.totalCount}</dd></div><div><dt>失败</dt><dd>${counts.failCount}</dd></div><div><dt>跳过</dt><dd>${counts.skipCount}</dd></div></dl>${help("这些计数属于当前构建，不代表选中阶段独立测试结果。")}</section>`
-      : `<div class="jk-evidence-empty">${icon("FileCode2", 20)}<div><strong>该构建未发布测试报告</strong><p>Jenkins 没有为 #${build.number} 保存 JUnit 汇总；未跑测试不等于测试通过。</p></div></div>`;
-  } else if (part === "artifacts") {
-    const names = detail.data?.names ?? [];
-    body = detail.state === "ready" && names.length
-      ? `<section class="jk-artifacts"><h4>构建 #${build.number} 的归档产物</h4>${names.map((name) => `<p>${icon("PackageCheck", 14)}<code>${e(name)}</code></p>`).join("")}</section>`
-      : `<div class="jk-evidence-empty">${icon("PackageCheck", 20)}<div><strong>${detail.state === "no-data" ? "该构建没有归档产物" : "尚无可读取的归档产物证据"}</strong><p>Jenkins 没有为该构建归档文件；这不是构建失败原因。</p></div></div>`;
-  } else {
-    const metadata = detail.metadata ?? {};
-    body = `<dl class="jk-parameters">${[
-      ["Job", metadata.jobName ?? "未核实"], ["Build", `#${build.number}`],
-      ["构建分支", metadata.branch ?? "未核实"], ["GIT_SHA", metadata.commitSha ?? "未核实"], ["凭据", "凭据不展示"],
-    ].map(([key, value]) => `<div><dt>${key}</dt><dd><code>${e(value)}</code></dd></div>`).join("")}</dl>`;
+  else if (detail.state === "unconfigured") body = help(messages.unconfigured, "unconfigured");
+  else {
+    if (part === "logs") body = logPanel(detail, stage);
+    else if (part === "report") body = reportPanel(detail, build, stage);
+    else if (part === "artifacts") body = artifactPanel(detail, build);
+    else body = parameterPanel(detail, build, work.builds.jobName);
+    body += originalLink(detail.publicOrigin, work.builds.jobName, build.number, part,
+      part === "report" && detail.state === "ready" && detail.data);
   }
   return `<section class="jk-evidence"><div class="jk-section-heading"><h3>${e(stage?.name ?? "构建证据")}</h3>${stage ? pill(stageStatus(stage)) : ""}<small>${stage ? duration(stage.durationMs) : ""}</small></div>
     ${tabs(jenkinsParts, part, "jenkins-detail-tab", "jenkins-detail", "Jenkins 构建证据")}
     <div id="jenkins-detail-panel" role="tabpanel" aria-labelledby="jenkins-detail-${part}" class="jk-evidence-body">${body}</div></section>`;
 }
 function buildDetail(work, build) {
-  const metadata = work.meta?.metadata ?? work.detail?.metadata;
+  const metadata = work.detail?.metadata ?? work.meta?.metadata;
   const stage = build.stages.find(({ id }) => id === work.selection?.stageId);
   const commit = metadata?.commitSha;
   return `<section class="jk-read" aria-label="选中构建"><header class="jk-buildtop"><div>
     <p>${e(work.builds.jobName ?? "Jenkins")}${metadata?.branch ? ` / ${e(metadata.branch)}` : ""}</p><h2>Build #${build.number}</h2>
     <div class="jk-metadata"><span>${icon("Clock3", 12)}${clock(build.timestampMs)}</span><span>耗时 ${duration(build.durationMs)}</span><code title="${e(commit ?? "构建提交未核实")}">${commit ? e(commit.slice(0, 12)) : "SHA 待核实"}</code></div></div>${pill(buildStatus(build))}</header>
     ${stageStrip(build, work.selection)}${evidence(work, build, stage)}
-    <footer class="jk-proof"><span>SHA 核验：${commit ? "来源已核对" : "待真实确认"}</span><span>部署：未核验 · 仅证明构建与测试，未读取发布回执</span></footer></section>`;
+    <footer class="jk-proof"><span>SHA 核验：${commit ? "来源已核对" : "待真实确认"}</span><span>部署：未核验 · 未读取发布回执</span></footer></section>`;
 }
 function trend(items, work, stagesTotal = false) {
   const selected = work.selection;

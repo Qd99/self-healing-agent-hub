@@ -203,7 +203,10 @@ function render() {
       ? "collapsed"
       : "expanded";
   state.consoleUpdated = api.consoleUpdated;
-  app.innerHTML = renderShell(state);
+  const expandedBuildTasks = state.view === "overview"
+    ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
+    : null;
+  app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
@@ -726,6 +729,13 @@ function runDemoAction(command, id, payload) {
   }
 }
 
+function setDashboardPeriod(value) {
+  const days = Number(value);
+  state.days = [1, 7, 30].includes(days) ? days : 7;
+  render();
+  document.querySelector("#period")?.focus({ preventScroll: true });
+}
+
 document.addEventListener("click", (event) => {
   if (event.target.closest(".skip-link")) {
     event.preventDefault();
@@ -799,6 +809,8 @@ document.addEventListener("click", (event) => {
     if (state.view === "overview" && view === "tasks")
       taskController.applyReportFilter({ dimension: "all", days: 0 });
     go(view);
+  } else if (action === "dashboard-period") {
+    setDashboardPeriod(button.dataset.period);
   } else if (action === "dashboard-filter") {
     if (
       taskController.applyReportFilter({
@@ -1135,13 +1147,7 @@ document.addEventListener("change", (event) => {
   if (administrationController.handleChange(event)) return;
   if (monitoringController.handleChange(event)) return;
   if (taskController.handleChange(event)) return;
-  if (event.target.id === "period") {
-    state.days = [1, 7, 30].includes(Number(event.target.value))
-      ? Number(event.target.value)
-      : 7;
-    render();
-    document.querySelector("#period")?.focus({ preventScroll: true });
-  }
+  if (event.target.id === "period") setDashboardPeriod(event.target.value);
 });
 
 document.addEventListener("submit", (event) => {

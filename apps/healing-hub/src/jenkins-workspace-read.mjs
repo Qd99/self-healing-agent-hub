@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
+import { stripVTControlCharacters } from "node:util";
 import {
   jenkinsBuildResults,
   maxJenkinsStages,
@@ -10,6 +11,7 @@ import {
   jenkinsWorkspace,
 } from "../../../packages/contract/src/validate.mjs";
 import { upstreamError } from "./bounded-json.mjs";
+import { isJenkinsInput } from "../../../packages/contract/src/jenkins-workspace.mjs";
 import { jenkinsJobUrl } from "./jenkins-source.mjs";
 import { HealingError } from "./console-store.mjs";
 
@@ -27,7 +29,8 @@ const windowTree = `builds[number,timestamp]{0,${limits.builds}}`;
 const reportTree = "totalCount,failCount,skipCount";
 const artifactsTree = `artifacts[fileName]{0,${limits.artifacts + 1}}`;
 const revisionTree = "SHA1,branch[name,SHA1]";
-const scmTree = `actions[_class,remoteUrls,lastBuiltRevision[${revisionTree}],buildsByBranchName[buildNumber,revision[${revisionTree}],marked[${revisionTree}]]]`;
+const scmFields = `remoteUrls,lastBuiltRevision[${revisionTree}],buildsByBranchName[buildNumber,revision[${revisionTree}],marked[${revisionTree}]]`;
+const inputFields = `parameters[_class,name,value]{0,${limits.parameters + 1}}`;
 const queueTree = `items[id,task[url],inQueueSince,blocked,buildable,stuck]{0,${limits.queue + 1}}`;
 const nodesTree = `computer[displayName,offline,temporarilyOffline,acceptingTasks,numExecutors,executors[idle,currentExecutable[number,url]]{0,${limits.slots + 1}}]{0,${limits.nodes + 1}}`;
 const windowTtlMs = 15_000;
@@ -71,6 +74,12 @@ function validatedQuery(operation, query) {
       selection.source = fields.source;
       delete fields.source;
     }
+  }
+  if (operation === "jenkinsBuildDetailRead" && fields.part === "logs" && Object.hasOwn(fields, "page")) {
+    const page = normalizedNumber(fields.page);
+    if (!page || page > limits.logPages) throw badQuery();
+    selection.page = page;
+    delete fields.page;
   }
   const keys = Object.keys(fields);
   if (operation === "jenkinsJobsRead" || operation === "jenkinsBuildsRead") {
@@ -298,13 +307,37 @@ function projectArtifacts(build, query) {
   return detailResult(query, state, { data: { names } });
 }
 
+function buildInputs(build) {
+  if (!Array.isArray(build.actions)) throw upstreamError();
+  const params = build.actions
+    .filter((action) => action?._class === "hudson.model.ParametersAction")
+    .flatMap((action) => {
+      if (!Array.isArray(action.parameters)) throw upstreamError();
+      return action.parameters;
+    });
+  // A clipped action may contain another value for an otherwise unique input.
+  if (params.length > limits.parameters) return { items: [], hidden: null };
+  const seen = new Set(), duplicates = new Set();
+  for (const param of params) {
+    if (seen.has(param?.name)) duplicates.add(param?.name);
+    seen.add(param?.name);
+  }
+  const items = [];
+  for (const param of params) {
+    const { name, value, _class } = param ?? {};
+    const expected = typeof value === "boolean" ? "hudson.model.BooleanParameterValue" : "hudson.model.StringParameterValue";
+    if (!duplicates.has(name) && _class === expected && isJenkinsInput(name, value)) items.push({ name, value });
+  }
+  return { items, hidden: params.length - items.length };
+}
+
 const logTextLimit = 65536;
 const stageFlowLimit = 3;
 const stripTags = (value) =>
   value
     .replace(/<span class="timestamp">[\s\S]*?<\/span>/g, "")
     .replace(/<span style="display: none">[\s\S]*?<\/span>/g, "")
-    .replace(/<[^>]*>/g, "")
+    .replace(/<[^<>]*>/g, "")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
     .replace(/\r\n?/g, "\n");
 function stageNodeId(stage) {
@@ -313,46 +346,62 @@ function stageNodeId(stage) {
   const match = /\/execution\/node\/(\d+)\/wfapi\/describe$/.exec(href);
   return match ? match[1] : null;
 }
-async function projectLogs(reader, jobUrl, buildUrl, query, stage) {
+function sanitizeLog(text, connection) {
+  const plain = stripVTControlCharacters(stripTags(text));
+  const clean = connection.redactCredentials ? connection.redactCredentials(plain) : plain;
+  return clean
+    .replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/g, "[REDACTED]")
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-)[\w-]{10,}/g, "[REDACTED]")
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
+    .replace(/(https?:\/\/[^\s?#]+)\?[^\s]*/gi, "$1?[REDACTED]")
+    .replace(/(?:authorization|cookie|api[_-]?key|password|passwd|token|secret|private[_-]?key|credential|access[_-]?key|signature)["']?\s*[:=][^\n]*/gi, "[REDACTED]")
+    .replace(/(?:\b(?:bearer|basic)\s+|--(?:password|token|secret|user)\s+|\b(?:docker|podman)\s+login\b|\bcurl\b[^\n]*?\s-u\s+)[^\n]+/gi, "[REDACTED]");
+}
+
+async function projectLogs(reader, connection, buildUrl, query, stage, stages) {
   const stageId = stageNodeId(stage);
   if (!stageId) return detailResult(query, "not-collected");
+  if (stageId !== query.stageId) throw staleSelection();
   let describe;
   try {
-    describe = await get(
-      reader,
-      `${jobUrl}${query.number}/execution/node/${stageId}/wfapi/describe`,
-    );
+    describe = await get(reader, buildUrl + "execution/node/" + stageId + "/wfapi/describe");
   } catch (error) {
     if (error.upstreamStatus === 404) return detailResult(query, "not-collected");
     throw error;
   }
-  const flows = Array.isArray(describe?.stageFlowNodes)
-    ? describe.stageFlowNodes.slice(0, stageFlowLimit)
-    : [];
-  let bytes = 0;
+  if (describe?.id != null && String(describe.id) !== stageId) throw staleSelection();
+  const flows = describe?.stageFlowNodes ?? [];
+  if (!Array.isArray(flows)) throw upstreamError();
+  const stageIds = new Set(stages.map(({ id }) => id));
+  if (flows.some((flow) => stageIds.has(String(flow?.id)))) throw staleSelection();
+  const page = query.page ?? 1;
+  const pages = Math.ceil(flows.length / stageFlowLimit);
+  if (pages > limits.logPages) throw upstreamError();
+  if (page > Math.max(1, pages)) throw staleSelection();
+  const range = pages > 1 ? { page, pages } : {};
   let truncated = false;
   const chunks = [];
-  for (const flow of flows) {
+  for (const flow of flows.slice((page - 1) * stageFlowLimit, page * stageFlowLimit)) {
     const id = normalizedNumber(flow?.id);
-    if (!id || !flow?.name) continue;
-    const descriptor = await get(
-      reader,
-      `${jobUrl}${query.number}/execution/node/${id}/wfapi/log`,
-    );
-    const text = typeof descriptor?.text === "string" ? descriptor.text : "";
+    if (!id || typeof flow?.name !== "string") throw upstreamError();
+    const descriptor = await get(reader, buildUrl + "execution/node/" + id + "/wfapi/log");
+    if (descriptor?.nodeId != null && normalizedNumber(descriptor.nodeId) !== id) throw staleSelection();
     if (descriptor?.hasMore === true) truncated = true;
-    if (!text) continue;
-    const cleaned = stripTags(text);
-    bytes += Buffer.byteLength(cleaned, "utf8");
-    if (bytes > logTextLimit) truncated = true;
-    chunks.push(`[${flow.name}]\n${cleaned}`);
-    if (bytes > logTextLimit) break;
+    if (!descriptor?.text) continue;
+    if (typeof descriptor.text !== "string") throw upstreamError();
+    const cleaned = sanitizeLog("[" + flow.name + "]\n" + descriptor.text, connection);
+    chunks.push(cleaned);
   }
-  const text = chunks.join("\n\n").slice(0, logTextLimit);
-  if (!text.trim()) return detailResult(query, "not-collected");
-  return detailResult(query, truncated ? "partial" : "ready", {
-    data: { text, truncated, bytes: Buffer.byteLength(text, "utf8") },
-  });
+  const output = chunks.join("\n\n");
+  if (!output.trim()) return { ...detailResult(query, "not-collected"), ...range };
+  const text = output.slice(0, logTextLimit);
+  truncated ||= text.length < output.length;
+  return {
+    ...detailResult(query, truncated ? "partial" : "ready", {
+      data: { text, truncated, bytes: Buffer.byteLength(text, "utf8") },
+    }),
+    ...range,
+  };
 }
 
 async function projectReport(reader, buildUrl, query) {
@@ -628,15 +677,18 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
           )?.timestampMs;
       if (foundTimestamp !== timestampMs) throw staleSelection();
       // The import SCM policy applies only to the configured Job.
-      if (part === "parameters" && !connection.verifiedScm)
+      if (part === "parameters" && !connection.verifiedScm && !connection.catalogEvidence)
         return detailResult(query, "not-collected");
       const buildUrl = `${jobUrl}${number}/`;
+      const actions = ["_class"];
+      if (connection.verifiedScm) actions.push(scmFields);
+      if (connection.catalogEvidence) actions.push(inputFields);
       const fields = [
         "number,timestamp",
         part === "artifacts"
           ? artifactsTree
           : part === "parameters"
-            ? scmTree
+            ? `actions[${actions.join(",")}]`
             : null,
       ];
       const build = await get(
@@ -654,19 +706,18 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
       if (part === "artifacts") return projectArtifacts(build, query);
       if (part === "parameters")
         return detailResult(query, "ready", {
-          metadata: { jobName, ...connection.verifiedScm(build, number) },
+          metadata: { jobName, branch: null, commitSha: null, ...connection.verifiedScm?.(build, number) },
+          data: connection.catalogEvidence ? buildInputs(build) : null,
         });
       const run = await get(reader, buildUrl + "wfapi/describe");
       const runNumber = normalizedNumber(run?.id);
       if (!runNumber) throw upstreamError();
-      const stage = projectStages(run).find((entry) => entry.id === stageId);
+      const stages = projectStages(run);
       const rawStage = Array.isArray(run.stages)
         ? run.stages.find((entry) => String(entry?.id) === stageId)
         : null;
-      if (runNumber !== number || !stage || !rawStage) throw staleSelection();
-      if (query.part === "logs")
-        return await projectLogs(reader, jobUrl, buildUrl, query, rawStage);
-      return detailResult(query, "not-collected");
+      if (runNumber !== number || !rawStage) throw staleSelection();
+      return await projectLogs(reader, connection, buildUrl, query, rawStage, stages);
     } catch (error) {
       return detailResult(query, failureState(error));
     }
@@ -687,6 +738,7 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
       throw staleSelection();
     const respond = (result) => ({
       ...binding,
+      ...(detail && connection.publicOrigin ? { publicOrigin: connection.publicOrigin } : {}),
       observedAt: new Date(clock()).toISOString(),
       ...result,
     });
@@ -741,7 +793,7 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
           if (!item) throw badQuery();
           await assertCurrentConnection(connection, query);
           if (jobName !== connection.jobName) {
-            if (detail && query.part === "logs")
+            if (detail && query.part === "logs" && !connection.catalogEvidence)
               return respond(detailResult(query, "forbidden"));
             target = {
               ...connection,
