@@ -163,10 +163,11 @@ function attentionGroups(entries) {
   return groups;
 }
 
-function buildGroup(members) {
+function buildGroup(members, expandedBuildTasks) {
   const latest = members[0];
   const source = jenkinsSource(latest);
-  return `<details class="home-build-group">
+  const open = expandedBuildTasks?.size && members.some(({ task }) => expandedBuildTasks.has(task.id));
+  return `<details class="home-build-group"${open ? " open" : ""}>
     <summary>
       <strong>Jenkins ${e(source.jobName)} #${source.buildNumber}</strong>
       <span class="home-failure-count">${members.length} 项失败</span>
@@ -217,7 +218,7 @@ export function renderWorkspaceAttention(newestFirst, state) {
         ? visible
             .map((group) =>
               group.length > 1
-                ? buildGroup(group)
+                ? buildGroup(group, state.expandedBuildTasks)
                 : attentionRow(group[0], state),
             )
             .join("")

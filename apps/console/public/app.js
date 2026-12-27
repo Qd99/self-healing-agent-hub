@@ -203,7 +203,10 @@ function render() {
       ? "collapsed"
       : "expanded";
   state.consoleUpdated = api.consoleUpdated;
-  app.innerHTML = renderShell(state);
+  const expandedBuildTasks = state.view === "overview"
+    ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
+    : null;
+  app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);

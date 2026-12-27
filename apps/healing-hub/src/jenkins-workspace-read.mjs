@@ -356,7 +356,7 @@ function sanitizeLog(text, connection) {
     .replace(/(?:\b(?:bearer|basic)\s+|--(?:password|token|secret|user)\s+|\b(?:docker|podman)\s+login\b|\bcurl\b[^\n]*?\s-u\s+)[^\n]+/gi, "[REDACTED]");
 }
 
-async function projectLogs(reader, connection, buildUrl, query, stage) {
+async function projectLogs(reader, connection, buildUrl, query, stage, stages) {
   const stageId = stageNodeId(stage);
   if (!stageId) return detailResult(query, "not-collected");
   if (stageId !== query.stageId) throw staleSelection();
@@ -370,6 +370,8 @@ async function projectLogs(reader, connection, buildUrl, query, stage) {
   if (describe?.id != null && String(describe.id) !== stageId) throw staleSelection();
   const flows = describe?.stageFlowNodes ?? [];
   if (!Array.isArray(flows)) throw upstreamError();
+  const stageIds = new Set(stages.map(({ id }) => id));
+  if (flows.some((flow) => stageIds.has(String(flow?.id)))) throw staleSelection();
   const page = query.page ?? 1;
   const pages = Math.ceil(flows.length / stageFlowLimit);
   if (pages > limits.logPages) throw upstreamError();
@@ -708,14 +710,12 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
       const run = await get(reader, buildUrl + "wfapi/describe");
       const runNumber = normalizedNumber(run?.id);
       if (!runNumber) throw upstreamError();
-      const stage = projectStages(run).find((entry) => entry.id === stageId);
+      const stages = projectStages(run);
       const rawStage = Array.isArray(run.stages)
         ? run.stages.find((entry) => String(entry?.id) === stageId)
         : null;
-      if (runNumber !== number || !stage || !rawStage) throw staleSelection();
-      if (query.part === "logs")
-        return await projectLogs(reader, connection, buildUrl, query, rawStage);
-      return detailResult(query, "not-collected");
+      if (runNumber !== number || !rawStage) throw staleSelection();
+      return await projectLogs(reader, connection, buildUrl, query, rawStage, stages);
     } catch (error) {
       return detailResult(query, failureState(error));
     }

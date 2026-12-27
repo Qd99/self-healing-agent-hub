@@ -208,7 +208,7 @@ test("group headers and member actions escape snapshot text", () => {
 test("the dashboard action and period select update the same reports and restore focus", async (t) => {
   const listeners = new Map();
   const node = { addEventListener() {} };
-  const app = { ...node };
+  const app = { ...node, querySelectorAll: () => [] };
   const period = { focus: t.mock.fn() };
   const globals = {
     location: { hash: "#overview", search: "" },
@@ -292,4 +292,20 @@ test("the dashboard action and period select update the same reports and restore
   select("90");
   assert.equal(app.innerHTML, initial);
   assert.equal(requests.mock.callCount(), 1);
+});
+
+test("a refreshed dashboard restores only the group with a previously expanded task", () => {
+  const tasks = [failure("new", 2), failure("old", 5), failure("other", 6, 1371), failure("different", 8, 1371)];
+  function refreshed(ids) {
+    return attention(renderStudioDashboard({
+      mode: "live", presentation: "v20", days: 7, overviewTab: "focus",
+      expandedBuildTasks: new Set(ids),
+      snapshot: { generatedAt: ago(0), project, tasks },
+    }));
+  }
+  const html = refreshed(["old"]);
+  assert.equal(html.match(/<details[^>]* open>/g)?.length, 1);
+  assert.match(html, /<details[^>]* open>\s*<summary>\s*<strong>Jenkins project\/main #1373/);
+  assert.doesNotMatch(refreshed(["gone"]), /<details[^>]* open>/);
+  assert.doesNotMatch(refreshed([]), /<details[^>]* open>/);
 });

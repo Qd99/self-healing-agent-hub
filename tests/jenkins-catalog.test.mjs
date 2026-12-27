@@ -653,7 +653,7 @@ test("catalog membership alone never grants raw logs, including cold reads", asy
   assert.deepEqual(report.data, { totalCount: 2, failCount: 1, skipCount: 0 });
 });
 
-function evidenceFixture({ onRead, steps = 4, report = 404 } = {}) {
+function evidenceFixture({ onRead, steps = 4, report = 404, conflictingStage = false } = {}) {
   const calls = [];
   const hub = fixture((url, options) => {
     const { pathname, searchParams } = new URL(url);
@@ -680,8 +680,11 @@ function evidenceFixture({ onRead, steps = 4, report = 404 } = {}) {
     }
     if (path === "7/testReport/api/json") return new Response(null, { status: report });
     if (path === "7/wfapi/describe") return Response.json({
-      id: "7", stages: [{ id: "3", name: "Gate", durationMillis: 123, status: "SUCCESS",
-        _links: { self: { href: "/execution/node/3/wfapi/describe" } } }],
+      id: "7", stages: [
+        { id: "3", name: "Gate", durationMillis: 123, status: "SUCCESS",
+          _links: { self: { href: "/execution/node/3/wfapi/describe" } } },
+        { id: conflictingStage ? "6" : "20", name: "Publish", durationMillis: 100, status: "SUCCESS" },
+      ],
     });
     if (path === "7/execution/node/3/wfapi/describe") return Response.json({
       id: "3", stageFlowNodes: Array.from({ length: steps }, (_, i) => ({ id: i + 4, name: "Shell" })),
@@ -703,6 +706,13 @@ function evidenceFixture({ onRead, steps = 4, report = 404 } = {}) {
   }
   return { ...hub, select, calls };
 }
+
+test("reject another stage masquerading as a flow before reading any of its logs", async () => {
+  const { read, select, calls } = evidenceFixture({ conflictingStage: true });
+  const query = { ...await select(), part: "logs", stageId: "3" };
+  await assert.rejects(read(detail, query), { status: 409 });
+  assert.equal(calls.some(({ path }) => path.endsWith("/wfapi/log")), false);
+});
 
 test("opt-in catalog logs stay bound, sanitized and paged under one read budget", async () => {
   const { select, read, calls } = evidenceFixture();

@@ -113,9 +113,9 @@ function upstream({ path, tree }) {
   if (path === jobPath + "41/api/json") return Response.json(buildData(41));
   if (path === jobPath + "42/wfapi/describe") return Response.json(runs[2]);
   if (path === jobPath + "42/execution/node/7/wfapi/describe")
-    return Response.json({ stageFlowNodes: [{ id: "9", name: "Shell Script" }] });
-  if (path === jobPath + "42/execution/node/9/wfapi/log")
-    return Response.json({ nodeId: "9", length: 5, hasMore: false, text: '<span class="timestamp">x</span>hello' });
+    return Response.json({ stageFlowNodes: [{ id: "8", name: "Shell Script" }] });
+  if (path === jobPath + "42/execution/node/8/wfapi/log")
+    return Response.json({ nodeId: "8", length: 5, hasMore: false, text: '<span class="timestamp">x</span>hello' });
   if (path === jobPath + "41/wfapi/describe") return Response.json(runs[0]);
   if (path === jobPath + "42/testReport/api/json")
     return Response.json({
@@ -380,7 +380,7 @@ test("an empty build window needs no stage feed and stage denial preserves visib
 });
 
 for (const [part, extraPaths, expectedState, expectedData] of [
-  ["logs", ["wfapi/describe", "execution/node/7/wfapi/describe", "execution/node/9/wfapi/log"], "ready",
+  ["logs", ["wfapi/describe", "execution/node/7/wfapi/describe", "execution/node/8/wfapi/log"], "ready",
     { text: "[Shell Script]\nhello", truncated: false, bytes: 20 }],
   [
     "report",
@@ -1160,7 +1160,7 @@ test("HTTP step pages and logs keep the selected stage, suppress credentials and
     jenkins,
     respond(call) {
       if (call.path.endsWith("/node/7/wfapi/describe"))
-        return Response.json({ id: 7, stageFlowNodes: [9, 10, 11, 12].map((id) => ({ id, name: "Run" })) });
+        return Response.json({ id: 7, stageFlowNodes: [8, 10, 11, 12].map((id) => ({ id, name: "Run" })) });
       if (call.path.endsWith("/wfapi/log"))
         return Response.json({
           nodeId: mismatch ? "99" : "12",
