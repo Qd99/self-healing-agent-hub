@@ -112,6 +112,7 @@ function harness(fetch, { realTasks = false } = {}) {
     createCollabController: () => ({ ...controller(), sync() {} }),
     createWorkspace97Controller: () => ({ ...controller(), sync: async () => {} }),
     createRnd98Controller: () => ({ ...controller(), sync: async () => {} }),
+    createOps99Controller: () => ({ ...controller(), sync: async () => {} }),
     createMonitoringController: controller,
     createCiController,
     createJenkinsWorkspaceController,

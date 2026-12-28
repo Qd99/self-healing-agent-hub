@@ -18,8 +18,8 @@ import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
 import { renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
 import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
+import { renderActivity99, renderEngines99, renderHealing99, renderMetrics99 } from "./ops99-views.js";
 import {
-  renderActivityPage,
   renderRulesPage,
   renderRoutingDetail,
 } from "./administration-views.js";
@@ -156,15 +156,15 @@ function renderPage(s) {
     trace: renderTrace98,
     tests: renderTests98,
     delivery: renderDelivery98,
-    metrics:renderWorkbenchPage,
-    healing: renderHealingPage,
+    metrics: renderMetrics99,
+    healing: (s) => renderHealing99(s, renderHealingPage),
     knowledge:renderWorkbenchPage,
     radar:renderWorkbenchPage,
     tasks: renderTasks97,
-    engines,
+    engines: (s) => renderEngines99(s, engines),
     rules: renderRulesPage,
     safety,
-    activity: renderActivityPage,
+    activity: renderActivity99,
     monitoring: renderMonitoringPage,
     settings: renderConnectionSettings,
     rooms: renderRoomsPage,

@@ -316,6 +316,7 @@ export function createApiClient({
     superagentPostMessage: (roomId, body) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { method: "POST", body, acceptSnapshot: () => false }),
     superagentAgents: () => request("/api/healing/superagent/agents", { acceptSnapshot: () => false }),
     superagentRuns: () => request("/api/healing/superagent/runs", { acceptSnapshot: () => false }),
+    superagentCreateRun: (body) => request("/api/healing/superagent/runs", { method: "POST", body, acceptSnapshot: () => false }),
     superagentEvents: (since = 0) => request(`/api/healing/superagent/events?since=${since}`, { acceptSnapshot: () => false }),
     superagentPairingCode: (body) => request("/api/healing/superagent/pairing-codes", { method: "POST", body, acceptSnapshot: () => false }),
     superagentRevokeRuntime: (id) => request(`/api/healing/superagent/runtimes/${encodeURIComponent(id)}/revoke`, { method: "POST", body: {}, acceptSnapshot: () => false }),
