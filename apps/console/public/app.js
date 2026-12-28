@@ -51,6 +51,19 @@ const readSidebar = () => {
     return false;
   }
 };
+const readSidebarWidth = () => {
+  try {
+    const width = Number(localStorage.getItem("heal-sidebar-width"));
+    return width >= 160 && width <= 360 ? width : 200;
+  } catch {
+    return 200;
+  }
+};
+// Chat focus (#113): rooms/dm auto-collapse the main nav to an icon rail;
+// every module stays one click away, the toggle expands it back.
+const chatFocusView = () => state.view === "rooms" || state.view === "dm";
+const sidebarEffectivelyCollapsed = () =>
+  state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
 const state = {
@@ -89,6 +102,8 @@ const state = {
   reconciliationSuccess: "",
   mobileNav: false,
   sidebarCollapsed: readSidebar(),
+  sidebarWidth: readSidebarWidth(),
+  navExpandedInChat: false,
   approvalTaskId: "",
   approvalNodeId: "",
   approvalTab: "flow",
@@ -210,10 +225,18 @@ function render() {
   monitoringController.reconcile();
   document.documentElement.dataset.theme = state.theme;
   document.documentElement.dataset.view = state.view;
-  document.documentElement.dataset.sidebar =
-    state.sidebarCollapsed && !mobileViewport.matches
-      ? "collapsed"
-      : "expanded";
+  if (!chatFocusView()) state.navExpandedInChat = false;
+  const navCollapsed = sidebarEffectivelyCollapsed() && !mobileViewport.matches;
+  document.documentElement.dataset.sidebar = navCollapsed
+    ? "collapsed"
+    : "expanded";
+  if (mobileViewport.matches)
+    document.documentElement.style.removeProperty("--sidebar");
+  else
+    document.documentElement.style.setProperty(
+      "--sidebar",
+      navCollapsed ? "64px" : `${state.sidebarWidth}px`,
+    );
   state.consoleUpdated = api.consoleUpdated;
   const expandedBuildTasks = state.view === "overview"
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
@@ -799,6 +822,14 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "sidebar-toggle") {
+    if (chatFocusView() && !state.sidebarCollapsed) {
+      state.navExpandedInChat = !state.navExpandedInChat;
+      render();
+      document
+        .querySelector('[data-action="sidebar-toggle"]')
+        ?.focus({ preventScroll: true });
+      return;
+    }
     state.sidebarCollapsed = !state.sidebarCollapsed;
     try {
       localStorage.setItem(
@@ -1489,6 +1520,64 @@ for (const dialog of [detailDialog, createDialog, bulkDialog])
     )
       dialog.close();
   });
+// Drag the sidebar edge to resize; dragging narrow collapses to the icon
+// rail, double-click toggles. Width persists across sessions.
+document.addEventListener("pointerdown", (event) => {
+  const handle = event.target.closest?.("[data-sidebar-resize]");
+  if (!handle || mobileViewport.matches) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startWidth = sidebarEffectivelyCollapsed() ? 64 : state.sidebarWidth;
+  let moved = false;
+  document.body.classList.add("sidebar-resizing");
+  const move = (e) => {
+    const width = Math.round(startWidth + e.clientX - startX);
+    if (Math.abs(e.clientX - startX) > 3) moved = true;
+    if (width < 132) {
+      document.documentElement.dataset.sidebar = "collapsed";
+      document.documentElement.style.setProperty("--sidebar", "64px");
+    } else {
+      state.sidebarWidth = Math.min(360, Math.max(160, width));
+      document.documentElement.dataset.sidebar = "expanded";
+      document.documentElement.style.setProperty(
+        "--sidebar",
+        `${state.sidebarWidth}px`,
+      );
+    }
+  };
+  const up = (e) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    document.body.classList.remove("sidebar-resizing");
+    if (!moved) return;
+    const width = Math.round(startWidth + e.clientX - startX);
+    state.sidebarCollapsed = width < 132;
+    if (chatFocusView()) state.navExpandedInChat = !state.sidebarCollapsed;
+    try {
+      localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
+      localStorage.setItem(
+        "heal-sidebar-collapsed",
+        state.sidebarCollapsed ? "1" : "0",
+      );
+    } catch {}
+    render();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
+document.addEventListener("dblclick", (event) => {
+  if (!event.target.closest?.("[data-sidebar-resize]")) return;
+  if (chatFocusView() && !state.sidebarCollapsed)
+    state.navExpandedInChat = !state.navExpandedInChat;
+  else state.sidebarCollapsed = !state.sidebarCollapsed;
+  try {
+    localStorage.setItem(
+      "heal-sidebar-collapsed",
+      state.sidebarCollapsed ? "1" : "0",
+    );
+  } catch {}
+  render();
+});
 mobileViewport.addEventListener("change", () => {
   if (!mobileViewport.matches) state.mobileNav = false;
   render();

@@ -317,6 +317,32 @@ body::before {
   gap: 8px;
   margin-inline: 3px;
 }
+/* #113: drag to resize (160-360px, narrower collapses), dblclick toggles. */
+.sidebar-resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 45;
+}
+.sidebar-resize:hover,
+body.sidebar-resizing .sidebar-resize {
+  background: color-mix(in srgb, var(--blue) 35%, transparent);
+}
+body.sidebar-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.sidebar-resizing .sidebar,
+body.sidebar-resizing .shell {
+  transition: none;
+}
+@media (max-width: 650px) {
+  .sidebar-resize { display: none; }
+}
 body.nav-overlay-open {
   overflow: hidden;
 }

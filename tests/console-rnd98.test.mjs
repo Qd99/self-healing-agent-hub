@@ -95,9 +95,9 @@ test("jenkins summary, failure groups, log + legacy workspace", () => {
 test("readable type + thumb rules in CSS", async () => {
   const css = await readFile(
     new URL("../apps/console/public/rnd98.css", import.meta.url), "utf8");
-  assert.match(css, /\.r98-page \{[^}]*font-size: 16px; line-height: 1\.7/);
+  assert.match(css, /\.r98-page \{[^}]*font-size: 13\.5px; line-height: 1\.55/);
   assert.doesNotMatch(css, /font-weight: (?!400|600)/);
-  assert.match(css, /\.r98-chip \{[^}]*min-height: 48px/);
+  assert.match(css, /@media \(max-width: 900px\) \{[\s\S]*\.r98-chip \{ min-height: 44px/);
   assert.match(css, /\.r98-mobilebar button \{[^}]*min-height: 56px/);
   assert.match(css, /\.r98-drawer \{ position: fixed; inset: 0/);
   assert.match(css, /@media \(max-width: 900px\)/);

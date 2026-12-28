@@ -9,7 +9,7 @@ import { renderRequirements } from "./workbench-requirements.js";
 import { initialWorkbench, workbenchScope } from "./workbench-model.js";
 import {
   approvalHistory, blockedList, blockedReason, decisionSummary, displayStatus,
-  pendingApprovals, priorityLabel, priorityQueue, recentActivity, requirementTree,
+  overviewStats, pendingApprovals, priorityLabel, priorityQueue, recentActivity, requirementTree,
   statusLabel97,
 } from "./workspace97-model.js";
 
@@ -59,11 +59,45 @@ function ringsAndCost(s) {
   </section>`;
 }
 
+function overviewReports(s) {
+  const st = overviewStats(s.snapshot, s.collab);
+  const maxDay = Math.max(1, ...st.days.map((d) => d.total));
+  const bars = st.days.map((d) => `<div class="ws97-day" title="${e(d.key)} 共 ${d.total} · 完成 ${d.completed} · 失败 ${d.failed}${d.successRate == null ? "" : ` · 成功率 ${d.successRate}%`}">
+      <span class="ws97-day-bars"><i class="is-ok" style="height:${Math.round((d.completed / maxDay) * 100)}%"></i><i class="is-bad" style="height:${Math.round((d.failed / maxDay) * 100)}%"></i><i class="is-rest" style="height:${Math.round(((d.total - d.completed - d.failed) / maxDay) * 100)}%"></i></span>
+      <b>${d.total}</b><small>${e(d.label)}</small>
+      <small>${d.successRate == null ? "—" : `${d.successRate}%`}</small></div>`).join("");
+  const dist = (rows, total, emptyText) => rows.length
+    ? rows.map((r) => `<div class="ws97-ring"><span>${e(r.label)}</span>
+        <span class="ws97-bar" role="img" aria-label="${e(r.label)} ${r.count}"><i style="width:${total ? Math.round((r.count / total) * 100) : 0}%"></i></span>
+        <b>${r.count}</b></div>`).join("")
+    : empty(emptyText);
+  const maxCost = Math.max(0, ...st.costRanking.map((r) => r.cost));
+  const costs = st.costRanking.length
+    ? st.costRanking.map((r) => `<div class="ws97-ring"><span title="${e(r.label)}">${e(r.label)}</span>
+        <span class="ws97-bar" role="img" aria-label="${e(r.label)} ${r.cost}"><i style="width:${maxCost ? Math.round((r.cost / maxCost) * 100) : 0}%"></i></span>
+        <b>$${r.cost.toFixed(2)}</b></div>`).join("")
+    : empty("暂无成本数据", st.costKnown ? "Agent/任务产生费用后排行" : "待后端：成本聚合接口未提供");
+  const statusRows = Object.entries(st.statusCounts)
+    .map(([label, count]) => ({ label: statusLabel97(label), count }))
+    .sort((a, b) => b.count - a.count);
+  return `<div class="ws97-grid">
+    <section class="ws97-card" aria-label="近7天任务趋势"><h2>近 7 天任务量 / 成功率</h2>
+      <div class="ws97-days">${bars}</div>
+      <p class="ws97-hint">近 7 天共 ${st.week.total} 项 · 完成 ${st.week.completed} · 失败 ${st.week.failed} · 成功率 ${st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`}（按快照创建时间统计；长周期趋势待后端聚合接口）</p></section>
+    <section class="ws97-card" aria-label="状态与失败分布"><h2>状态分布</h2>
+      ${dist(statusRows, st.total, "暂无任务")}
+      <h3>失败分布（共 ${st.failureTotal}）</h3>
+      ${dist(st.failures, st.failureTotal, "无失败")}</section>
+  </div>
+  <section class="ws97-card" aria-label="成本排行"><h2>成本排行</h2>${costs}
+    <p class="ws97-hint">Agent 累计与单任务成本合并排行；按模型/按日成本拆分待后端。</p></section>`;
+}
+
 export function renderOverview97(s) {
   if (!s.snapshot) return empty("尚未连接管理服务", "连接后显示决策行与阻塞清单");
   const blocked = blockedList(s.snapshot);
   const queue = priorityQueue(s.snapshot);
-  const activity = recentActivity(s.snapshot);
+  const activity = recentActivity(s.snapshot, 10);
   const row = (item, extra) => `<div class="ws97-row">${taskBtn(item,
     `<span class="ws97-row-title">${e(item.title)}</span><small>${e(item.task.id)} · ${e(priorityLabel(item.task.priority))}优先级 · ${e(statusLabel97(displayStatus(item)))}</small>`)}
     <span class="ws97-row-side">${extra}</span></div>`;
@@ -78,6 +112,7 @@ export function renderOverview97(s) {
         ${queue.length ? queue.map((t) => row(t, time(t.task.metadata?.createdAt))).join("")
           : empty("队列为空", "待审批/运行/排队任务按优先级排在这里")}</section>
     </div>
+    ${overviewReports(s)}
     ${ringsAndCost(s)}
     <section class="ws97-card" aria-label="最近活动"><h2>最近活动</h2>
       ${activity.length ? activity.map((a) => `<div class="ws97-row"><span class="ws97-row-main is-static">
@@ -163,7 +198,6 @@ export function renderTasks97(s) {
   const cancelPlan = planBulkAction(s.snapshot, { type: "cancel", ids: [...selected] });
   const retryPlan = planBulkAction(s.snapshot, { type: "retry", ids: [...selected] });
   return `<div class="ws97-page tl-workspace">
-    ${decisionLine(s)}
     <div class="ws97-toolbar" role="group" aria-label="按状态筛选">
       ${tabs.map(([v, label]) => `<button type="button" class="ws97-chip ${filters.status === v ? "is-on" : ""}"
         data-action="task-status-tab" data-status="${v}" aria-pressed="${filters.status === v}">${label} ${list.counts[v] || 0}</button>`).join("")}
@@ -256,7 +290,6 @@ export function renderRequirements97(s) {
   const ws = s.workspace97 || {};
   const convertItem = items.find((i) => i.number === ws.convertNumber);
   return `<div class="ws97-page">
-    ${decisionLine(s)}
     ${approvalEntry(s)}
     <section class="ws97-card" aria-label="需求拆解">
       <div class="ws97-card-head"><h2>需求（按优先级）</h2>
