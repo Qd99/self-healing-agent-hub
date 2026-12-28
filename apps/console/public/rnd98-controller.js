@@ -77,7 +77,6 @@ export function createRnd98Controller({ state, api, render, toast, runMutation, 
       r.deliveryOp = button.dataset.op || "promote";
       r.deliveryNote = "";
     } else if (action === "rnd98-delivery-cancel") r.deliveryConfirm = "";
-    else if (action === "rnd98-log") r.logOpen = !r.logOpen;
     render();
     return true;
   }

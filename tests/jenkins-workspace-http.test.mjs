@@ -404,6 +404,7 @@ for (const [part, extraPaths, expectedState, expectedData] of [
       timestampMs: timestamp,
       stageId: options.stageId ?? null,
       part,
+      ...(part === "logs" ? { stageFinished: true } : {}),
       metadata:
         part === "parameters"
           ? { jobName, branch: "origin/main", commitSha: commit }
@@ -489,6 +490,26 @@ test("detail verifies the current project, source, recent window, timestamp and 
   jenkins.baseUrl = "https://new-ci.example/jenkins/";
   assert.equal((await hub.get(hub.detail("report"))).status, 409);
   assert.deepEqual(hub.calls, []);
+});
+
+test("log samples carry known active or terminal stage status through the existing bounded read", async (t) => {
+  let observed = "IN_PROGRESS";
+  const hub = await connected(t, { respond(call) {
+    if (call.path === jobPath + "42/wfapi/describe")
+      return Response.json({ id: "42", stages: [stage("7", "Build", observed)] });
+    return upstream(call);
+  } });
+  const sample = () => selected(hub, "logs", { stageId: "7" });
+  assert.equal((await sample()).stageFinished, false);
+  observed = "FAILED";
+  assert.equal((await sample()).stageFinished, true);
+  observed = "UNKNOWN";
+  assert.equal(Object.hasOwn(await sample(), "stageFinished"), false);
+  const report = await selected(hub, "report");
+  for (const validate of [validateExisting, browser.validateExisting]) {
+    assert.throws(() => validate("jenkinsBuildDetailRead", { ...report, stageFinished: true }),
+      { code: "INVALID_RESPONSE" });
+  }
 });
 
 test("list anchors detail windows for 15 seconds and credential rotation fences cached windows", async (t) => {

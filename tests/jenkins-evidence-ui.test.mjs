@@ -155,7 +155,7 @@ async function workspace() {
     return button;
   };
   return {
-    click, last: () => requests.at(-1), html: () => panel(renderJenkinsBuildWorkspace(state)),
+    state, controller, requests, click, last: () => requests.at(-1), html: () => panel(renderJenkinsBuildWorkspace(state)),
     page: (n) => click("jenkins-log-page", { page: String(n) }),
     tab: (tab) => click("jenkins-detail-tab", { tab }),
     stage: (stage) => click("jenkins-select-stage", { number: "100", timestamp: "1000", stage }),
@@ -266,4 +266,58 @@ test("the parameter limit explains omitted values without inventing an exact cou
   assert.match(html, /参数数量超出读取上限/);
   assert.doesNotMatch(html, /已隐藏|没有可展示的参数/);
   link(html, "parameters/");
+});
+
+test("sampled log follow tracks the newest group without overlapping reads and stops at completion", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = await workspace();
+  h.last().reply({ ...group(1, "old group"), stageFinished: false });
+  await settle();
+  assert.match(h.html(), /data-action="jenkins-log-follow"/);
+  h.click("jenkins-log-follow");
+  assert.equal(h.last().query.page, 3);
+  h.last().reply({ ...group(3, "line A"), stageFinished: false });
+  await settle();
+  assert.match(h.html(), /暂停跟随/);
+  t.mock.timers.tick(5000);
+  const pending = h.last();
+  t.mock.timers.tick(30000);
+  assert.equal(h.last(), pending);
+  assert.match(h.html(), /line A/);
+  pending.reply({ ...group(3, "line A"), pages: 4, stageFinished: true });
+  await settle();
+  assert.equal(h.last().query.page, 4);
+  h.last().reply({ ...group(4, "line B"), pages: 4, stageFinished: true });
+  await settle();
+  assert.match(h.html(), /阶段已结束/);
+  assert.match(h.html(), /line B/);
+  assert.doesNotMatch(h.html(), /line A|暂停跟随/);
+  const count = h.requests.length;
+  t.mock.timers.tick(20000);
+  assert.equal(h.requests.length, count);
+});
+
+test("changing stage, tab, route or pausing discards a late log sample", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const change of ["stage", "tab", "route", "pause"]) {
+    const h = await workspace();
+    h.last().reply({ ...group(1, "base"), stageFinished: false });
+    await settle();
+    h.click("jenkins-log-follow");
+    const pending = h.last();
+    if (change === "stage") h.stage("7");
+    if (change === "tab") h.click("jenkins-workspace-tab", { tab: "queue" });
+    if (change === "route") {
+      h.state.view = "overview";
+      h.controller.sync();
+    }
+    if (change === "pause") h.click("jenkins-log-follow");
+    assert.ok(pending.signal.aborted, change);
+    pending.reply({ ...group(3, "obsolete fixture line"), stageFinished: false });
+    await settle();
+    const count = h.requests.length;
+    t.mock.timers.tick(10000);
+    assert.equal(count, h.requests.length, change);
+    assert.ok(!JSON.stringify(h.state.jenkinsWorkspace).includes("obsolete fixture line"), change);
+  }
 });

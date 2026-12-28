@@ -7,7 +7,7 @@ import { currentTracePipeline } from "./trace-pipelines.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { renderDeliveryPage } from "./delivery-views.js";
 import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
-import { buildStatus, canImportJenkinsBuild, sameBuild, stageStatus } from "./jenkins-workspace-model.js";
+import { sameBuild } from "./jenkins-workspace-model.js";
 import { deliveryLabels } from "./v20/shared/delivery-model.js";
 import {
   TRACE_KINDS, deliveryGate, deliveryRows, failureGroups,
@@ -215,57 +215,25 @@ export function renderDelivery98(s) {
 /* ---------------- Jenkins ---------------- */
 
 export function renderJenkins98(s) {
-  const r = rnd(s);
   const work = s.jenkinsWorkspace;
-  const builds = work?.builds?.items || [];
+  const feed = work?.builds;
+  const builds = feed?.items || [];
   const summary = jenkinsSummary(builds);
+  const selected = builds.find((build) => sameBuild(build, work?.selection)) || builds[0];
+  const stage = selected?.stages.find((item) => item.id === work?.selection?.stageId) || selected?.stages[0];
   const groups = jenkinsFailureGroups(builds);
-  const selected = builds.find((b) => sameBuild(b, work?.selection)) || builds[0];
-  const detail = work?.detail;
-  const logText = r.logOpen && ["ready", "partial"].includes(detail?.state)
-    ? detail.data?.text : "";
-  const buildsBody = s.mode === "demo" ? empty("演示模式不读取 Jenkins")
-    : !work || work.builds?.state === "loading" ? empty("正在读取…")
-    : work.builds?.state === "unconfigured" ? empty("未配置 Jenkins 来源")
-    : builds.length ? builds.slice(0, 15).map((build) => {
-        const st = buildStatus(build);
-        return `<button type="button" class="r98-row ${selected === build ? "is-on" : ""}"
-          data-action="jenkins-select-build"
-          data-number="${build.number}" data-timestamp="${build.timestampMs}">
-          <span class="r98-row-name">#${build.number}</span>${status(st.label,
-            st.tone === "error" ? "bad" : st.tone === "success" ? "ok" : "")}</button>`;
-      }).join("")
-    : empty("暂无构建记录");
-  return `<div class="r98-page">
-    <section class="r98-card"><h2>${e(work?.job?.jobName || work?.builds?.jobName || "Jenkins")}</h2>
-      <p class="r98-big">${summary.success}/${summary.total}<small> 成功 · 失败 ${summary.failure} · 运行中 ${summary.running}</small></p>
-      ${buildsBody}
-      ${groups.length ? `<h3>失败分组</h3>${groups.map((g) =>
-        `<p class="r98-line"><span>${e(g.key)}</span>${status(`${g.count} 次`, "bad")}</p>`).join("")}` : ""}
-    </section>
-    ${selected && builds.length ? `<section class="r98-card"><h2>构建 #${selected.number}</h2>
-      ${(selected.stages || []).map((stage) => {
-        const st = stageStatus(stage);
-        return `<p class="r98-line"><span>${e(stage.name)}</span>${status(st.label,
-          st.tone === "error" ? "bad" : st.tone === "success" ? "ok" : "")}</p>`;
-      }).join("") || empty("该构建没有阶段记录")}
-      <div class="r98-actions">
-        <button type="button" class="r98-btn" data-action="rnd98-log">
-          ${r.logOpen ? "收起日志" : "查看日志"}</button>
-        <button type="button" class="r98-btn" data-action="ci-import-open"
-          ${canImportJenkinsBuild(s) ? "" : "disabled"}>导入失败构建</button>
-        <button type="button" class="r98-btn" data-action="jenkins-open-trace"
-          data-job="${e(work?.builds?.jobName || "")}" data-build="${selected.number}">全链路</button>
-      </div>
-      ${r.logOpen ? (logText
-        ? `<pre class="r98-json" tabindex="0">${e(logText)}</pre>`
-        : empty(detail?.state === "loading" ? "正在读取日志…" : "日志未采集或无权查看，完整日志见旧视图")) : ""}
-    </section>` : ""}
-    ${more("触发构建（待后端）", `<p>现有接口只有只读构建/日志与失败构建导入
-      （integrations/jenkins/builds），没有触发构建接口。需要：POST 触发构建
-      （参数校验、权限、幂等键、队列回执）后在此接通，不做假按钮。</p>`)}
-    ${more("完整 Jenkins 工作区（旧视图）", renderJenkinsWorkspace(s))}
+  const overview = s.mode !== "demo" && (work?.tab === "overview" || work?.tab === "history") &&
+    ["ready", "partial", "stale"].includes(feed?.state) && builds.length > 0;
+  return `<div class="r98-page" aria-label="完整 Jenkins 工作区">
+    ${s.mode === "demo" ? empty("演示模式不读取 Jenkins") : ""}
+    ${overview ? `<section class="r98-card jk-overview-summary" aria-label="当前构建窗口">
+      <div><h2>${e(feed.jobName || "当前流水线")}</h2>
+        <p>${feed.state === "stale" ? "上次读取 · " : ""}最近 ${summary.total} 次构建 · 成功 ${summary.success} · 失败 ${summary.failure} · 运行中 ${summary.running}</p>
+        ${groups.length ? `<p>失败分组 · ${groups.map((g) => `${e(g.key)} ${g.count} 次`).join(" · ")}</p>` : ""}
+      </div>${stage && work.selection ? `<button type="button" class="r98-btn" data-action="jenkins-stage-log"
+        data-number="${selected.number}" data-timestamp="${selected.timestampMs}" data-stage="${e(stage.id)}">构建 #${selected.number} · 查看日志</button>` :
+        selected ? `<span>构建 #${selected.number} · 选择阶段后查看日志</span>` : ""}</section>` : ""}
+    ${renderJenkinsWorkspace(s)}
     ${mobileBar([["刷新", "refresh"], ["全链路", "navigate", 'data-view="trace"']])}
   </div>`;
 }
-
