@@ -7,6 +7,7 @@ import { snapshot } from "../apps/console/test/helpers/snapshot.mjs";
 
 const prototypeGroups = [
   ["工作区", ["overview", "tasks", "requirements"]],
+  ["协作", ["rooms", "agents", "dm"]],
   ["研发", ["trace", "tests", "delivery", "jenkins"]],
   ["运维", ["metrics", "healing", "engines", "activity"]],
   ["其他", ["knowledge", "radar"]],

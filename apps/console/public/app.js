@@ -6,6 +6,7 @@ import { createTaskController } from "./task-controller.js";
 import { createAdministrationController } from "./administration-controller.js";
 import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
+import { createCollabController } from "./collab-controller.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
 import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
@@ -139,6 +140,7 @@ const workbenchController = createWorkbenchController({
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
+const collabController = createCollabController({ state, api, render, toast, go });
 app.addEventListener("toggle", workbenchController.handleToggle, true);
 for (const type of ["pointerdown", "compositionstart"])
   app.addEventListener(type, jenkinsController.holdPicker, true);
@@ -340,6 +342,7 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);
   void tracePipelines.sync(manualRefresh);
   jenkinsController.sync(manualRefresh);
+  collabController.sync();
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -754,6 +757,7 @@ document.addEventListener("click", (event) => {
   if (taskController.handleClick(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
+  if (collabController.handleClick(event, button)) return;
   if (!button || button.disabled) return;
   if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
     const { job, build } = button.dataset;
@@ -1152,6 +1156,7 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (collabController.handleSubmit(event)) return;
   if(workbenchController.handleSubmit(event))return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();
