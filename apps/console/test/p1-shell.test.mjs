@@ -134,7 +134,7 @@ test("losing a session clears the dialog without discarding the task deep link",
   assert.ok(dialog.open);
   expired = true;
   await root.fire("click", {
-    closest: () => ({ dataset: { action: "refresh" } }),
+    closest: (selector) => selector === "[data-action]" ? { dataset: { action: "refresh" } } : null,
   });
   assert.equal(dialog.open, false);
   assert.equal(dialog.innerHTML, "");
