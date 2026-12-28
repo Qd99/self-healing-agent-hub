@@ -12,7 +12,7 @@ function runRecord(snapshot, row, jenkins, proof) {
       sourceFingerprint && sourceFingerprint === source.sourceFingerprint &&
       build && builds?.some((b) => b.number === build.number && b.timestampMs === build.timestampMs)) {
     const result = build.building ? "运行中" : build.result || "结果未知";
-    return { title: "Jenkins Run 详情", summary: proof.relation, target: "#" + build.number + " · " + result,
+    return { title: "Jenkins Run 详情", summary: proof.relation, target: "Jenkins #" + build.number + " · " + result,
       body: facts([["所选 Jenkins Run", jobName + " #" + build.number], ["构建结果", result],
         ["构建时间（毫秒）", build.timestampMs], ["来源指纹", sourceFingerprint], ["SCM 修订", proof.revision],
         ["当前候选 Head", row?.target.headCommitSha], ["候选关联", proof.relation],

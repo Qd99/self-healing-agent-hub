@@ -32,8 +32,8 @@ const openProof = (id, label) =>
 function pipeline(row, revision, app, proof, links) {
   const ciState = row?.ci.state;
   const nodes = [
-    ["GitPullRequest", "PR · 候选", links.pr.summary, shortSha(row?.target.headCommitSha), links.pr.body ? "info" : "", "pr"],
-    ["ShieldCheck", "CI · 核验", links.ci.summary, links.ci.target,
+    ["GitPullRequest", "PR · 候选", links.pr.summary, links.pr.target + " · " + shortSha(row?.target.headCommitSha), links.pr.body ? "info" : "", "pr"],
+    ["ShieldCheck", "CI · 核验", links.ci.summary, links.ci.target + (links.ci.body ? " · " + shortSha(row?.target.headCommitSha) : ""),
       ({ passed: "ok", failed: "warn", mismatch: "warn", stale: "warn", pending: "info" })[ciState] || "", "ci"],
     ["Workflow", "Run · 执行", links.run.summary, links.run.target, proof.matchesCandidate ? "info" : "", "run"],
     ["Box", "制品", proof.artifactLabel, "SHA-256", proof.artifact ? "ok" : ""],
