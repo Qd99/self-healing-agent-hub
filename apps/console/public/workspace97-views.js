@@ -38,7 +38,7 @@ function decisionLine(s) {
     ${cell("待审批", d.pending, "requirements", d.pending > 0)}
     ${cell("阻塞", d.blocked, "tasks", d.blocked > 0)}
     ${cell(d.onlineKnown ? "Agent 在线" : "引擎可用", d.online, "agents", false)}
-    ${cell("预算告警", d.budgetAlerts, "agents", d.budgetAlerts > 0)}
+    ${cell("预算告警", "未采集", "agents", false)}
     ${cell("六环完整度", `${d.completeness}%`, "overview", false)}
   </section>`;
 }
@@ -53,7 +53,8 @@ function ringsAndCost(s) {
     <h2>六环完整度</h2>${rings}
     <p class="ws97-hint">按快照信号估算（需求/开发/测试/上线/修复/监控各 3 项证据），非服务端评估。</p>
     <h2>成本预算</h2><p class="ws97-cost">${e(cost)}</p>
-    <p class="ws97-hint">${d.budgetAlerts ? `${d.budgetAlerts} 个 Run 阻塞/待审批，可能触及预算门禁，去 Agents 页核对。` : "无预算告警。预算上限在 Agents 页按 Agent 配置。"}</p>
+    <p class="ws97-hint">${d.cost.blockedRuns === null ? "Run 状态未读取" : `Run 阻塞 ${d.cost.blockedRuns} · 待审批 ${d.cost.waitingRuns}`}</p>
+    <p class="ws97-hint">预算告警未采集。预算上限在 Agents 页按 Agent 配置。</p>
   </section>`;
 }
 

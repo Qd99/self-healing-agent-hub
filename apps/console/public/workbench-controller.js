@@ -440,6 +440,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleChange(event){
     const w=ensure();if(!w)return false;
     const id=event.target?.id,value=event.target?.value;
+    if (w.view === "ai-metrics" && id === "worker-usage-range" && ["all", "1", "7"].includes(value)) {
+      w.workerDays = value;
+      render();
+      return true;
+    }
     if(isAdvanced(w.tab)&&id?.startsWith("adv-")){
       if(id==="adv-profile"){w.advancedDraft.profile=value;w.advancedRequestId=null;render();}
       else if(id==="adv-task"){w.advancedDraft.taskId=value;w.advancedRequestId=null;}

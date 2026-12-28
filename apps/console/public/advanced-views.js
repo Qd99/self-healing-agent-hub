@@ -131,7 +131,7 @@ function evaluationUsage(w) {
         [esc(row.caseId), esc(row.trial), pair(row, "Tokens"), pair(row, "Ms"), pair(row, "Micros")])) +
       pager(page.page, page.page < page.pageCount, "adv-case-page", samples.length);
   }
-  return section("项目评测作业", note("仅列本页的独立评测作业，分页总数含全部作业类型。生产调用用量待接入。") + list) +
+  return section("项目评测作业", note("仅列本页的独立评测作业，分页总数含全部作业类型。") + list) +
     section("基线 / 候选用量", note("按试次显示；费用按作业费率估算。") + detail);
 }
 

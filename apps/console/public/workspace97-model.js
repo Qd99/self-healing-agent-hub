@@ -22,6 +22,8 @@ function summedCost(rows, select) {
   return `${values.reduce((sum, n) => sum + n, 0).toLocaleString("zh-CN", { maximumFractionDigits: 6 })}（已上报 ${values.length}/${rows.length}）`;
 }
 
+export const reportedTaskCost = tasks => summedCost(tasks, taskCost);
+
 export const isBlocked = (item) =>
   item?.status?.status === "failed" || item?.reconciliation?.status === "required";
 export const blockedReason = (item) =>
@@ -82,8 +84,9 @@ export function costSummary(snapshot, collab) {
   return {
     agentCost: summedCost(agents, agent => agent.costTotal),
     runCost: summedCost(runs, run => run.cost),
-    taskCost: summedCost(projectTasks(snapshot), taskCost),
-    budgetAlerts: runs.filter((r) => ["blocked", "waiting_approval"].includes(r.status)).length,
+    taskCost: reportedTaskCost(projectTasks(snapshot)),
+    blockedRuns: collab?.loaded ? runs.filter(run => run.status === "blocked").length : null,
+    waitingRuns: collab?.loaded ? runs.filter(run => run.status === "waiting_approval").length : null,
     online: collab?.loaded
       ? agents.filter((a) => a.status !== "offline").length
       : (snapshot?.engines || []).filter((x) => ["idle", "running"].includes(x.status)).length,
@@ -99,7 +102,6 @@ export function decisionSummary(snapshot, collab) {
     blocked: blockedList(snapshot).length,
     online: cost.online,
     onlineKnown: cost.onlineKnown,
-    budgetAlerts: cost.budgetAlerts,
     completeness: Math.round(rings.reduce((s, r) => s + r.score, 0) / rings.length),
     rings,
     cost,

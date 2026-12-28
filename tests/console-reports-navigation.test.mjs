@@ -82,3 +82,61 @@ test("AI routes read the evaluation ledger and the selected evaluation job in th
   await new Promise(resolve => setImmediate(resolve));
   assert.doesNotMatch(renderShell(state), /paired-case/);
 });
+
+test("overview separates reported Run states from the unavailable budget alert source", () => {
+  const state = { view: "overview", mode: "live", snapshot: snapshot() };
+  const unloaded = renderShell(state);
+  const budget = html => /<span>预算告警<\/span><strong>([^<]+)<\/strong>/.exec(html)?.[1];
+  assert.equal(budget(unloaded), "未采集");
+  assert.ok(unloaded.includes("Run 状态未读取"));
+  for (const runs of [[], [{ status: "blocked" }, { status: "waiting_approval" }, { status: "completed" }]]) {
+    const html = renderShell({ ...state, collab: { loaded: true, agents: [], runs } });
+    assert.equal(budget(html), "未采集");
+    assert.ok(html.includes(`Run 阻塞 ${runs.length ? 1 : 0} · 待审批 ${runs.length ? 1 : 0}`));
+    assert.doesNotMatch(html, /无预算告警|可能触及预算门禁/);
+  }
+});
+
+test("AI指标 reads scoped Worker samples even without advanced evaluation jobs", async () => {
+  const at = "2026-06-01T10:00:00Z";
+  function event(sequence, stage, state, fields, observedAt = at) {
+    return { sequence, attempt: "lease", workerId: "sample-worker", stage, state, observedAt, ...fields };
+  }
+  function task(id, events, cost, repo = "test/repository") {
+    return { task: { id, payload: { repo } }, observation: { events }, result: { cost } };
+  }
+  const tasks = [task("sample", [
+    event(1, "model", "start", { durationMs: 1000 }),
+    event(2, "model-usage", "observed", { usage: { cached: 0, input: 10 } }),
+    event(3, "model", "returned", { durationMs: 0 }),
+    event(4, "model", "error", { durationMs: 10 }),
+    event(5, "model-usage", "observed", { usage: { input: 7 } }, "2026-05-02T10:00:00Z"),
+    event(6, "model", "returned", {}),
+    event(7, "checks", "completed", { durationMs: 2000 }),
+  ], 0), task("silent", [], null)];
+  const foreign = task("foreign", [event(1, "model-usage", "observed", { usage: { total: 999991 } })], 999992, "test/other");
+  const conflict = { ...foreign, task: { id: "bound", payload: { repo: "test/repository" } }, deliveryBinding: { projectScope: "other" } };
+  const state = { view: "ai-metrics", mode: "live", snapshot: snapshot({ tasks: [...tasks, foreign, conflict], generatedAt: at }) };
+  const ctrl = createWorkbenchController({ state, api: { async readAdvanced() { return { enabled: false }; } }, render() {} });
+  await ctrl.sync(true);
+  const read = () => renderShell(state);
+  const measure = (html, label) => html.split("<dt>" + label + "</dt><dd>")[1]?.split("</dd>")[0];
+  let html = read();
+  assert.equal(measure(html, "输入 Token"), "17（2 条上报）");
+  assert.equal(measure(html, "输出 Token"), "未采集");
+  assert.equal(measure(html, "缓存 Token"), "0（1 条上报）");
+  assert.equal(measure(html, "合计 Token"), "未采集");
+  assert.equal(measure(html, "平均模型延迟"), "5 ms（2 条上报）");
+  assert.equal(measure(html, "调用开始事件"), "1");
+  assert.equal(measure(html, "Worker 调用费用"), "未采集");
+  assert.equal(measure(html, "快照任务费用"), "0（已上报 1/2）");
+  assert.ok(html.includes("2026-05-02") && html.includes("2026-06-01"));
+  assert.doesNotMatch(html, /999991|999992|生产调用用量待接入/);
+  assert.equal(ctrl.handleChange({ target: { id: "worker-usage-range", value: "1" } }), true);
+  assert.equal(measure(read(), "输入 Token"), "10（1 条上报）");
+  state.snapshot = snapshot({ project: { id: "other", repo: "test/elsewhere" }, tasks });
+  html = read();
+  for (const label of ["输入 Token", "平均模型延迟", "调用开始事件", "快照任务费用"])
+    assert.equal(measure(html, label), "未采集");
+  assert.doesNotMatch(renderShell({ ...state, mode: "demo" }), /aria-label="Worker 模型观测"/);
+});
