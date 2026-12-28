@@ -1,4 +1,5 @@
 import { API_PREFIX, existingOperations, operations } from "../../../packages/contract/src/console-p1.mjs";
+import { createDeliveryEnvironmentRead } from "./delivery-environment.mjs";
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
@@ -89,6 +90,9 @@ export function createConsoleServer({
     clock,
   });
   const workbench=createWorkbenchConnectors({env:integrationsEnv,fetchImpl:integrationsFetch,grafanaFetch,grafanaAllowedOrigins,grafanaToken,clock});
+  const readDeliveryEnvironment = createDeliveryEnvironmentRead({
+    env: integrationsEnv, fetchImpl: integrationsFetch, clock, currentProject: service.advancedProject,
+  });
   const issueDrafts = createIssueDraftStore({
     dataDir: storageRoot,
     clock,
@@ -461,6 +465,15 @@ export function createConsoleServer({
         }
         return;
       }
+      if (route === existingOperations.deliveryEnvironmentRead.route) {
+        requireMethod(request, "GET");
+        request.resume();
+        if (identity.via === "local")
+          throw new ConsoleError(401, "AUTH_REQUIRED", "请使用管理令牌登录后读取交付环境。");
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await readDeliveryEnvironment(params));
+        return;
+      }
       if (route === existingOperations.testingGovernanceRead.route && service.testingGovernanceReadEnabled()) {
         requireMethod(request, "GET");
         request.resume();
@@ -614,7 +627,9 @@ export function createConsoleServer({
         error.status >= 400 &&
         error.status <= 599 &&
         /^[A-Z][A-Z_0-9]+$/.test(error.code || "");
-      if (known)
+      if (known && error.code.startsWith("ARGO_"))
+        json(response, error.status, { code: error.code, error: { code: error.code, message: error.message } });
+      else if (known)
         fail(
           response,
           error.status,

@@ -13,7 +13,7 @@ function evidence({ ci, target }) {
   return `<details><summary>核验依据</summary>
     <p>${e(ci.reason || deliveryLabels[ci.state])}</p>
     <p>候选基线：${sha(target.baseCommitSha)} · 候选树：${sha(target.expectedTreeSha)}</p>
-    <p>独立 QA / Review：未核验。制品：未核验。发布：未核验。</p></details>`;
+    <p>任务快照中的独立 QA / Review：未核验。制品：未核验。发布：未核验。在上方交付流水线选择本任务可核对环境观测。</p></details>`;
 }
 
 export function renderDeliveryPage(s) {
@@ -29,6 +29,6 @@ export function renderDeliveryPage(s) {
   return `<section class="ui-card" aria-labelledby="delivery-verification-title">
     <header class="ui-section-header"><h2 id="delivery-verification-title">${icon("PackageCheck", 17)}PR 与 CI 核验记录</h2></header>
     ${cells.length ? table(["任务", "PR 编号", "提交", "CI 核验状态"], cells) : uiEmpty({ icon: "PackageCheck", title: "暂无 PR 与 CI 核验记录" })}
-    <p class="ui-section-note">未接可信部署回执、实际版本或制品；PR/CI 通过不代表部署完成。</p>
+    <p class="ui-section-note">任务快照未接可信部署回执、实际版本或制品；PR/CI 通过不代表部署完成。</p>
   </section>`;
 }

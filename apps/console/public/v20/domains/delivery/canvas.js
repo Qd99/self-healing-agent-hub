@@ -1,0 +1,140 @@
+import { e, formatTime, icon } from "../../shared/view.js";
+import { text } from "../../shared/workspace.js";
+import { deliveryLabels } from "../../shared/delivery-model.js";
+import { buildEvidence, draftTargets, reconciliationFreshness, releaseEvidence, revisionEvidence, scopedObservation } from "./environment-model.js";
+
+const messages = {
+  idle: "尚未读取", unavailable: "当前会话不可读取", loading: "正在读取…", unconfigured: "未配置",
+  "invalid-config": "配置不完整或无效", forbidden: "读取未获授权", missing: "读取入口或应用不存在", mismatch: "来源不匹配",
+  error: "读取失败", "no-data": "暂无记录", "not-collected": "未采集", partial: "部分采集",
+  "upstream-error": "上游读取失败", "source-changed": "来源已变化", "stale-selection": "所选记录已变化",
+};
+const readMessage = (state) => messages[state] || (state === "ready" ? "已读取" : "尚未读取");
+const shortSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/i.test(value)
+  ? value.slice(0, 12) : "未提供";
+const values = (pairs) => `<dl class="dc-facts">${pairs.map(([k, v]) =>
+  `<div><dt>${e(k)}</dt><dd>${text(v)}</dd></div>`).join("")}</dl>`;
+function selector(key, label, options, selected, fallback) {
+  return `<label class="dc-field"><span>${e(label)}</span><select id="delivery-${key}" data-delivery-${key} ${options.length ? "" : "disabled"}>
+    ${options.length ? options.map(([value, title]) =>
+      `<option value="${e(value)}"${value === selected ? " selected" : ""}>${e(title)}</option>`).join("")
+      : `<option>${e(fallback)}</option>`}</select></label>`;
+}
+function popover(id, title, body) {
+  return `<section id="${id}" class="dc-popover" popover="auto" role="dialog" aria-labelledby="${id}-title">
+    <header><h2 id="${id}-title">${e(title)}</h2><button type="button" id="close-${id}" popovertarget="${id}" popovertargetaction="hide"
+      class="dc-button" aria-label="关闭${e(title)}">${icon("X", 16)} 关闭</button></header>${body}</section>`;
+}
+const openProof = (id, label) =>
+  `<button type="button" id="open-${id}" class="dc-button" popovertarget="${id}">${e(label)} ${icon("ArrowUpRight", 13)}</button>`;
+
+function pipeline(row, revision, app, jenkins, proof) {
+  const ciState = row?.ci.state;
+  const nodes = [
+    ["GitPullRequest", "候选提交", row?.target.prNumber ? "PR #" + row.target.prNumber : "尚无 PR",
+      shortSha(row?.target.headCommitSha), row ? "info" : ""],
+    ["ShieldCheck", "CI 核验", deliveryLabels[ciState] || "未核验", "GitHub",
+      ({ passed: "ok", failed: "warn", mismatch: "warn", stale: "warn", pending: "info" })[ciState] || ""],
+    ["Workflow", "构建", jenkins.build ? proof.relation : readMessage(jenkins.state),
+      jenkins.build ? "#" + jenkins.build.number + " · " + (jenkins.build.building ? "运行中" : jenkins.build.result || "结果未知") : "Jenkins", proof.matchesCandidate ? "info" : ""],
+    ["Box", "制品", proof.artifactLabel, "SHA-256", proof.artifact ? "ok" : ""],
+    ["Network", "环境同步", revision.label, app ? app.environment : "Argo CD",
+      revision.label === "采样时同步且健康" ? "ok" : ["other", "stale"].includes(revision.state) ? "warn" : ""],
+    ["CircleDot", "激活", proof.activationLabel, "目标环境", proof.activation ? "ok" : ""],
+  ];
+  return `<ol class="dc-pipeline" aria-label="交付证据流水线">${nodes.map(([glyph, label, value, note, tone]) =>
+    `<li class="dc-node" data-tone="${tone}"${label === "环境同步" ? ` data-delivery-revision-state="${revision.state}"` : ""}>
+      <span class="dc-node-icon">${icon(glyph, 17)}</span><strong>${label}</strong>
+      <span class="dc-node-state">${e(value)}</span><code>${e(note)}</code></li>`).join("")}</ol>`;
+}
+
+function topology(app, state, revision) {
+  const resources = app?.resources ?? [];
+  return `<section class="dc-card dc-topology"><header><h3>${icon("Network", 16)}环境拓扑</h3>
+    ${openProof("delivery-rollback", "回滚草稿")}</header>
+    ${app ? `<div class="dc-tree"><strong>${icon("Layers", 15)} ${text(app.application)}</strong>
+      <span>命名空间 · <code>${text(app.destinationNamespace)}</code></span>
+      <ul>${resources.length ? resources.map((res) =>
+        `<li><strong>${text(res.kind)} / ${text(res.name)}</strong><small>${text(res.sync, "同步未知")} · ${text(res.health, "健康未知")}</small></li>`).join("")
+        : "<li>未返回该命名空间的资源</li>"}</ul></div>
+      ${app.resourcesTruncated ? "<p>资源列表已截断，仅显示已读取的条目。</p>" : ""}
+      <p>应用观测 · ${text(app.sync, "同步未知")} / ${text(app.health, "健康未知")} · ${e(revision.label)}</p>
+      <p>对账 ${e(formatTime(app.reconciledAt))} · 读取 ${e(formatTime(app.observedAt))}</p>`
+      : `<p class="dc-placeholder">${icon("Layers", 20)}环境观测 · ${e(readMessage(state))}</p>`}
+    </section>`;
+}
+
+function terminal(jenkins, proof) {
+  const { build, builds = [], stage, jobName } = jenkins;
+  const log = proof.log, sample = log?.data?.text;
+  const selects = selector("build", "构建", builds.map((b) => [String(b.number), "#" + b.number]), String(build?.number),
+    readMessage(jenkins.state)) + selector("stage", "阶段", (build?.stages ?? []).map((s) => [s.id, s.name]),
+      stage?.id, "无阶段记录");
+  return `<section class="dc-card dc-terminal"><header><h3>${icon("Terminal", 16)}阶段日志</h3>
+    <a class="dc-link" href="#jenkins">Jenkins ${icon("ArrowUpRight", 13)}</a></header>
+    <div class="dc-selects">${selects}</div>
+    ${build ? `<p><code>${text(jobName)} #${text(build.number)}</code> · ${e(proof.relation)}</p>` : ""}
+    ${sample ? `<pre class="dc-log" tabindex="0" aria-label="所选构建的阶段日志">${e(sample)}</pre>
+      <p>采样 ${e(formatTime(log.observedAt))}${log.page ? ` · 第 ${text(log.page)} / ${text(log.pages)} 组` : ""}
+      ${log.data.truncated || log.state === "partial" ? " · 已截断" : ""}</p>` :
+      `<p class="dc-placeholder">${icon("Terminal", 18)}阶段日志 · ${e(readMessage(jenkins.logState || jenkins.state))}${log ? " · 无可读内容" : ""}</p>`}
+    </section>`;
+}
+
+function evidenceDetail(row, proof, jenkins, app, revision) {
+  const names = proof.artifacts?.data?.names;
+  return popover("delivery-proof", "交付证据详情", values([
+    ["候选任务", row?.entry.task.id], ["仓库", row?.target.repo], ["候选 Head", row?.target.headCommitSha],
+    ["候选 Base", row?.target.baseCommitSha], ["候选 Tree", row?.target.expectedTreeSha],
+    ["GitHub CI", deliveryLabels[row?.ci.state] || "未核验"], ["构建 Job", jenkins.jobName],
+    ["所选构建", jenkins.build?.number], ["构建结果", jenkins.build?.building ? "运行中" : jenkins.build?.result], ["构建 SCM 修订", proof.revision],
+    ["构建来源指纹", jenkins.sourceFingerprint], ["构建输入 BUNDLE_SHA", proof.bundleInput],
+    ["构建归档文件", names ? (names.join("、") || "无归档文件") + (proof.artifacts.state === "partial" ? " · 部分采集" : "") : "未采集"],
+    ["产出制品 digest", proof.artifact?.digest || proof.artifactLabel],
+    ["制品产生时间", proof.artifact?.producedAt], ["Argo CD 应用", app?.application], ["目标环境", app?.environment],
+    ["应用观测修订", app?.revision], ["修订核对", revision.label], ["对账时间", app?.reconciledAt],
+    ["应用观测时间", app?.observedAt], ["新鲜度窗口", "最近对账须在服务端采样的 5 分钟内"],
+    ["激活回执", proof.activationLabel], ["激活时间", proof.activation?.activatedAt],
+  ]));
+}
+function rollbackDetail(app) {
+  const targets = draftTargets(app);
+  const history = targets.map((item) => `<details><summary>历史 #${text(item.id)} · ${e(shortSha(item.revision))}
+    · ${e(formatTime(item.deployedAt))}</summary>${values([
+      ["草稿目标修订", item.revision], ["部署记录时间", item.deployedAt],
+    ])}</details>`).join("");
+  return popover("delivery-rollback", "回滚草稿", values([
+    ["来源", "Argo CD 部署历史"], ["应用", app?.application], ["目标环境", app?.environment],
+    ["目标命名空间", app?.destinationNamespace], ["当前观测修订", app?.revision], ["观测时间", app?.observedAt],
+  ]) + (history || "<p>缺少可与当前观测版本核对的更早部署记录。</p>") +
+    (app?.historyTruncated ? "<p>部署历史已截断，仅显示已读取的修订。</p>" : "") +
+    '<p class="dc-draft-note">仅供核对。执行同步或回滚需另行授权。</p><button class="dc-button" type="button" disabled>执行回滚已禁用</button>');
+}
+
+export function renderDeliveryCanvas(snapshot, rows, workspace = {}) {
+  const row = rows.find(({ entry }) => entry.task.id === workspace.candidateId) || rows[0];
+  const app = scopedObservation(snapshot.project, workspace);
+  const jenkins = workspace.jenkins || {};
+  const build = buildEvidence(snapshot, row, jenkins);
+  const freshness = reconciliationFreshness(snapshot, app, workspace.asOfMs);
+  const direct = revisionEvidence(snapshot, row, app, freshness);
+  const proof = { ...build, ...releaseEvidence(row, app, jenkins, build, direct, freshness) };
+  const revision = proof.mapped ? { state: "mapped", label: "发布回执映射" } : direct;
+  const context = [snapshot.project?.id, snapshot.project?.repo, snapshot.auth?.actor, row?.entry.task.id,
+    row?.target.headCommitSha, workspace.environment, app?.revision, jenkins.sourceFingerprint,
+    jenkins.build?.number, jenkins.build?.timestampMs, jenkins.stage?.id];
+  const state = workspace.state || "idle";
+  return `<section class="delivery-canvas" data-delivery-context="${e(JSON.stringify(context))}" aria-labelledby="delivery-canvas-title">
+    <header class="dc-toolbar"><div class="dc-title">${icon("Workflow", 20)}<h2 id="delivery-canvas-title">交付流水线</h2></div>
+    <div class="dc-controls">${selector("candidate", "候选任务", rows.map(({ entry }) => [entry.task.id, entry.title]),
+      row?.entry.task.id, "暂无候选任务")}
+    ${selector("environment", "环境", (workspace.environments ?? []).map((env) => [env, env]), workspace.environment, readMessage(state))}
+    <button type="button" id="delivery-read" class="dc-button" data-action="delivery-read" ${["unavailable", "loading"].includes(state) ? "disabled" : ""}>
+      ${icon("RefreshCw", 14)} ${state === "loading" ? "读取中…" : state === "idle" ? "读取证据" : "刷新证据"}</button></div></header>
+    <div class="dc-surface" aria-label="交付证据画布"><header class="dc-context"><div>
+      <span>${icon("GitBranch", 14)} ${text(snapshot.project?.repo, "仓库未配置")}</span>
+      <h3>${text(row?.entry.title, "暂无候选任务")}</h3></div>${openProof("delivery-proof", "证据详情")}</header>
+    ${pipeline(row, revision, app, jenkins, proof)}
+    <div class="dc-observations">${topology(app, state, revision)}${terminal(jenkins, proof)}</div></div>
+    ${evidenceDetail(row, proof, jenkins, app, revision)}${rollbackDetail(app)}</section>`;
+}

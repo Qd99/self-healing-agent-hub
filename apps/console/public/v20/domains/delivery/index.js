@@ -1,3 +1,6 @@
+import { renderDeliveryCanvas } from "./canvas.js";
+export { renderDeliveryCanvas };
+export { deliveryFreshnessMs } from "./environment-model.js";
 import { e, empty, formatTime, status } from "../../shared/view.js";
 import { choices, field, listTable, panel, properties, submit, text } from "../../shared/workspace.js";
 import { deliveryList, deliveryLabels as labels, targetFields } from "../../shared/delivery-model.js";
@@ -97,15 +100,16 @@ function record(row, taskHref, expanded) {
     <h3>开发</h3>${development(row)}
     <h3>独立 QA / Review</h3>${review(entry)}
     <h3>CI</h3>${verification(row)}
-    <h3>制品</h3><p>未核验 · 缺少绑定当前候选与制品 digest 的回执。</p>
-    <h3>发布</h3><p>未核验 · 缺少关联制品、目标环境和部署结果的回执。</p>
+    <h3>制品</h3><p>未核验 · 本任务快照未附候选与制品 digest 的回执。在上方交付流水线选择本任务可核对制品。</p>
+    <h3>发布</h3><p>未核验 · 本任务快照未附制品、目标环境和部署结果的回执。环境观测与激活核验见上方交付流水线。</p>
   </details>`;
 }
 
-export function renderDelivery(snapshot, { taskHref, deliveryQuery = "", deliveryStatus = "all", expanded }) {
+export function renderDelivery(snapshot, { taskHref, deliveryQuery = "", deliveryStatus = "all", expanded, deliveryCanvas }) {
   const { total, rows } = deliveryList(snapshot, { deliveryQuery, deliveryStatus });
   const records = rows.length
     ? rows.map((row) => record(row, taskHref, expanded)).join("")
     : empty(total ? "没有匹配的交付记录" : "当前项目暂无交付记录");
-  return panel("PR 与 CI 核验记录", filters(deliveryQuery, deliveryStatus) + records);
+  return renderDeliveryCanvas(snapshot, rows, deliveryCanvas) +
+    panel("PR 与 CI 核验记录", filters(deliveryQuery, deliveryStatus) + records);
 }

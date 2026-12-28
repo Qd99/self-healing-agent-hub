@@ -261,6 +261,11 @@ export function createApiClient({
     triggerTask: (body) => idempotentRequest("/api/healing/trigger", body),
     importCiBuild: (body) =>
       idempotentRequest("/api/healing/integrations/jenkins/builds", body),
+    readDeliveryEvidence(action, { query, signal } = {}) {
+      if (!["deliveryEnvironmentRead", "jenkinsBuildsRead", "jenkinsBuildDetailRead"].includes(action))
+        throw new ConsoleApiError("不支持的交付证据读取。", { code: "INVALID_ACTION" });
+      return checkedRead(action, query, { signal, acceptSnapshot: () => false });
+    },
     async readJenkinsStages({ signal } = {}) {
       const id = "jenkinsStagesRead";
       const { path, method } = existingOperations[id];

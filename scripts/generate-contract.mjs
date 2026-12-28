@@ -58,7 +58,7 @@ export async function renderContract() {
   const workspaceDependency =
     'import { githubWorkspace } from "./github-workspace.mjs";\nexport { githubWorkspace };';
   const dependency =
-    'import { existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";\n';
+    'import { argoEnvironment, existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";\n';
   const knownImports = [workspaceDependency, jenkinsDependency, primitiveDependency, governanceDependency, snapshotDependency];
   if (!validation.startsWith(dependency) || knownImports.some(marker => validation.split(marker).length !== 2))
     throw new Error("Unsupported contract dependency");

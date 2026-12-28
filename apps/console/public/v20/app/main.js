@@ -40,6 +40,8 @@ import { historyNavigation, renderAlertHistory } from "../domains/monitor/index.
 import { renderRequirements, requirementRecord } from "../domains/approvals/index.js";
 import { renderMonitor } from "../domains/observability/index.js";
 import { renderTrace } from "../domains/trace/index.js";
+import { paintDeliveryCanvas } from "./delivery-canvas-paint.js";
+import { changeDeliverySelection, createDeliveryCanvasController } from "./delivery-canvas-controller.js";
 import { createTracePager } from "./trace-pager.js";
 import { governanceHref, isLegacyHash, parseRoute, routeHref } from "./routes.js";
 import {
@@ -116,6 +118,13 @@ export function mountConsole({
   const taskList = () =>
     taskListModel(sessionState.snapshot, { query, page, scope: route.scope });
   const draft = (action, id) => drafts.get(`${action}:${id ?? ""}`) ?? {};
+  const deliveryCanvas = createDeliveryCanvasController({
+    read: (id, options) => api.readExisting(id, options),
+    render: () => {
+      if (isTab("delivery")) paintDeliveryCanvas(root, sessionState.snapshot, deliveryCanvas.state(), { deliveryQuery, deliveryStatus });
+    },
+    onUnauthorized: () => session.refresh(),
+  });
   const tracePager = createTracePager(api, render);
   const workspace = createWorkspaceLoader({
     api,
@@ -143,6 +152,7 @@ export function mountConsole({
   }
   function syncWorkspace() {
     const { snapshot, status, writePending } = sessionState;
+    deliveryCanvas.bind(route.page === "delivery" && status === "ready" && !writePending ? snapshot : null);
     const scoped = snapshot && route.page === "trace" && status === "ready" && !writePending;
     const project = scoped ? projectScope(snapshot.project) : null;
     const workflow = route.record?.startsWith("workflow:") ? route.record.slice(9) : undefined;
@@ -261,7 +271,7 @@ export function mountConsole({
         }
         return renderTests(ws, advancedPage(route.record));
       case "delivery":
-        return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded: expandedDelivery });
+        return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded: expandedDelivery, deliveryCanvas: deliveryCanvas.state() });
       case "jenkins":
         return renderJenkins(s, { ...context, draft: draft("jenkinsImport"),
           jenkinsBuilds: !jenkinsBuildBinding(s) ? { state: "unbound" } :
@@ -640,6 +650,7 @@ export function mountConsole({
       if (name === "confirm-logout")
         return session.logout({ currentSession: true });
       if (name === "close-detail") return closeDetail();
+      if (name === "delivery-read" && isTab("delivery")) return deliveryCanvas.refresh();
       if (name === "clear-delivery" && isTab("delivery")) {
         resetDelivery();
         return render();
@@ -697,6 +708,7 @@ export function mountConsole({
   }
   function input(event) {
     if (event.isComposing) return;
+    if (isTab("delivery") && changeDeliverySelection(event, deliveryCanvas)) return;
     const el = event.target;
     if (route.governance && sessionState.snapshot?.capabilities?.testingGovernanceRead === true) {
       if (el.id === "gov-filter") {
@@ -780,6 +792,7 @@ export function mountConsole({
     dispose() {
       disposed = true;
       tracePager.reset();
+      deliveryCanvas.bind(null);
       session.dispose();
       workspace.dispose();
       for (const [name, fn] of Object.entries(rootEvents))

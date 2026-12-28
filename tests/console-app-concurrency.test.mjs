@@ -7,6 +7,8 @@ import { createApiClient } from "../apps/console/public/api-client.js";
 import { createTaskController } from "../apps/console/public/task-controller.js";
 import { createCiController } from "../apps/console/public/ci-controller.js";
 import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
+import { changeDeliverySelection, createDeliveryCanvasController } from "../apps/console/public/v20/app/delivery-canvas-controller.js";
+import { paintDeliveryCanvas, rememberDeliveryPopover } from "../apps/console/public/v20/app/delivery-canvas-paint.js";
 import { createTracePipelines } from "../apps/console/public/trace-pipelines.js";
 import { canImportJenkinsBuild } from "../apps/console/public/jenkins-workspace-model.js";
 import {
@@ -115,6 +117,7 @@ function harness(fetch, { realTasks = false } = {}) {
     createOps99Controller: () => ({ ...controller(), sync: async () => {} }),
     createKr100Controller: () => ({ ...controller(), sync: async () => {} }),
     createMonitoringController: controller,
+    createDeliveryCanvasController, changeDeliverySelection, paintDeliveryCanvas, rememberDeliveryPopover,
     createCiController,
     createJenkinsWorkspaceController,
     createTracePipelines,

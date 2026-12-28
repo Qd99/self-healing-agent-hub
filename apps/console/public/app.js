@@ -8,6 +8,8 @@ import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
 import { createCollabController } from "./collab-controller.js";
 import { createWorkspace97Controller } from "./workspace97-controller.js";
+import { paintDeliveryCanvas, rememberDeliveryPopover } from "./v20/app/delivery-canvas-paint.js";
+import { changeDeliverySelection, createDeliveryCanvasController } from "./v20/app/delivery-canvas-controller.js";
 import { createRnd98Controller } from "./rnd98-controller.js";
 import { createOps99Controller } from "./ops99-controller.js";
 import { createKr100Controller } from "./kr100-controller.js";
@@ -161,6 +163,14 @@ const workbenchController = createWorkbenchController({
 });
 let collabController = newCollabController();
 const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, go, runMutation });
+const deliveryCanvas = createDeliveryCanvasController({
+  read: (id, options) => api.readDeliveryEvidence(id, options),
+  render: () => {
+    state.deliveryCanvas = deliveryCanvas.state();
+    if (state.view === "delivery") paintDeliveryCanvas(app, state.snapshot, state.deliveryCanvas);
+  },
+  onUnauthorized: error => { requireAuthentication(error); render(); },
+});
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMutation,
   onSelectRun: () => void workbenchController.sync() });
 const ops99Controller = createOps99Controller({ state, api, render, toast });
@@ -261,7 +271,12 @@ function render() {
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
     : null;
   const restoreThread = chatFocusView() && collabController.preserveThread(app);
+  deliveryCanvas.bind(state.view === "delivery" && state.mode === "live" && !state.error && !state.authRequired
+    && state.snapshot?.auth?.required === true ? state.snapshot : null);
+  state.deliveryCanvas = deliveryCanvas.state();
+  const restoreDelivery = state.view === "delivery" && rememberDeliveryPopover(app);
   app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  if (restoreDelivery) restoreDelivery();
   if (restoreThread) restoreThread();
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
@@ -824,6 +839,10 @@ document.addEventListener("click", (event) => {
   if (monitoringController.handleClick(event, button)) return;
   if (collabController.handleClick(event, button)) return;
   if (workspace97Controller.handleClick(event, button)) return;
+  if (state.view === "delivery" && button?.dataset.action === "delivery-read" && !button.disabled) {
+    void deliveryCanvas.refresh();
+    return;
+  }
   if (rnd98Controller.handleClick(event, button)) return;
   if (ops99Controller.handleClick(event, button)) return;
   if (kr100Controller.handleClick(event, button)) return;
@@ -1211,6 +1230,7 @@ document.addEventListener("change", (event) => {
     render();
     return;
   }
+  if (state.view === "delivery" && changeDeliverySelection(event, deliveryCanvas)) return;
   if (jenkinsController.handleChange(event)) return;
   if(workbenchController.handleChange(event))return;
   if (captureCiImportDraft(event.target)) return;

@@ -147,9 +147,8 @@ export function failureGroups(job) {
 }
 
 /**
- * Delivery gate checklist from snapshot facts only. There is no trusted
- * deploy receipt / promote / rollback API yet, so canPromote stays false
- * with an explicit reason instead of pretending an action exists.
+ * This checklist covers the stored task snapshot. The separate canvas reads
+ * deployment evidence on demand. Promotion and rollback remain disabled.
  */
 export function deliveryGate(row) {
   const { target, ci } = row;
@@ -162,13 +161,13 @@ export function deliveryGate(row) {
     { label: "CI 核验通过", ok: ci.state === "passed",
       note: ci.reason || ci.state },
     { label: "独立 QA / Review", ok: false, note: "未核验" },
-    { label: "制品与发布回执", ok: false, note: "未接可信部署回执" },
+    { label: "制品与发布回执", ok: false, note: "快照未接可信部署回执 · 在上方画布选择本任务核对" },
   ];
   return {
     items,
     passed: items.filter((i) => i.ok).length,
     canPromote: false,
-    blockedReason: "未接可信部署回执，晋级/回滚暂无可执行接口；确认只记录意图，不会部署。",
+    blockedReason: "任务快照未接可信部署回执。可在上方画布核对当前候选。晋级或回滚需单独授权。",
   };
 }
 
