@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
 import { argoEnvironment } from "../../../packages/contract/src/console-p1.mjs";
 import { isGithubWorkspaceRepo } from "../../../packages/contract/src/validate.mjs";
@@ -62,9 +63,9 @@ function projectObservation(app, binding, observedAt) {
     spec?.project !== b.argoProject || !noSources(spec.sources) || spec.source?.repoURL !== b.sourceRepo ||
     !targetMatches(spec.destination, b) || !noSources(status?.sync?.revisions)) wrongApp();
   // Argo can retain an earlier comparison while reconciling a changed Application spec.
-  if (compared && (!noSources(compared.sources) || compared.source?.repoURL !== b.sourceRepo ||
-    !targetMatches(compared.destination, b) || ["path", "chart", "targetRevision"].some(
-      (field) => (spec.source[field] ?? "") !== (compared.source[field] ?? "")))) wrongApp();
+  if (compared && (!noSources(compared.sources) || !isDeepStrictEqual(compared.source, spec.source) ||
+    !targetMatches(compared.destination, b) ||
+    !isDeepStrictEqual(compared.ignoreDifferences ?? [], spec.ignoreDifferences ?? []))) wrongApp();
   const resources = (Array.isArray(status?.resources) ? status.resources : [])
     .filter(r => r?.namespace === b.destinationNamespace && name(r.name) &&
       typeof r.kind === "string" && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(r.kind))
@@ -78,6 +79,8 @@ function projectObservation(app, binding, observedAt) {
   return {
     projectId: b.projectId, repo: b.repo, environment: b.environment, application: b.application,
     applicationNamespace: b.applicationNamespace, destinationNamespace: b.destinationNamespace,
+    comparisonVerified: Boolean(compared), instanceCreatedAt: observedInstant(app.metadata.creationTimestamp),
+    deploymentPending: Boolean(app.operation) || ["Running", "Terminating"].includes(status?.operationState?.phase),
     observedAt, reconciledAt: observedInstant(status?.reconciledAt), matchesProjectRepo: belongsToProject(b.sourceRepo, b.repo),
     revision: commit(status?.sync?.revision), sync: observedState(status?.sync?.status, argoEnvironment.sync),
     health: observedState(status?.health?.status, argoEnvironment.health),

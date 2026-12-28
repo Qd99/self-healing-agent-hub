@@ -21,6 +21,7 @@ export function revisionEvidence(snapshot, row, app, freshness) {
   const unknown = { state: "unknown", label: "未核验" };
   if (!app || !row || row.target.repo !== snapshot.project.repo ||
       !fullSha(row.target.headCommitSha) || !fullSha(app.revision)) return unknown;
+  if (app.comparisonVerified !== true) return { state: "unknown", label: "比较来源未核验" };
   if (app.matchesProjectRepo !== true) return { state: "unknown", label: "缺少版本映射" };
   if (app.revision !== row.target.headCommitSha) return { state: "other", label: "其他版本" };
   if (freshness === "unknown") return { state: "unknown", label: "对账时间未核验" };
@@ -66,6 +67,20 @@ export function buildEvidence(snapshot, row, jenkins = {}) {
   };
 }
 
+function supersedingDeployment(app, activated) {
+  if (app.deploymentPending === true) return "部署操作进行中";
+  if (Date.parse(app.instanceCreatedAt) > activated) return "激活回执已过期";
+  // History is optional. Use only observed, project-bound deployments to
+  // disqualify receipts from an earlier deployment, even of the same SHA.
+  let latest;
+  for (const item of app.history || []) {
+    if (!Number.isSafeInteger(item?.id) || !fullSha(item.revision) || !Number.isFinite(Date.parse(item.deployedAt))) continue;
+    if (Date.parse(item.deployedAt) > activated) return "激活回执已过期";
+    if (!latest || item.id > latest.id) latest = item;
+  }
+  return latest && latest.revision !== app.revision ? "部署修订不匹配" : null;
+}
+
 export function releaseEvidence(row, app, jenkins, buildProof, revision, freshness) {
   const receipts = app?.receipts;
   const source = { unconfigured: "回执源未配置", missing: "缺少回执", invalid: "回执无效" }[receipts?.state];
@@ -94,11 +109,14 @@ export function releaseEvidence(row, app, jenkins, buildProof, revision, freshne
   // A trusted environment-bound release can map the candidate to a different
   // GitOps repository revision. The revision string alone cannot do this.
   const gitOps = app.matchesProjectRepo === false && fullSha(app.revision);
-  const active = (revision.state === "matched" || gitOps) && freshness === "fresh" &&
+  const active = app.comparisonVerified === true && (revision.state === "matched" || gitOps) && freshness === "fresh" &&
     app.sync === "Synced" && app.health === "Healthy" &&
     activation.result === "activated" && activation.repo === target.repo &&
     activation.headCommitSha === artifact.headCommitSha && activation.revision === app.revision &&
     activation.digest === artifact.digest && sameBuild(activation) &&
     produced <= activated && activated <= Date.parse(app.reconciledAt);
-  return active ? { ...output, activation, mapped: gitOps, activationLabel: gitOps ? "发布回执映射且已激活" : "已激活" } : output;
+  if (!active) return output;
+  const reason = supersedingDeployment(app, activated);
+  return reason ? { ...output, activationLabel: reason } :
+    { ...output, activation, mapped: gitOps, activationLabel: gitOps ? "发布回执映射且已激活" : "已激活" };
 }

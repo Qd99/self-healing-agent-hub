@@ -13,7 +13,7 @@ const task = {
 const snapshot = { project, generatedAt: at, tasks: [task] };
 const observation = {
   projectId: project.id, repo: project.repo, environment: "stage", application: "widget",
-  applicationNamespace: "argocd", destinationNamespace: "team", matchesProjectRepo: true,
+  applicationNamespace: "argocd", destinationNamespace: "team", matchesProjectRepo: true, comparisonVerified: true,
   observedAt: at, reconciledAt: at, sync: "Synced", health: "Healthy", revision: head,
   resources: [], history: [],
 };
@@ -70,7 +70,7 @@ function boundDelivery() {
   const key = { repo: project.repo, headCommitSha: head, digest, sourceFingerprint, buildNumber, timestampMs };
   const detail = { projectId: project.id, sourceFingerprint, buildNumber, timestampMs, state: "ready" };
   return { data, workspace: { state: "ready", environment: "stage", environments: ["stage"],
-    observation: { ...observation, receipts: { state: "ready",
+    observation: { ...observation, history: [{ id: 1, deployedAt: "2026-12-28T10:55:00Z", revision: head }], receipts: { state: "ready",
       artifact: { ...key, prNumber: 10, baseCommitSha: base, expectedTreeSha: tree, producedAt: "2026-12-28T10:05:00Z" },
       activation: { ...key, revision: head, result: "activated", activatedAt: "2026-12-28T11:00:00Z" },
     } },
@@ -136,6 +136,7 @@ test("a separate GitOps repo requires a trusted activation mapping between candi
   app.revision = old; app.matchesProjectRepo = false;
   assert.doesNotMatch(renderBound(fixture), /已激活/);
   app.receipts.activation.revision = old;
+  app.history[0].revision = old;
   assert.match(renderBound(fixture), /发布回执映射且已激活/);
   assert.match(renderBound(fixture), /data-delivery-revision-state="mapped"/);
   fixture.workspace.asOfMs = Date.parse(at) + 5 * 60_000 + 1;
@@ -145,4 +146,40 @@ test("a separate GitOps repo requires a trusted activation mapping between candi
   assert.doesNotMatch(renderBound(fixture), /已激活/);
   app.revision = head; app.receipts.activation = null;
   assert.doesNotMatch(renderBound(fixture), /已激活|采样时同步且健康/);
+});
+test("reported Argo statuses cannot verify a revision without a current spec comparison", () => {
+  for (const verified of [false, undefined]) {
+    for (const sameRepo of [true, false]) {
+      const fixture = boundDelivery();
+      const app = fixture.workspace.observation;
+      app.matchesProjectRepo = sameRepo;
+      app.comparisonVerified = verified;
+      const html = renderBound(fixture);
+      assert.match(html, /Synced \/ Healthy/);
+      assert.match(html, /比较来源未核验/);
+      assert.doesNotMatch(html, /已激活|采样时同步且健康/);
+    }
+  }
+});
+test("an activation receipt must cover the current application instance and the most recent deployment", () => {
+  const newer = "2026-12-28T11:01:00Z";
+  for (const [change, reason] of [
+    [{ history: [{ id: 3, revision: head, deployedAt: newer }] }, /激活回执已过期/],
+    [{ history: [{ id: 3, revision: old, deployedAt: "2026-12-28T10:58:00Z" }] }, /部署修订不匹配/],
+    [{ instanceCreatedAt: newer }, /激活回执已过期/],
+    [{ deploymentPending: true }, /部署操作进行中/],
+  ]) {
+    const fixture = boundDelivery();
+    Object.assign(fixture.workspace.observation, change);
+    const html = renderBound(fixture);
+    assert.doesNotMatch(html, /已激活/);
+    assert.match(html, /制品已核验/);
+    assert.match(html, reason);
+  }
+});
+
+test("an optional empty history adds no deployment proof and permits an otherwise fully bound receipt", () => {
+  const fixture = boundDelivery();
+  fixture.workspace.observation.history = [];
+  assert.match(renderBound(fixture), /已激活/);
 });

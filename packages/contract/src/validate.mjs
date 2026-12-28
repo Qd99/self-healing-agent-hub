@@ -62,6 +62,8 @@ function deliveryEnvironment(value) {
   const health = (v) => v === null || one(v, argoEnvironment.health);
   check([value.environment, value.application, value.applicationNamespace, value.destinationNamespace].every(id) &&
     typeof value.matchesProjectRepo === "boolean" && date(value.observedAt) &&
+    typeof value.comparisonVerified === "boolean" && typeof value.deploymentPending === "boolean" &&
+    (value.instanceCreatedAt === null || date(value.instanceCreatedAt)) &&
     (value.reconciledAt === null || date(value.reconciledAt)) &&
     sync(value.sync) && health(value.health) && (value.revision === null || githubHead(value.revision)));
   check(Array.isArray(value.resources) && value.resources.length <= argoEnvironment.maxResources &&

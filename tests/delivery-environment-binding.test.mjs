@@ -67,6 +67,14 @@ test("authenticated delivery reads a synthetic Argo HTTP application, scopes his
   assert.deepEqual(calls, [{ method: "GET", path: "/api/v1/applications/release",
     query: { appNamespace: "controllers", project: "web" }, bearerMatches: true }]);
   assert.equal(observation.matchesProjectRepo, false);
+  assert.equal(observation.comparisonVerified, false);
+  body = { ...application, metadata: { ...application.metadata, creationTimestamp: "2025-01-01T00:00:00Z" },
+    status: { ...application.status, operationState: { phase: "Running" },
+      sync: { ...application.status.sync, comparedTo: { source: application.spec.source, destination: application.spec.destination } } } };
+  const confirmed = await (await read()).json();
+  assert.equal(confirmed.comparisonVerified, true);
+  assert.equal(confirmed.instanceCreatedAt, "2025-01-01T00:00:00.000Z");
+  assert.equal(confirmed.deploymentPending, true);
   assert.equal(observation.revision, revision);
   assert.deepEqual(observation.receipts, { state: "ready", artifact: null, activation });
   assert.doesNotMatch(JSON.stringify(observation), /v1\.json|synthetic-argo-reader|https?:/);
@@ -75,8 +83,16 @@ test("authenticated delivery reads a synthetic Argo HTTP application, scopes his
   assert.deepEqual(observation.history.map(row => row.id), [1]);
   for (const mismatch of [
     { metadata: { ...application.metadata, namespace: "foreign" } },
+    { status: { ...application.status, sync: { ...application.status.sync, comparedTo: {
+      source: application.spec.source, destination: application.spec.destination, ignoreDifferences: [{ kind: "Service" }],
+    } } } },
     { spec: { ...application.spec, destination: { ...application.spec.destination, server: "https://other" } } },
     { spec: { ...application.spec, sources: [application.spec.source] } },
+    // A change in render inputs can leave the old Healthy at precisely the same Git revision.
+    ...[{ helm: { values: "replicas: 3" } }, { kustomize: { images: ["widget:old"] } }].map(oldInputs =>
+      ({ status: { ...application.status, sync: { ...application.status.sync, comparedTo: {
+        source: { ...application.spec.source, ...oldInputs }, destination: application.spec.destination,
+      } } } })),
     { status: { ...application.status, sync: { ...application.status.sync,
       comparedTo: { source: { ...application.spec.source, path: "previous" }, destination: application.spec.destination } } } },
   ]) {
