@@ -470,6 +470,31 @@ export function createConsoleServer({
         json(response, 200, await service.testingGovernanceRead(params));
         return;
       }
+      if (route === "/workbench/requirement-inbox") {
+        requireMethod(request, "GET");
+        request.resume();
+        const page = Number(new URL(request.url,"http://localhost").searchParams.get("page") || 1);
+        if (!Number.isSafeInteger(page) || page < 1 || page > 100) throw new ConsoleError(400,"INVALID_PAGE","页码无效。");
+        const snapshot = await service.snapshot();
+        if (!snapshot.capabilities.approve) throw new ConsoleError(403,"REQUIREMENT_ACTOR","当前管理身份缺少审批权限。");
+        const all = await service.pendingRequirements(snapshot.project,identity.actor);
+        const size = 10, start = (page-1)*size, items = [];
+        for (const record of all.slice(start,start+size)) {
+          let item;
+          try {
+            ({item} = await workbench.issue(snapshot,record.payload.issueNumber));
+          } catch (error) {
+            if (error.code === "WORKBENCH_NOT_FOUND") continue;
+            throw error;
+          }
+          if (item.state === "open" && !item.bodyRedacted && !item.bodyTruncated &&
+              item.contractHash === record.payload.contractHash && item.baselineSha === record.payload.baselineSha)
+            items.push({number:item.number,title:item.title,state:item.state,labels:item.labels,author:item.author});
+        }
+        json(response,200,{source:"local-inbox",projectId:snapshot.project.id,repo:snapshot.project.repo,actor:identity.actor,
+          items,page,hasMore:start+size<all.length});
+        return;
+      }
       if(route==="/workbench/records"){
         requireMethod(request,["GET","POST"]);
         if(request.method==="GET"){

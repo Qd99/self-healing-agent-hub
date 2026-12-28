@@ -174,7 +174,7 @@ export function normalizeWorkbenchPayload(kind,input){
   if (kind === "requirement-decision") {
     fields(p, ["issueNumber", "contractHash", "baselineSha", "decision", "note"]);
     return { issueNumber: integer(p.issueNumber, 1, 1e9), contractHash: hex(p.contractHash, 64),
-      baselineSha: hex(p.baselineSha, 40), decision: one(p.decision, ["reject", "return"]), note: text(p.note, 500) };
+      baselineSha: hex(p.baselineSha, 40), decision: one(p.decision, ["reject", "return", "submit", "resubmit"]), note: text(p.note, 500) };
   }
   if(kind==="review"){
     fields(p,["issueNumber","contractHash","baselineSha","role","verdict","note"]);
@@ -351,6 +351,12 @@ function appendRecord(state, project, body, actor, at, allowedKinds) {
   if (replay?.digest === digest && (kind !== "requirement-decision" || replay.actor === actor))
     return { changed: false, value: { record: replay, duplicate: true } };
   if (expected !== (previous?.version ?? 0)) conflict();
+  if (kind === "requirement-decision") {
+    const pending = ["submit", "resubmit"].includes(previous?.payload.decision);
+    if (previous && previous.actor !== actor) throw new HealingError(403, "REQUIREMENT_ACTOR", "当前管理身份不能处理这条申请。");
+    if ((payload.decision === "submit" && previous) ||
+        (payload.decision === "resubmit" && (!previous || pending))) conflict();
+  }
   if (kind === "lesson")
     validateLesson(
       payload,

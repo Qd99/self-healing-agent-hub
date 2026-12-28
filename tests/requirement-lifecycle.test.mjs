@@ -263,3 +263,57 @@ test("legacy, foreign, or untrusted issue bindings never supply a task room", as
     ),
   );
 });
+
+test("requirement pool and inbox scopes isolate sessions and each other without publishing a credential", () => {
+  const {state} = workspace();
+  state.snapshot.csrfToken = "synthetic-session-a";
+  const pool = workbenchScope(state);
+  state.view = "approvals";
+  state.approvalScope = "requirements";
+  const inbox = workbenchScope(state);
+  assert.notEqual(inbox,pool);
+  state.snapshot.csrfToken = "synthetic-session-b";
+  assert.notEqual(inbox,workbenchScope(state));
+  state.view = "requirements";
+  assert.notEqual(pool,workbenchScope(state));
+  assert.doesNotMatch(workbenchScope(state),/synthetic-session/);
+});
+
+test("only the current related PR 401 paints authentication", async () => {
+  const {createWorkbenchController} = await import("../apps/console/public/workbench-controller.js");
+  for (const rotate of [false,true]) {
+    const {state,w} = workspace({...item,activity:{...binding,threads:[{id:"t",prNumber:12,runs:[]}]}});
+    state.snapshot.csrfToken = "synthetic-session-a";
+    w.scope = workbenchScope(state); state.workbench = w;
+    const paint = [];
+    let rejectRead;
+    const controller = createWorkbenchController({state,
+      api:{readWorkbench:() => new Promise((_,reject)=>{rejectRead=reject;})},
+      requireAuthentication(){state.authRequired=true;controller.reset();},
+      render(){paint.push(Boolean(state.authRequired));}});
+    controller.handleClick({preventDefault(){}},{dataset:{action:"wb-related-pr",id:"12"}});
+    if (rotate) state.snapshot.csrfToken = "synthetic-session-b";
+    rejectRead(Object.assign(Error("Expired"),{status:401}));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(Boolean(state.authRequired),!rotate);
+    assert.equal(paint.includes(true),!rotate);
+  }
+});
+
+test("the inbox requires an explicit authenticated pending request and removes decided or stale versions",async t=>{
+  const {createRequirementHub} = await import("./helpers/requirement-lifecycle.mjs");
+  const {requestApi,issue,project} = await createRequirementHub(t);
+  const inbox = () => requestApi("workbench/requirement-inbox?page=1");
+  assert.equal((await inbox()).items.length,0);
+  const {item:source} = await requestApi("workbench/github-issue?number=7");
+  const record = {kind:"requirement-decision",projectId:project.id,repo:project.repo,expectedVersion:0,
+    payload:{issueNumber:7,contractHash:source.contractHash,baselineSha:source.baselineSha,decision:"submit",note:"请求本地评审"}};
+  const write = (decision,version) => requestApi("workbench/records",{...record,expectedVersion:version,payload:{...record.payload,decision}});
+  await write("submit",0);
+  assert.deepEqual((await inbox()).items.map(i=>i.number),[7]);
+  await write("return",1);
+  assert.equal((await inbox()).items.length,0);
+  await write("resubmit",2);
+  issue.body += "新正文";
+  assert.equal((await inbox()).items.length,0);
+});

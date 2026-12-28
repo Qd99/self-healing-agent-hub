@@ -228,7 +228,7 @@ export function createApiClient({
     readWorkbench(kind, params={}, options={}) {
       if (Object.hasOwn(githubReads, kind))
         return checkedRead(githubReads[kind], params, { ...options, acceptSnapshot: () => false });
-      if(!["zentao","metrics","alerts","records"].includes(kind))
+      if(!["zentao","metrics","alerts","records","requirement-inbox"].includes(kind))
         return Promise.reject(new ConsoleApiError("不支持的工作区查询。",{code:"INVALID_ACTION"}));
       const query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)]));
       return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);

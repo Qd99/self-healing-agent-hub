@@ -2,7 +2,7 @@
 import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced,requirementSections } from "./workbench-model.js";
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
-import { boundActivity, decisionBinding } from "./requirement-lifecycle-model.js";
+import { boundActivity, decisionBinding, decisionOf } from "./requirement-lifecycle-model.js";
 import { checkFindings, repairBlock, repairReceipt } from "./monitoring-findings.js";
 
 function checkMonitoringResult(tab, query, data) {
@@ -135,9 +135,13 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         readingGithub = "list";
         const reuse = reuseGithubList && w.githubReadError?.part !== "list" &&
           w.data?.items.some((item) => String(item.number) === String(w.selected));
-        const data = reuse ? w.data : await read(w.tab, { page: w.page, state: w.githubState });
+        const inbox = state.view === "approvals";
+        const data = reuse ? w.data : inbox ? await read("requirement-inbox",{page:w.page}) : await read(w.tab, { page: w.page, state: w.githubState });
         if(!isCurrent(w,g))return;
-        assertGithubSource(data);
+        if (inbox && (data.source !== "local-inbox" || data.actor !== state.snapshot.auth?.actor ||
+            data.projectId !== state.snapshot.project.id || data.repo !== state.snapshot.project.repo || !Array.isArray(data.items)))
+          throw Error("待办来源或管理身份不一致，请刷新。");
+        if (!inbox) assertGithubSource(data);
         w.data=data;
         const selected=(data.items||[]).find(x=>String(x.number)===String(w.selected))||(data.items||[])[0];
         if(!selected){clearSelection(w);w.githubReadError=null;return;}
@@ -169,6 +173,14 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           w.reviewDraft=freshReview();
           w.decisionDraft=null;w.relatedPull=null;
           w.reviews=null;
+        }
+        if (inbox) {
+          const record = decisionOf(detail.item,state.snapshot.project);
+          if (!record || record.actor !== state.snapshot.auth?.actor || !["submit","resubmit"].includes(record.payload.decision)) {
+            w.data={...data,items:data.items.filter(row=>row.number!==selected.number)};
+            clearSelection(w);
+            return;
+          }
         }
         w.detail=detail;
         if(w.tab==="github-issues"){
@@ -270,7 +282,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       result.observedAt = data.sync.observedAt;
     } catch (error) {
       if (!same()) return;
-      if (error.status === 401) { requireAuthentication(error); return; }
+      if (error.status === 401) { requireAuthentication(error); render(); return; }
       result.error = error.message || "PR 读取失败";
     } finally { if (same()) { result.loading=false; render(); } }
   }
@@ -281,9 +293,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(!action?.startsWith("wb-")||action==="wb-open-trace")return false;
     const w=ensure();if(!w||button.disabled)return true;
     event.preventDefault?.();
-    if (action === "wb-decision-open") {
+    if (action === "wb-mobile-back") {
+      w.mobileDetail=false; render();
+    } else if (action === "wb-mobile-action") {
+      w.requirementSection="document";render();document.querySelector(".rw-decision")?.focus();
+    } else if (action === "wb-permission-refresh") {
+      void refreshSnapshot();
+    } else if (action === "wb-decision-open") {
       const binding = decisionBinding(state,w);
-      if (binding && ["return","reject"].includes(button.dataset.value)) {
+      if (binding && ["return","reject","submit","resubmit"].includes(button.dataset.value)) {
         w.decisionDraft = { key:JSON.stringify(binding), action:button.dataset.value, note:"" };
         render();
       }
@@ -396,7 +414,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       w.commentPage=Math.min(githubWorkspace.maxPage,Math.max(1,Number(button.dataset.page)||1));void sync(true, { reuseGithubList: true });
     }else if(action==="wb-select"){
       if(dirty(w)){w.error="请先保存或取消当前录入。";render();return true;}
-      clearSelection(w);w.selected=button.dataset.id;
+      clearSelection(w);w.selected=button.dataset.id;w.mobileDetail=true;
       if(w.view==="requirements")void sync(true, { reuseGithubList: true });else render();
     }else if(action==="wb-detail-filter"){
       w.detailFilter=button.dataset.value;w.detailPage=1;render();
@@ -506,7 +524,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         w.error=error.message;
       },
     });
-    if(result&&state.workbench===w&&usable()&&sameDecision()){
+    if(result&&state.workbench===w&&w.scope===projectKey()&&usable()&&sameDecision()){
       const selected=w.selected;
       w.draft=null;w.decisionDraft=null;w.reviewDraft=freshReview();w.error="";
       w.selected=w.view==="requirements"?selected:result.record?recordIdentity(result.record):selected;
@@ -567,7 +585,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if (id === "wb-decision-form") {
       event.preventDefault();
       const b = w && decisionBinding(state,w), d = w?.decisionDraft;
-      if (!b || !d || JSON.stringify(b) !== d.key || !["return","reject"].includes(d.action) || !d.note.trim()) return true;
+      if (!b || !d || JSON.stringify(b) !== d.key || !["return","reject","submit","resubmit"].includes(d.action) || !d.note.trim()) return true;
       const {projectId,repo,expectedVersion,...version} = b;
       void save(w,{kind:"requirement-decision",projectId,repo,expectedVersion,
         payload:{...version,decision:d.action,note:d.note.trim()}});

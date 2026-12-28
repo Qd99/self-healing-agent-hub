@@ -22,6 +22,16 @@ export function createWorkbenchService({
       const { project } = await loadConfig();
       return readTestingGovernance((await store.read()).workbenchRecords, project, params);
     },
+    async pendingRequirements(project, actor) {
+      const latest = new Map();
+      const {workbenchRecords} = await store.read();
+      for (const record of workbenchRecords ?? []) {
+        if (record.kind === "requirement-decision" && record.project === projectOf(project))
+          latest.set(record.payload.issueNumber, record);
+      }
+      return [...latest.values()].filter(record => record.actor === actor && ["submit","resubmit"].includes(record.payload.decision))
+        .sort((a,b) => b.at.localeCompare(a.at) || b.payload.issueNumber - a.payload.issueNumber);
+    },
     async workbenchRecords(query, expectedProject) {
       const config = await loadConfig();
       if (expectedProject && projectOf(expectedProject) !== projectOf(config.project))

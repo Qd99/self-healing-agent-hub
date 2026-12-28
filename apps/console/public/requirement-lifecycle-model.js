@@ -21,7 +21,7 @@ export function decisionOf(item, project) {
     p?.issueNumber === item.number &&
     p.contractHash === item.contractHash &&
     p.baselineSha === item.baselineSha &&
-    ["reject", "return"].includes(p.decision)
+    ["reject", "return", "submit", "resubmit"].includes(p.decision)
     ? record
     : null;
 }
@@ -40,6 +40,7 @@ export function decisionBinding(s, w) {
     s.loading ||
     s.refreshing ||
     s.pendingAction ||
+    !s.snapshot.csrfToken || !s.snapshot.auth?.actor ||
     !s.snapshot.capabilities?.approve ||
     s.snapshot.storage?.status === "read-only" ||
     w.scope !== workbenchScope(s) ||
@@ -58,7 +59,7 @@ export function decisionBinding(s, w) {
     !/^[a-f0-9]{64}$/.test(item.contractHash) ||
     !/^[a-f0-9]{40}$/.test(item.baselineSha) ||
     !Object.hasOwn(item, "requirementDecision") ||
-    (item.requirementDecision !== null && !decisionOf(item, project))
+    (item.requirementDecision !== null && (!decisionOf(item, project) || item.requirementDecision.actor !== s.snapshot.auth.actor))
   )
     return null;
   return {

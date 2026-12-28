@@ -13,25 +13,26 @@ export const requirementSections = (tab) => tab === "github-prs"
 export const requirementPaneKey = (workbench, ...identity) =>
   JSON.stringify([workbench.scope, workbench.tab, ...identity]);
 // Scope keys can reach the DOM. Only expose a local serial, never the session credential.
-const metricSessions = new WeakMap();
+const workspaceSessions = new WeakMap();
 let nextSession = 0;
-function metricSession(state) {
+function sessionSerial(state) {
   const token = state.snapshot?.csrfToken;
   if (!token) {
-    metricSessions.delete(state);
+    workspaceSessions.delete(state);
     return null;
   }
-  const current = metricSessions.get(state);
+  const current = workspaceSessions.get(state);
   if (current?.token === token) return current.serial;
   const serial = ++nextSession;
-  metricSessions.set(state, { token, serial });
+  workspaceSessions.set(state, { token, serial });
   return serial;
 }
 
 export function workbenchScope(state) {
   const { project, monitoring } = state.snapshot ?? {};
   const scope = [state.mode, project?.id, project?.repo];
-  if (state.view === "metrics") scope.push(monitoring, metricSession(state));
+  if (state.view === "metrics") scope.push(monitoring, sessionSerial(state));
+  else if (state.view === "requirements" || state.view === "approvals") scope.push(state.view, state.snapshot?.auth?.actor, sessionSerial(state));
   else scope.push(null);
   return JSON.stringify(scope);
 }
