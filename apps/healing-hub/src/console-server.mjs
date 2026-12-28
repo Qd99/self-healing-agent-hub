@@ -263,6 +263,30 @@ export function createConsoleServer({
         }
         return;
       }
+      if (route === "/superagent/rooms") {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.createRoom(await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.listRooms());
+        }
+        return;
+      }
+      const superagentMessages = /^\/superagent\/rooms\/([a-z0-9-]{8,64})\/messages$/.exec(route);
+      if (superagentMessages) {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.postMessage(superagentMessages[1], await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          const since = Number(new URL(request.url, "http://localhost").searchParams.get("since") ?? 0) || 0;
+          json(response, 200, await superagent.listMessages(superagentMessages[1], since));
+        }
+        return;
+      }
       if (route === "/superagent/events") {
         requireMethod(request, "GET");
         request.resume();
