@@ -45,6 +45,10 @@ export const EVENT_TYPES = Object.freeze([
   "model.key_rotated",
   "model.key_revoked",
   "budget.rejected",
+  "plan.created",
+  "plan.node",
+  "plan.completed",
+  "plan.blocked",
 ]);
 
 export const KEY_STATUSES = Object.freeze(["none", "active", "revoked"]);
@@ -153,7 +157,8 @@ export function validateSuperagentState(state) {
     !(state.eventSeq === undefined || (Number.isSafeInteger(state.eventSeq) && state.eventSeq >= 0)) ||
     !(state.rooms === undefined || (Array.isArray(state.rooms) && state.rooms.length <= 500)) ||
     !(state.messages === undefined || (Array.isArray(state.messages) && state.messages.length <= 20000)) ||
-    !(state.modelConfigs === undefined || (Array.isArray(state.modelConfigs) && state.modelConfigs.length <= 200))
+    !(state.modelConfigs === undefined || (Array.isArray(state.modelConfigs) && state.modelConfigs.length <= 200)) ||
+    !(state.plans === undefined || (Array.isArray(state.plans) && state.plans.length <= 500))
   )
     throw invalid("SuperAgent 持久状态无效。");
   for (const code of state.pairingCodes) {
@@ -349,4 +354,91 @@ export function publicModelConfig(config) {
   const rest = { ...config, params: { ...config.params } };
   delete rest.keyCipher;
   return rest;
+}
+
+/** Coordinator plans (HUB-SUPER-005): goal -> subtask DAG -> Runs. */
+export const PLAN_STATUSES = Object.freeze(["active", "blocked", "completed", "cancelled"]);
+export const PLAN_NODE_STATUSES = Object.freeze([
+  "pending", "unassigned", "dispatched", "running", "waiting_approval",
+  "blocked", "completed", "failed",
+]);
+
+const isNodeKey = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v);
+
+function validatePlanNodes(nodes) {
+  if (!Array.isArray(nodes) || nodes.length < 1 || nodes.length > 50)
+    throw invalid("计划子任务列表无效（1-50 个）。");
+  const keys = new Set();
+  const out = nodes.map((node) => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) throw invalid("子任务节点无效。");
+    if (!isNodeKey(node.key)) throw invalid("子任务 key 无效。");
+    if (keys.has(node.key)) throw invalid(`子任务 key 重复：${node.key}`);
+    keys.add(node.key);
+    if (!isText(node.title, 500)) throw invalid("子任务标题无效。");
+    const requiredCapabilities = node.requiredCapabilities ?? [];
+    if (!Array.isArray(requiredCapabilities) || requiredCapabilities.length > 20 ||
+        requiredCapabilities.some((v) => !isText(v, 128)))
+      throw invalid("requiredCapabilities 无效。");
+    const dependsOn = node.dependsOn ?? [];
+    if (!Array.isArray(dependsOn) || dependsOn.length > 50 || dependsOn.some((v) => !isNodeKey(v)))
+      throw invalid("dependsOn 无效。");
+    if (node.agentId !== undefined && node.agentId !== null && !isId(node.agentId))
+      throw invalid("指派 agentId 无效。");
+    const estimatedCost = node.estimatedCost ?? null;
+    if (estimatedCost !== null &&
+        (typeof estimatedCost !== "number" || !Number.isFinite(estimatedCost) || estimatedCost < 0))
+      throw invalid("estimatedCost 无效。");
+    return {
+      key: node.key, title: node.title.trim(),
+      requiredCapabilities: requiredCapabilities.map((v) => v.trim()),
+      dependsOn: [...new Set(dependsOn)],
+      agentId: node.agentId ?? null, estimatedCost,
+      gated: node.gated === true,
+    };
+  });
+  for (const node of out)
+    for (const dep of node.dependsOn)
+      if (!keys.has(dep)) throw invalid(`依赖不存在：${node.key} -> ${dep}`);
+  // Cycle check (DFS with colors).
+  const byKey = new Map(out.map((n) => [n.key, n]));
+  const color = new Map();
+  const visit = (key, path) => {
+    if (color.get(key) === 2) return;
+    if (color.get(key) === 1) throw invalid(`计划存在环：${[...path, key].join(" -> ")}`);
+    color.set(key, 1);
+    for (const dep of byKey.get(key).dependsOn) visit(dep, [...path, key]);
+    color.set(key, 2);
+  };
+  for (const node of out) visit(node.key, []);
+  return out;
+}
+
+export function validatePlanCreate(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("创建计划请求无效。");
+  if (!isText(body.goal, 1000)) throw invalid("计划目标无效。");
+  if (body.roomId !== undefined && body.roomId !== null && !isId(body.roomId))
+    throw invalid("roomId 无效。");
+  let nodes = body.nodes;
+  if ((nodes === undefined || nodes === null) && body.template === "default") {
+    // Deterministic template split; real LLM decomposition is a later slice.
+    nodes = [
+      { key: "analyze", title: `分析：${body.goal.trim()}`, dependsOn: [] },
+      { key: "implement", title: `实现：${body.goal.trim()}`, dependsOn: ["analyze"] },
+      { key: "verify", title: `验证：${body.goal.trim()}`, dependsOn: ["implement"] },
+    ];
+  }
+  return { goal: body.goal.trim(), roomId: body.roomId ?? null, nodes: validatePlanNodes(nodes) };
+}
+
+export function validatePlanNodePatch(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("节点修改请求无效。");
+  const action = body.action ?? (body.agentId ? "reassign" : null);
+  if (!["reassign", "retry"].includes(action)) throw invalid("action 必须是 reassign 或 retry。");
+  if (action === "reassign" && !isId(body.agentId)) throw invalid("改派 agentId 无效。");
+  return { action, agentId: body.agentId ?? null };
+}
+
+export function publicPlan(plan) {
+  return { ...plan, nodes: plan.nodes.map((n) => ({ ...n, dependsOn: [...n.dependsOn],
+    requiredCapabilities: [...n.requiredCapabilities] })) };
 }

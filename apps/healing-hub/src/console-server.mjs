@@ -333,6 +333,31 @@ export function createConsoleServer({
         }
         return;
       }
+      if (route === "/superagent/plans") {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.createPlan(await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.listPlans());
+        }
+        return;
+      }
+      const superagentPlanNode = /^\/superagent\/plans\/([a-z0-9-]{8,64})\/nodes\/([a-z0-9][a-z0-9-]{0,63})$/.exec(route);
+      if (superagentPlanNode) {
+        requireMethod(request, "PATCH");
+        auth.assertWrite(request, identity);
+        json(response, 200, await superagent.patchPlanNode(superagentPlanNode[1], superagentPlanNode[2], await readBody(request), identity.actor));
+        return;
+      }
+      const superagentPlan = /^\/superagent\/plans\/([a-z0-9-]{8,64})$/.exec(route);
+      if (superagentPlan) {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await superagent.getPlan(superagentPlan[1]));
+        return;
+      }
       if (route === "/superagent/events") {
         requireMethod(request, "GET");
         request.resume();
