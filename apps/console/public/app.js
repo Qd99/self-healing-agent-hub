@@ -10,6 +10,7 @@ import { createCollabController } from "./collab-controller.js";
 import { createWorkspace97Controller } from "./workspace97-controller.js";
 import { createRnd98Controller } from "./rnd98-controller.js";
 import { createOps99Controller } from "./ops99-controller.js";
+import { createKr100Controller } from "./kr100-controller.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
 import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
@@ -148,6 +149,7 @@ const workspace97Controller = createWorkspace97Controller({ state, api, render, 
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMutation,
   onSelectRun: () => void workbenchController.sync() });
 const ops99Controller = createOps99Controller({ state, api, render, toast });
+const kr100Controller = createKr100Controller({ state, api, render, toast });
 app.addEventListener("toggle", workbenchController.handleToggle, true);
 for (const type of ["pointerdown", "compositionstart"])
   app.addEventListener(type, jenkinsController.holdPicker, true);
@@ -353,6 +355,7 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   void workspace97Controller.sync();
   void rnd98Controller.sync(manualRefresh);
   void ops99Controller.sync(manualRefresh);
+  void kr100Controller.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -771,6 +774,7 @@ document.addEventListener("click", (event) => {
   if (workspace97Controller.handleClick(event, button)) return;
   if (rnd98Controller.handleClick(event, button)) return;
   if (ops99Controller.handleClick(event, button)) return;
+  if (kr100Controller.handleClick(event, button)) return;
   if (!button || button.disabled) return;
   if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
     const { job, build } = button.dataset;
@@ -1173,6 +1177,7 @@ document.addEventListener("submit", (event) => {
   if (workspace97Controller.handleSubmit(event)) return;
   if (rnd98Controller.handleSubmit(event)) return;
   if (ops99Controller.handleSubmit(event)) return;
+  if (kr100Controller.handleSubmit(event)) return;
   if(workbenchController.handleSubmit(event))return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();

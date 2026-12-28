@@ -1,7 +1,6 @@
 import { repairAssociations, repairStates } from "./v20/shared/repair-associations.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { renderWorkerObservations } from "./v20/domains/workers/index.js";
-import { renderWorkbenchPage } from "./workbench-views.js";
 import { isV20, workspaceExecution } from "./workspace-model.js";
 import { table, time as repairTime } from "./workbench-view-kit.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
@@ -19,6 +18,7 @@ import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.
 import { renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
 import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
 import { renderActivity99, renderEngines99, renderHealing99, renderMetrics99 } from "./ops99-views.js";
+import { renderKnowledge100, renderRadar100 } from "./kr100-views.js";
 import {
   renderRulesPage,
   renderRoutingDetail,
@@ -158,8 +158,8 @@ function renderPage(s) {
     delivery: renderDelivery98,
     metrics: renderMetrics99,
     healing: (s) => renderHealing99(s, renderHealingPage),
-    knowledge:renderWorkbenchPage,
-    radar:renderWorkbenchPage,
+    knowledge: renderKnowledge100,
+    radar: renderRadar100,
     tasks: renderTasks97,
     engines: (s) => renderEngines99(s, engines),
     rules: renderRulesPage,
