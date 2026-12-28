@@ -44,6 +44,23 @@ export async function detectClis(run = execFileAsync) {
   return found;
 }
 
+/**
+ * Pull this node's own model config (the sole plaintext exit for its API
+ * key, node-credential authenticated) and persist it into the local 0600
+ * config for injection into child processes. The key is never printed.
+ */
+export async function syncModelConfig(config, path = configPath()) {
+  const response = await fetch(new URL("/api/healing/superagent/node/model-config", config.hubUrl), {
+    headers: { Authorization: `Bearer ${config.nodeCredential}` },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(data?.error?.message || `Hub 返回 ${response.status}`);
+  const next = { ...config, modelConfig: data.config };
+  await saveConfig(next, path);
+  return next;
+}
+
 async function api(hubUrl, route, body) {
   const response = await fetch(new URL(route, hubUrl), {
     method: "POST",
@@ -90,6 +107,8 @@ export async function pollOnce(config, { execute } = {}) {
       console.log(`[heal-agent] 执行任务 ${run.id}: ${run.task}`);
       return `已回显执行：${run.task}`;
     });
+  await syncModelConfig(config).catch((error) =>
+    console.error(`[heal-agent] 模型配置同步失败：${error.message}`));
   await api(config.hubUrl, "/api/healing/superagent/heartbeat", {
     nodeCredential: config.nodeCredential,
   });
@@ -128,6 +147,14 @@ async function main(argv) {
     console.log(`已配对：${config.agentName}（runtime ${config.runtimeId}），凭据已存 ${configPath()}`);
     return;
   }
+  if (command === "config") {
+    const config = await syncModelConfig(await loadConfig());
+    const model = config.modelConfig;
+    console.log(model
+      ? `模型配置已同步：${model.provider}/${model.model}（Key 状态 ${model.keyStatus}，已存本地配置）`
+      : "Hub 尚未为该 Agent 配置模型。");
+    return;
+  }
   if (command === "status") {
     const config = await loadConfig();
     console.log(`Agent ${config.agentName} @ ${config.hubUrl}（runtime ${config.runtimeId}）`);
@@ -147,7 +174,7 @@ async function main(argv) {
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
   }
-  console.log("用法：heal-agent <pair|run|status>");
+  console.log("用法：heal-agent <pair|run|status|config>");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

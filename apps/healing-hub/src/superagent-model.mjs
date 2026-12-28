@@ -41,7 +41,13 @@ export const EVENT_TYPES = Object.freeze([
   "approval.requested",
   "room.created",
   "room.message",
+  "model.config_updated",
+  "model.key_rotated",
+  "model.key_revoked",
+  "budget.rejected",
 ]);
+
+export const KEY_STATUSES = Object.freeze(["none", "active", "revoked"]);
 
 export const ROOM_TYPES = Object.freeze(["project", "dm", "task"]);
 export const MESSAGE_TYPES = Object.freeze([
@@ -146,7 +152,8 @@ export function validateSuperagentState(state) {
     !(state.events === undefined || (Array.isArray(state.events) && state.events.length <= 10000)) ||
     !(state.eventSeq === undefined || (Number.isSafeInteger(state.eventSeq) && state.eventSeq >= 0)) ||
     !(state.rooms === undefined || (Array.isArray(state.rooms) && state.rooms.length <= 500)) ||
-    !(state.messages === undefined || (Array.isArray(state.messages) && state.messages.length <= 20000))
+    !(state.messages === undefined || (Array.isArray(state.messages) && state.messages.length <= 20000)) ||
+    !(state.modelConfigs === undefined || (Array.isArray(state.modelConfigs) && state.modelConfigs.length <= 200))
   )
     throw invalid("SuperAgent 持久状态无效。");
   for (const code of state.pairingCodes) {
@@ -203,7 +210,9 @@ export function validateSuperagentState(state) {
       run.cost < 0 ||
       !isDate(run.createdAt) ||
       !isDate(run.updatedAt) ||
-      !(run.roomId === undefined || run.roomId === null || isId(run.roomId))
+      !(run.roomId === undefined || run.roomId === null || isId(run.roomId)) ||
+      !(run.estimatedCost === undefined || run.estimatedCost === null ||
+        (typeof run.estimatedCost === "number" && Number.isFinite(run.estimatedCost) && run.estimatedCost >= 0))
     )
       throw invalid("Run 记录无效。");
   }
@@ -213,7 +222,11 @@ export function validateRunCreate(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("派活请求无效。");
   if (!isId(body.agentId)) throw invalid("agentId 无效。");
   if (!isText(body.task, 2000)) throw invalid("任务描述无效。");
-  return { agentId: body.agentId, task: body.task.trim() };
+  const estimatedCost = body.estimatedCost ?? null;
+  if (estimatedCost !== null &&
+      (typeof estimatedCost !== "number" || !Number.isFinite(estimatedCost) || estimatedCost < 0))
+    throw invalid("estimatedCost 无效。");
+  return { agentId: body.agentId, task: body.task.trim(), estimatedCost };
 }
 
 export function validateRunReport(body) {
@@ -285,3 +298,55 @@ export function validateMessageCreate(body) {
 
 export function publicRoom(room) { return { ...room, memberAgentIds: [...room.memberAgentIds] }; }
 export function publicMessage(message) { return { ...message, mentions: [...(message.mentions ?? [])] }; }
+
+/** Validate a per-Agent model config write (HUB-SUPER-004). The apiKey,
+ * when present, is write-only: it is encrypted by the service and never
+ * echoed back. */
+export function validateModelConfig(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("模型配置无效。");
+  if (!isText(body.provider, 64)) throw invalid("provider 无效。");
+  if (!isText(body.model, 128)) throw invalid("model 无效。");
+  const params = body.params ?? {};
+  if (typeof params !== "object" || Array.isArray(params)) throw invalid("模型参数无效。");
+  const temperature = params.temperature ?? null;
+  if (temperature !== null && (typeof temperature !== "number" || temperature < 0 || temperature > 2))
+    throw invalid("temperature 无效。");
+  const contextLimit = params.contextLimit ?? null;
+  if (contextLimit !== null && (!Number.isSafeInteger(contextLimit) || contextLimit < 1))
+    throw invalid("contextLimit 无效。");
+  const toolPermissions = params.toolPermissions ?? [];
+  if (!Array.isArray(toolPermissions) || toolPermissions.length > 50 ||
+      toolPermissions.some((v) => !isText(v, 64)))
+    throw invalid("toolPermissions 无效。");
+  const budget = (value, label) => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+      throw invalid(`${label} 无效。`);
+    return value;
+  };
+  if (body.apiKey !== undefined && body.apiKey !== null && !isText(body.apiKey, 512))
+    throw invalid("apiKey 无效。");
+  return {
+    provider: body.provider.trim(),
+    model: body.model.trim(),
+    params: { temperature, contextLimit, toolPermissions: toolPermissions.map((v) => v.trim()) },
+    budgetPerRun: budget(body.budgetPerRun, "budgetPerRun"),
+    budgetDaily: budget(body.budgetDaily, "budgetDaily"),
+    freeTier: body.freeTier === true,
+    apiKey: body.apiKey ?? null,
+  };
+}
+
+export function validateApiKey(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !isText(body.apiKey, 512))
+    throw invalid("apiKey 无效。");
+  return { apiKey: body.apiKey };
+}
+
+/** Public view: masked key + fingerprint only, never ciphertext/plaintext. */
+export function publicModelConfig(config) {
+  if (!config) return null;
+  const rest = { ...config, params: { ...config.params } };
+  delete rest.keyCipher;
+  return rest;
+}

@@ -14,7 +14,7 @@ import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
-import { readSecretFile } from "./secrets.mjs";
+import { readSecret, readSecretFile } from "./secrets.mjs";
 import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
 import {
   canonicalPath,
@@ -99,6 +99,9 @@ export function createConsoleServer({
     dataDir: storageRoot,
     clock,
     sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+    // Master key for encrypting per-Agent model API keys at rest;
+    // SUPERAGENT_MASTER_KEY_FILE (0600) preferred over the environment.
+    masterKey: readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY"),
   });
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
@@ -159,6 +162,15 @@ export function createConsoleServer({
             ? await superagent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
             : await superagent.claimRuns(body?.nodeCredential),
         );
+        return;
+      }
+      if (route === "/superagent/node/model-config") {
+        requireMethod(request, "GET");
+        request.resume();
+        // Sole plaintext exit for a model key: the owning node's daemon,
+        // authenticated by its per-node credential (Bearer), HTTPS in prod.
+        const credential = /^Bearer\s+(.+)$/.exec(request.headers.authorization ?? "")?.[1];
+        json(response, 200, await superagent.nodeModelConfig(credential));
         return;
       }
       if (route === "/superagent/register" || route === "/superagent/heartbeat") {
@@ -242,6 +254,40 @@ export function createConsoleServer({
         requireMethod(request, "GET");
         request.resume();
         json(response, 200, await superagent.listAgents());
+        return;
+      }
+      const superagentModelConfig = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/model-config$/.exec(route);
+      if (superagentModelConfig) {
+        if (request.method === "PUT") {
+          auth.assertWrite(request, identity);
+          json(response, 200, await superagent.putModelConfig(superagentModelConfig[1], await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.getModelConfig(superagentModelConfig[1]));
+        }
+        return;
+      }
+      const superagentKeyRotate = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/key\/rotate$/.exec(route);
+      if (superagentKeyRotate) {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        json(response, 200, await superagent.rotateModelKey(superagentKeyRotate[1], await readBody(request), identity.actor));
+        return;
+      }
+      const superagentKey = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/key$/.exec(route);
+      if (superagentKey) {
+        requireMethod(request, "DELETE");
+        auth.assertWrite(request, identity);
+        request.resume();
+        json(response, 200, await superagent.revokeModelKey(superagentKey[1], identity.actor));
+        return;
+      }
+      const superagentUsage = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/usage$/.exec(route);
+      if (superagentUsage) {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await superagent.agentUsage(superagentUsage[1]));
         return;
       }
       const superagentRevoke = /^\/superagent\/runtimes\/([a-z0-9-]{8,64})\/revoke$/.exec(route);
