@@ -1,13 +1,9 @@
+import { projectScope } from "./project-scope.js";
+export { projectScope };
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
 const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
-
-export function projectScope(project) {
-  return nonempty(project?.id) && nonempty(project?.repo)
-    ? JSON.stringify([project.id, project.repo])
-    : null;
-}
 
 // Mirror the Hub's verificationTarget using independent task facts only.
 function currentTarget(entry) {
@@ -142,3 +138,13 @@ export function deliveryList(snapshot, { deliveryQuery = "", deliveryStatus = "a
   }
   return { total, rows };
 }
+
+export const deliveryLabels = Object.freeze({
+  passed: "CI 通过",
+  failed: "CI 失败",
+  pending: "等待 CI",
+  unknown: "未核验",
+  stale: "回执已过期",
+  mismatch: "核验不匹配",
+  error: "核验读取异常",
+});

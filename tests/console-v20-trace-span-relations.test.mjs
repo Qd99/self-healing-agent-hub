@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderTrace } from "../apps/console/public/v20/domains/observability/index.js";
+import { renderTrace } from "../apps/console/public/v20/domains/trace/index.js";
 import { createWorkspaceLoader, workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 
 const workflow = "paper-bind", selected = "workflow:" + workflow, ready = (value) => ({ state: "ready", value });

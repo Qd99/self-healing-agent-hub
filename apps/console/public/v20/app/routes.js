@@ -55,7 +55,8 @@ export function governanceHref(page=1,batchId,revision) {
 export function parseRoute(hash = "") {
   const [candidate, search = ""] = hash.replace(/^#/, "").split("?", 2);
   const params = new URLSearchParams(search);
-  const taskId = ["tasks", "approvals"].includes(candidate)
+  const projectView = candidate === "tasks" && params.getAll("view").length === 1 && params.get("view") === "project";
+  const taskId = !(candidate === "tasks" && params.has("view")) && ["tasks", "approvals"].includes(candidate)
     ? params.get("task")
     : null;
   const target = taskId
@@ -69,6 +70,7 @@ export function parseRoute(hash = "") {
     : null;
   return {
     page: selected,
+    ...(projectView ? { taskView: "project" } : {}),
     taskId,
     scope:
       selected === "tasks" && scopes.has(params.get("scope"))
@@ -86,8 +88,10 @@ export function routeHref({
   scope = "all",
   record,
   governance,
+  taskView,
 } = {}) {
   const target = Object.hasOwn(registry, page) ? page : "overview";
+  if (target === "tasks" && taskView === "project") return "#tasks?view=project";
   const params = new URLSearchParams();
   if (target === "tasks" && taskId) params.set("task", taskId);
   if (target === "tasks" && scope !== "all" && scopes.has(scope))

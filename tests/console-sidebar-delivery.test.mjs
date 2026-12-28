@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { NAV_GROUPS } from "../apps/console/public/navigation.js";
 import { pages, renderShell } from "../apps/console/public/views.js";
+import { normalizeVerificationPolicy, inspectDeliveryBinding, verificationTarget } from "../apps/healing-hub/src/github-verification.mjs";
 import { snapshot } from "../apps/console/test/helpers/snapshot.mjs";
 
 const prototypeGroups = [
@@ -68,12 +69,31 @@ test("delivery shows PR and CI records from snapshot tasks", () => {
     },
     { title: "无交付记录的任务", task: { id: "unpublished" } },
   ]);
-  const rows = html.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0] ?? "";
-  assert.match(html, /<th scope="col">任务<\/th>/);
-  assert.match(html, /<th scope="col">PR 编号<\/th>/);
-  assert.match(html, /<th scope="col">提交<\/th>/);
-  assert.match(html, /<th scope="col">CI 核验状态<\/th>/);
-  assert.match(rows, /修复 &lt;组件&gt;[\s\S]*#42[\s\S]*0123456789abcdef0123456789abcdef01234567[\s\S]*passed/);
+  // Original rows above are external/self-reported only and lack a project binding.
+  const oldRows = html.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0] ?? "";
+  assert.doesNotMatch(oldRows, /passed|修复 &lt;组件&gt;|待核验任务|#42|#43/);
+  const proj = snapshot().project, repo = proj.repo;
+  const scope = JSON.stringify([proj.id, repo]);
+  const policy = normalizeVerificationPolicy({ requiredStatusContexts:["synthetic/check"], trustedStatusCreators:["fixture-bot"] });
+  const task = { id:"verified",payload:{repo},metadata:{createdAt:"2026-11-25T00:00:00.000Z"} };
+  const proposal = {id:"candidate-one",kind:"code-change",version:2,contentHash:"c".repeat(64),
+    candidate:{version:2,baseCommitSha:"a".repeat(40),treeSha:"b".repeat(40)}};
+  const result = {changes:{pr:42,commit}};
+  const binding = inspectDeliveryBinding({projectScope:scope,verificationPolicy:policy}).binding;
+  const target = verificationTarget({task,proposal,result,policy});
+  const bound = renderHash("#delivery", [
+    {title:"修复 <组件>",task,proposal,result,deliveryBinding:binding,verification:{
+      schemaVersion:1,provider:"github",status:"passed",checkedAt:"2026-11-25T01:00:00.000Z",target,
+      checks:{pullRequest:"pass",commit:"pass",files:"pass",ci:"pass"}}},
+    {title:"待核验任务",task:{id:"published",payload:{repo}},deliveryBinding:binding,result:{changes:{pr:43}}},
+    {title:"无交付记录的任务",task:{id:"unpublished",payload:{repo}},deliveryBinding:binding},
+  ]);
+  const rows = bound.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0] ?? "";
+  assert.match(bound, /<th scope="col">任务<\/th>/);
+  assert.match(bound, /<th scope="col">PR 编号<\/th>/);
+  assert.match(bound, /<th scope="col">提交<\/th>/);
+  assert.match(bound, /<th scope="col">CI 核验状态<\/th>/);
+  assert.match(rows, /修复 &lt;组件&gt;[\s\S]*#42[\s\S]*0123456789abcdef0123456789abcdef01234567[\s\S]*CI\s*(?:已)?通过/);
   assert.match(rows, /待核验任务[\s\S]*#43[\s\S]*未核验/);
   assert.doesNotMatch(rows, /无交付记录的任务|修复 <组件>/);
 });

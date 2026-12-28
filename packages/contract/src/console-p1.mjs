@@ -109,6 +109,7 @@ export const existingOperations = Object.freeze({
   testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
+  alertHistoryRead: read("/advanced/alerts", "alert-history"),
   profilesRead: read("/advanced/profiles", "profiles"),
   jobsRead: read("/advanced/jobs"),
   jobRead: read("/advanced/job", "job"),

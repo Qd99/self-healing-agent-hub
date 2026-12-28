@@ -11,5 +11,6 @@ const check = (condition) => {
       code: "INVALID_RESPONSE",
     });
 };
+const date = (v) => text(v) && Number.isFinite(Date.parse(v));
 
-export { record, text, nonempty, integer, positiveInteger, boundedText, one, check };
+export { record, text, nonempty, integer, positiveInteger, boundedText, one, check, date };

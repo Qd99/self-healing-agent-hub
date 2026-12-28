@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { renderKnowledge, renderRadar, renderTests } from "../apps/console/public/v20/domains/analysis/index.js";
+import { renderKnowledge } from "../apps/console/public/v20/domains/knowledge/index.js";
+import { renderRadar } from "../apps/console/public/v20/domains/radar/index.js";
+import { renderTests } from "../apps/console/public/v20/domains/analysis/index.js";
 import { evaluationSummary, reportSummary } from "../apps/console/public/workbench-model.js";
 
 const ready = (value) => ({ state: "ready", value });

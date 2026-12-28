@@ -4,7 +4,7 @@ import { routeHref } from "../apps/console/public/v20/app/routes.js";
 import { mountConsole } from "../apps/console/public/v20/app/main.js";
 import { createV20Client } from "../apps/console/public/v20/api/client.js";
 import { json, memoryStorage, snapshot } from "../apps/console/test/helpers/snapshot.mjs";
-import { renderDelivery } from "../apps/console/public/v20/domains/operations/index.js";
+import { renderDelivery } from "../apps/console/public/v20/domains/delivery/index.js";
 import {
   entryCandidateHash,
   hasSideEffects,

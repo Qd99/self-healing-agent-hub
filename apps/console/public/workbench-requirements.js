@@ -16,6 +16,7 @@ import {
   uiSelect,
   uiStatus,
 } from "./workbench-view-kit.js";
+import { assessReviews, renderCoverage } from "./v20/domains/approvals/index.js";
 import { icon } from "./icons.js";
 import { renderDocumentMarkdown } from "./workbench-markdown.js";
 import {
@@ -26,6 +27,7 @@ import {
   matchingText,
   requirementPaneKey,
   requirementSections,
+  workbenchScope,
   workbenchTabs,
 } from "./workbench-model.js";
 import {
@@ -178,16 +180,16 @@ function renderList(w, pr, controls) {
 }
 
 function issueReview(state, w, item) {
+  const fresh = state.mode === "live" && !state.authRequired && !state.authPending &&
+    !state.error && !state.stale && !state.loading && !state.refreshing && !w.loading &&
+    !w.error && !w.githubReadError && w.scope === workbenchScope(state);
+  const assessment = assessReviews({
+    detail: { state: "ready", value: w.detail },
+    reviewCurrent: w.reviews && { state: "ready", value: w.reviews },
+  }, { mode: "issues", number: Number(w.selected) }, state.snapshot?.project, fresh);
+  const coverage = renderCoverage(assessment);
   if (!w.reviews)
-    return section(
-      "本地三方评审账本",
-      note(w.loading ? "正在读取本地评审记录" : "尚未读取本地评审记录"),
-    );
-  const current = (w.reviews.items || []).filter(
-    ({ payload }) =>
-      payload.contractHash === item.contractHash &&
-      payload.baselineSha === item.baselineSha,
-  );
+    return section("本地三方评审账本", coverage + note(w.loading ? "正在读取本地评审记录" : "尚未读取本地评审记录"));
   const draft = w.reviewDraft;
   const cards = `<div class="wb-review-grid">${[
     "product",
@@ -195,7 +197,7 @@ function issueReview(state, w, item) {
     "testing",
   ]
     .map((role) => {
-      const entry = current.find(({ payload }) => payload.role === role);
+      const entry = assessment.current?.byRole?.get(role);
       return `<article><h3>${label(role)}</h3>${
         entry
           ? status(entry.payload.verdict) +
@@ -218,7 +220,8 @@ function issueReview(state, w, item) {
       ["正文指纹", item.contractHash],
       ["仓库基线", item.baselineSha],
     ]) +
-      cards +
+      coverage +
+      (assessment.known ? cards : "") +
       note(
         "单管理身份的角色记录不证明三位独立审查人。GitHub 标签与本地人工记录均不触发开发授权。",
       ) +

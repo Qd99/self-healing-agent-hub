@@ -90,23 +90,52 @@ function historyLabel(row, binding, current) {
   return "与当前读取不一致，待核对";
 }
 
-export function renderReviewEvidence(r, selected, project, href, fresh) {
-  if (selected.mode !== "issues" || !integer(selected.number, 1, 1e9)) return "";
-  const boundary = "Hub 本地角色记录，只读。摘要仅绑定标题、正文、状态，不包含评论、有效人工决定或依赖；当前接口仅有产品、开发、测试三个角色，不证明独立评审，不代表需求通过或登记、开发、发布授权。";
-  const unconfirmed = "当前会话快照未确认，评审记录暂不可核对。";
-  if (!fresh) return panel("当前本地角色记录", empty(unconfirmed), boundary) +
-    panel("历史记录", empty(unconfirmed));
-
+// All entry points derive present-role coverage from exactly the same bound reads.
+export function assessReviews(r, selected, project, fresh) {
+  if (!fresh || selected.mode !== "issues" || !integer(selected.number, 1, 1e9))
+    return { known: false };
   const binding = r.detail?.state === "ready" ? reviewBinding(r.detail.value, selected.number, project) : null;
   const history = r.reviewHistory?.state === "ready"
     ? reviewPage(r.reviewHistory.value, selected.number, project, true) : null;
   const current = currentRecords(r.reviewCurrent, selected, project, binding);
-  const conflicting = current?.complete && history?.rows.some((row) => {
-    if (!matches(row, binding)) return false;
-    const latest = current.byRole.get(row.payload.role);
-    return !latest || row.version > latest.version ||
-      (row.version === latest.version && row.digest !== latest.digest);
-  });
+  const completeHistory = history?.fullPage && history.data.pageCount === 1;
+  const conflicting = current?.complete && history && (
+    history.rows.some((row) => {
+      if (!matches(row, binding)) return false;
+      const latest = current.byRole.get(row.payload.role);
+      return !latest || row.version > latest.version ||
+        (row.version === latest.version && row.digest !== latest.digest);
+    }) ||
+    // A partial historical page can legitimately omit the current version.
+    (completeHistory && current.rows.some((latest) => !history.rows.some((row) =>
+      row.key === latest.key && row.version === latest.version && row.digest === latest.digest)))
+  );
+  const known = Boolean(current?.complete && !conflicting &&
+    typeof r.detail?.value?.item?.body === "string" &&
+    !(r.reviewHistory?.state === "ready" && !history));
+  return { binding, current, history, conflicting, known };
+}
+
+export function renderCoverage({ known, current, history, conflicting }) {
+  const boundary = "仅表示本次本地记录，不证明独立评审、通过或授权。";
+  let content = conflicting ? "当前与历史读取不一致，无法核对。" : "尚无法核对本次岗位记录。";
+  if (known) {
+    const missing = Object.entries(roles).filter(([role]) => !current.byRole.has(role)).map(([, name]) => name);
+    const crossCheck = history?.fullPage ? "已比对本次读取的历史页。" : "历史未交叉核对。";
+    content = `本次岗位记录 ${current.byRole.size}/3 · ${missing.length ? "缺少：" + missing.join("、") : "三岗记录齐全"}。${crossCheck}`;
+  }
+  return `<section data-review-coverage aria-label="岗位记录覆盖"><p class="v-note">${e(content + boundary)}</p></section>`;
+}
+
+export function renderReviewEvidence(r, selected, project, href, fresh) {
+  if (selected.mode !== "issues" || !integer(selected.number, 1, 1e9)) return "";
+  const boundary = "Hub 本地角色记录，只读。摘要仅绑定标题、正文、状态，不包含评论、有效人工决定或依赖；当前接口仅有产品、开发、测试三个角色，不证明独立评审，不代表需求通过或登记、开发、发布授权。";
+  const unconfirmed = "当前会话快照未确认，评审记录暂不可核对。";
+  if (!fresh) return renderCoverage({ known: false }) + panel("当前本地角色记录", empty(unconfirmed), boundary) +
+    panel("历史记录", empty(unconfirmed));
+
+  const assessment = assessReviews(r, selected, project, fresh);
+  const { binding, history, current, conflicting } = assessment;
   const labels = binding ? r.detail.value.item.labels : null;
   const observedLabels = Array.isArray(labels)
     ? `<p class="v-note">GitHub 标签（仅观察，不具授权效力）：${text(labels.filter((label) => typeof label === "string").map((label) => label.trim()).filter(Boolean).join("、"), "本次未读到标签")}</p>`
@@ -116,7 +145,7 @@ export function renderReviewEvidence(r, selected, project, href, fresh) {
     : sourceContent(r.reviewCurrent, () => {
         if (current?.invalid) return failed();
         if (!current?.complete) return partial();
-        if (conflicting) return empty("两次读取不一致，刷新后核对", "已观察到历史中的较新或未包含记录，当前记录暂不可核对。");
+        if (conflicting) return empty("两次读取不一致，刷新后核对", "当前记录与已读取的历史版本无法对齐，当前记录暂不可核对。");
         const sameActor = new Set(current.rows.map((row) => row.actor)).size < current.rows.length;
         return (sameActor ? '<p class="v-note">多个角色使用同一操作者名称，不能证明独立主体。</p>' : "") +
           listTable(["角色", "本地意见", "操作者", "版本", "时间", "备注"], Object.entries(roles).map(([role, label]) => {
@@ -138,6 +167,6 @@ export function renderReviewEvidence(r, selected, project, href, fresh) {
       ]), "暂无历史记录") +
       `<footer class="v-pagination"><span>第 ${text(data.page)} / ${text(data.pageCount)} 页 · 共 ${text(data.total)} 条历史版本，仅当前页。</span><div class="v-actions">${data.page > 1 ? `<a class="v-button" href="${e(href({ reviewPage: data.page - 1 }))}">上一页历史</a>` : ""}${data.page < data.pageCount ? `<a class="v-button" href="${e(href({ reviewPage: data.page + 1 }))}">下一页历史</a>` : ""}</div></footer>`;
   });
-  return panel("当前本地角色记录", observedLabels + currentContent, boundary) +
+  return renderCoverage(assessment) + panel("当前本地角色记录", observedLabels + currentContent, boundary) +
     panel("历史记录", historyContent, "保留本地意见的历史版本；历史记录既不是当前授权，也不能替代独立评审。");
 }

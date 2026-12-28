@@ -652,10 +652,7 @@
 .af-requests,
 .af-review,
 .af-inspector,
-.studio-card,
-.studio-metric,
 .metric-card,
-.studio-panel,
 .engine-detail,
 .settings-section,
 .cs-card {
@@ -679,8 +676,6 @@
   transform: none;
   box-shadow: none;
 }
-.studio-card:hover,
-.studio-metric:hover,
 .metric-card:hover {
   transform: none;
   box-shadow: var(--panel-shadow);

@@ -1,7 +1,10 @@
+import { repairAssociations, repairStates } from "./v20/shared/repair-associations.js";
+import { visibleActivity } from "./v20/shared/activity-ledger.js";
+import { renderWorkerObservations } from "./v20/domains/workers/index.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
 import { isV20, workspaceExecution } from "./workspace-model.js";
-import { table } from "./workbench-view-kit.js";
+import { table, time as repairTime } from "./workbench-view-kit.js";
 import { renderDeliveryPage } from "./delivery-views.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
 import { icon } from "./icons.js";
@@ -132,8 +135,8 @@ export function renderShell(s) {
 }
 
 function renderPage(s) {
-  const activityCount = s.snapshot
-    ? filterActivities(s.snapshot.activity, s.activityFilters).length
+  const activityCount = s.view === "activity" && s.snapshot
+    ? filterActivities(visibleActivity(s.snapshot), s.activityFilters).length
     : 0;
   const header = `<div class="page-heading"><h1>${pages[s.view].title}</h1><div class="row page-heading-actions">${s.view === "overview" ? periodSelect(s.days) : ""}${["overview", "tasks"].includes(s.view) ? `${uiButton({ label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing, className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新" })}${s.view === "tasks" ? uiButton({ label: "导入 CI", icon: "Download", action: "ci-import-open", disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired, title: s.snapshot?.integrations?.jenkins?.configured ? "导入 Jenkins 失败构建" : "查看 CI 来源接入状态" }) : ""}${uiButton({ label: "发起巡检", icon: "Plus", action: "new-task", variant: "primary", disabled: !s.snapshot?.capabilities.trigger || Boolean(s.pendingAction) || s.authRequired, title: !s.snapshot?.capabilities.trigger ? "当前服务未开放创建任务" : "" })}` : s.view === "activity" ? uiButton({ label: "导出记录", icon: "Download", action: "administration-export", disabled: !activityCount }) : s.view === "approvals" && s.snapshot ? uiStatus({ label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批", icon: "LockKeyhole", tone: "neutral" }) : ""}</div></div>`;
   if (s.authRequired) return header + renderSessionForm(s);
@@ -200,15 +203,24 @@ function renderHealingPage(s) {
       uiStatus({ label: execution.label }),
     ]);
   }
-  return `<section class="ui-card" aria-labelledby="healing-attention-title">
+  const linked = repairAssociations(s.snapshot);
+  const links = !linked.available ? uiEmpty({ title: "无法核对当前项目的任务与关联记录" }) :
+    linked.rows.length ? table(["任务","当前任务状态","关联记录数","最近关联时间"], linked.rows.map(row => [
+      uiButton({label:row.taskId,action:"open-task",attrs:`data-id="${e(row.taskId)}"`,variant:"ghost"}),
+      e(repairStates[row.state]), e(row.count), e(repairTime(row.at)),
+    ])) : uiEmpty({title:"本次快照没有可核对的修复任务关联"});
+  return `<section class="ui-card"><header class="ui-section-header"><h2>已关联的告警修复任务</h2></header>
+    ${links}<p class="ui-section-note">来源：当前项目的监控关联记录。关联不代表已恢复。${linked.total > 20 ? `显示前 20 项，当前快照共 ${linked.total} 项。` : ""}</p>
+  </section><section class="ui-card" aria-labelledby="healing-attention-title">
     <header class="ui-section-header"><h2 id="healing-attention-title">${icon("ShieldCheck", 17)}需要处理的任务</h2></header>
     ${rows.length ? table(["任务", "执行状态"], rows) : uiEmpty({ icon: "ShieldCheck", title: "当前快照没有待处理任务" })}
   </section>`;
 }
 
 function engines(s) {
-  if (isV20(s)) return renderWorkspaceEngines(s, engineName);
-  return `<div class="ui-setting-stack">${s.snapshot.engines.map((x) => `<section class="ui-card"><header class="ui-section-header"><h2>${icon(x.id === "fast" ? "Zap" : "Workflow", 17)}${e(engineName(x.id))}</h2>${uiStatus({ label: { unavailable: "等待 Agent 接入", idle: "可领取任务", running: "运行中", error: "连接异常" }[x.status] || "状态未知", icon: x.status === "running" ? "Activity" : "Plug", tone: x.status === "running" ? "info" : x.status === "idle" ? "success" : "neutral" })}</header><dl class="ui-config-grid"><div><dt>适用任务</dt><dd>${x.id === "fast" ? "格式、Lint 与轻量修复" : "诊断、多步骤修复与验证"}</dd></div><div><dt>配置模型</dt><dd>${e(x.model || "未配置")}</dd></div><div><dt>引擎类型</dt><dd><code>${e(x.type)}</code></dd></div><div><dt>关联规则</dt><dd>${uiButton({ label: `${s.snapshot.rules.filter((r) => r.processor.engine === x.id).length} 条路由规则`, action: "navigate", variant: "ghost", attrs: 'data-view="rules"' })}</dd></div></dl></section>`).join("")}<details class="ui-card ui-fold"><summary>执行引擎接入说明</summary><div class="ui-fold-content">当前展示${s.mode === "demo" ? "示例" : "已读取的"}配置，任务由已认证的 Agent 领取并回传进度与结果。显示已配置不代表 Agent 在线，实际运行以任务记录为准。</div></details></div>`;
+  const summary = renderWorkerObservations(s.snapshot, {}, s.mode === "live" && !s.error && !s.loading && !s.authRequired && !s.refreshing && !s.authPending && !s.stale, true);
+  if (isV20(s)) return summary + renderWorkspaceEngines(s, engineName);
+  return summary + `<div class="ui-setting-stack">${s.snapshot.engines.map((x) => `<section class="ui-card"><header class="ui-section-header"><h2>${icon(x.id === "fast" ? "Zap" : "Workflow", 17)}${e(engineName(x.id))}</h2>${uiStatus({ label: { unavailable: "等待 Agent 接入", idle: "可领取任务", running: "运行中", error: "连接异常" }[x.status] || "状态未知", icon: x.status === "running" ? "Activity" : "Plug", tone: x.status === "running" ? "info" : x.status === "idle" ? "success" : "neutral" })}</header><dl class="ui-config-grid"><div><dt>适用任务</dt><dd>${x.id === "fast" ? "格式、Lint 与轻量修复" : "诊断、多步骤修复与验证"}</dd></div><div><dt>配置模型</dt><dd>${e(x.model || "未配置")}</dd></div><div><dt>引擎类型</dt><dd><code>${e(x.type)}</code></dd></div><div><dt>关联规则</dt><dd>${uiButton({ label: `${s.snapshot.rules.filter((r) => r.processor.engine === x.id).length} 条路由规则`, action: "navigate", variant: "ghost", attrs: 'data-view="rules"' })}</dd></div></dl></section>`).join("")}<details class="ui-card ui-fold"><summary>执行引擎接入说明</summary><div class="ui-fold-content">当前展示${s.mode === "demo" ? "示例" : "已读取的"}配置，任务由已认证的 Agent 领取并回传进度与结果。显示已配置不代表 Agent 在线，实际运行以任务记录为准。</div></details></div>`;
 }
 
 function safety(s) {

@@ -375,3 +375,9 @@ test("repo-boundaries ESLint rule rejects cross-layer violations, bypass attempt
     );
   }
 });
+
+test("the public response dispatcher stays within its own 480-line budget", async () => {
+  const path = "packages/contract/src/validate.mjs";
+  const lines = (await readFile(join(repoRoot, path), "utf8")).split("\n").length;
+  assert.ok(lines <= 480, `${path} has ${lines} lines (limit 480); keep response validation in cohesive domains`);
+});

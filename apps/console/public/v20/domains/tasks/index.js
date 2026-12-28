@@ -5,3 +5,4 @@ export {
   renderTaskOperations,
   taskOffers,
 } from "./actions.js";
+export { projectTaskList, renderProjectTasks } from "./project-list.js";

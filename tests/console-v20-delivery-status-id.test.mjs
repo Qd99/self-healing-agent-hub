@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderDelivery } from "../apps/console/public/v20/domains/operations/delivery-views.js";
+import { renderDelivery } from "../apps/console/public/v20/domains/delivery/index.js";
 
 const repo = "paper/notes", project = { id: "paper", repo, defaultBranch: "main" };
 const at = "2026-05-17T08:15:00.000Z";
