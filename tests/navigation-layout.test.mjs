@@ -8,6 +8,7 @@ import {
 } from "../apps/console/public/navigation.js";
 import { pages } from "../apps/console/public/views.js";
 
+const publicHash = view => "#" + (view === "ai-evaluations" ? "eval" : view);
 const routes = [...NAV_GROUPS.flatMap(([, ids]) => ids), "settings"];
 
 test("each sidebar route is the sole current link and the collapsed project keeps its name", () => {
@@ -22,7 +23,7 @@ test("each sidebar route is the sole current link and the collapsed project keep
     );
     const current = html.match(/<a [^>]*aria-current="page"[^>]*>/g);
     assert.equal(current?.length, 1);
-    assert.ok(current[0].includes(`href="#${view}"`));
+    assert.ok(current[0].includes(`href="${publicHash(view)}"`));
     assert.match(html, /aria-label="当前项目：long-&quot;name&quot;&amp;more"/);
   }
 });
@@ -166,7 +167,7 @@ if (process.env.NAV_BROWSER) {
       for (const view of routes) {
         await side.locator(`[data-nav="${view}"]`).click();
         await side.waitFor({ state: "hidden" });
-        assert.equal(new URL(page.url()).hash, `#${view}`);
+        assert.equal(new URL(page.url()).hash, publicHash(view));
         await open.click();
         await afterLayout();
         const current = side.locator('[aria-current="page"]');
