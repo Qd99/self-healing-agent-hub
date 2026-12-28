@@ -197,3 +197,53 @@ test("an IME keeps its input node through live refresh and flushes the final tex
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(render.mock.callCount(), 1);
 });
+
+test("a confirmed send releases the composer while room history is still refreshing", async (t) => {
+  t.mock.method(globalThis, "FormData", function (form) {
+    return new Map([["text", form.value]]);
+  });
+  const room = { id: "test-room", type: "project" };
+  const other = { id: "other-room", type: "project" };
+  const state = { view: "rooms", mode: "live" };
+  let confirmPost;
+  let finishRead;
+  const waiting = new Promise((resolve) => { finishRead = resolve; });
+  const api = {
+    superagentPostMessage: () => new Promise((resolve) => { confirmPost = resolve; }),
+    superagentRooms: async () => ({ rooms: [room, other] }),
+    superagentAgents: async () => ({ agents: [] }),
+    superagentRuns: async () => ({ runs: [] }),
+    superagentMessages: () => waiting,
+  };
+  const ctrl = createCollabController({ state, api, render() {} });
+  const c = state.collab;
+  c.mentionsByRoom.set(room.id, ["first-agent"]);
+  c.drafts.set(other.id, "另一个房间的草稿");
+  const form = { id: "collab-message-form", dataset: { room: room.id }, value: "第一条" };
+  const submit = () => ctrl.handleSubmit({ target: form, preventDefault() {} });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  submit();
+  assert.equal(c.busy, "send");
+  assert.equal(c.drafts.get(room.id), "第一条");
+  confirmPost({ message: { roomId: room.id, text: form.value } });
+  await tick();
+  assert.equal(c.loading, true);
+  assert.equal(c.busy, "");
+  assert.equal(c.drafts.has(room.id), false);
+  assert.equal(c.mentionsByRoom.has(room.id), false);
+  assert.equal(c.drafts.get(other.id), "另一个房间的草稿");
+
+  form.value = "第二条";
+  submit();
+  ctrl.handleInput({ target: { id: "collab-draft", form, value: "下一条草稿" } });
+  c.mentionsByRoom.set(room.id, ["next-agent"]);
+  confirmPost({ message: { roomId: room.id, text: form.value } });
+  await tick();
+  assert.equal(c.busy, "");
+  assert.equal(c.drafts.get(room.id), "下一条草稿");
+  assert.deepEqual(c.mentionsByRoom.get(room.id), ["next-agent"]);
+  finishRead({ messages: [] });
+  await tick();
+  assert.equal(c.loading, false);
+});

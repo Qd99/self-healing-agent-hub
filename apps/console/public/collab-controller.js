@@ -168,7 +168,10 @@ export function createCollabController({ state, api, render, toast, go, requireA
     try {
       const result = await fn();
       if (!current()) return;
-      await load();
+      const refresh = load();
+      // Sending is acknowledged by the POST. A busy event stream may keep
+      // refreshing history while the user is already composing another message.
+      if (label !== "send") await refresh;
       if (current() && done) done(result);
     } catch (error) {
       if (!expired(error) && active()) toast(error?.message || "操作失败", "error");
