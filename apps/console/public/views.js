@@ -8,7 +8,6 @@ import { table, time as repairTime } from "./workbench-view-kit.js";
 import { renderDeliveryPage } from "./delivery-views.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
 import { icon } from "./icons.js";
-import { renderStudioDashboard } from "./dashboard.js";
 import {
   managementPages,
   renderConnectionSettings,
@@ -16,11 +15,11 @@ import {
 } from "./connection-views.js";
 import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
-import { renderTaskPage } from "./task-views.js";
 import { renderTracePage } from "./trace-views.js";
 import { renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
+import { renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
 import {
   renderActivityPage,
   renderRulesPage,
@@ -152,10 +151,10 @@ function renderPage(s) {
   if (!s.snapshot && !["settings", "monitoring", "activity", "rooms", "agents", "dm"].includes(s.view))
     return header + connectionError(s);
   const views = {
-    overview: renderStudioDashboard,
+    overview: renderOverview97,
     approvals: renderApprovalPage,
     jenkins: renderJenkinsWorkspace,
-    requirements:renderWorkbenchPage,
+    requirements: renderRequirements97,
     trace: renderTracePage,
     tests:renderWorkbenchPage,
     delivery: renderDeliveryPage,
@@ -163,7 +162,7 @@ function renderPage(s) {
     healing: renderHealingPage,
     knowledge:renderWorkbenchPage,
     radar:renderWorkbenchPage,
-    tasks: renderTaskPage,
+    tasks: renderTasks97,
     engines,
     rules: renderRulesPage,
     safety,

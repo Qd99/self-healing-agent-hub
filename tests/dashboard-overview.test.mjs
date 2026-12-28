@@ -291,7 +291,8 @@ test("the dashboard action and period select update the same reports and restore
   assert.match(app.innerHTML, /今天没有新任务/);
   select("90");
   assert.equal(app.innerHTML, initial);
-  assert.equal(requests.mock.callCount(), 1);
+  // Snapshot + workspace #97 agents/runs reads for the decision line.
+  assert.equal(requests.mock.callCount(), 3);
 });
 
 test("a refreshed dashboard restores only the group with a previously expanded task", () => {
