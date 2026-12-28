@@ -4,7 +4,7 @@ import {
 
 /** SuperAgent collaboration controller: rooms/agents/dm over the real API,
  * SSE live updates with polling fallback (HUB-SUPER-006). */
-export function createCollabController({ state, api, render, toast, go }) {
+export function createCollabController({ state, api, render, toast, go, requireAuthentication }) {
   state.collab = initialCollabState();
   const c = state.collab;
   let source = null;
@@ -12,34 +12,72 @@ export function createCollabController({ state, api, render, toast, go }) {
   let countdownTimer = null;
   let loading = null;
 
-  const active = () => isCollabView(state.view) && state.mode !== "demo";
+  const requests = new Map();
+  let dirty = false;
+  let pendingSeq = 0;
+  let composing = null;
+  let renderDeferred = false;
+  const current = () => state.collab === c && !state.authRequired && !state.authPending && state.mode === "live";
+  const active = () => current() && isCollabView(state.view);
+
+  function expired(error) {
+    if (error?.status !== 401) return false;
+    if (current()) requireAuthentication(error);
+    return true;
+  }
 
   async function loadMessages(roomId) {
-    if (!roomId) return;
-    const data = await api.superagentMessages(roomId);
-    c.messagesByRoom[roomId] = mergeMessages(c.messagesByRoom[roomId], data.messages);
-    if (Number.isSafeInteger(data.lastSeq)) c.lastSeq = Math.max(c.lastSeq, data.lastSeq);
+    if (!roomId) return true;
+    const request = Symbol();
+    requests.set(roomId, request);
+    let since = c.messagesByRoom[roomId]?.at(-1)?.seq || 0;
+    try {
+      for (;;) {
+        const { messages } = await api.superagentMessages(roomId, since);
+        if (!current() || requests.get(roomId) !== request) return false;
+        if (!Array.isArray(messages)) throw new Error("消息响应格式无效");
+        c.messagesByRoom[roomId] = mergeMessages(c.messagesByRoom[roomId], messages);
+        c.errorsByRoom.delete(roomId);
+        if (messages.length < 500) return true;
+        const next = messages.at(-1).seq;
+        if (!Number.isSafeInteger(next) || next <= since) throw new Error("消息游标无效");
+        since = next;
+      }
+    } catch (error) {
+      if (!expired(error) && current() && requests.get(roomId) === request)
+        c.errorsByRoom.set(roomId, error?.message || "消息读取失败");
+      return false;
+    }
   }
 
   async function load() {
+    dirty = true;
     if (loading) return loading;
     c.loading = true;
     loading = (async () => {
       try {
-        const [rooms, agents, runs] = await Promise.all([
-          api.superagentRooms(), api.superagentAgents(), api.superagentRuns(),
-        ]);
-        c.rooms = rooms.rooms || [];
-        c.agents = agents.agents || [];
-        c.runs = runs.runs || [];
-        c.selectedRoom ||= c.rooms.find((r) => r.type !== "dm")?.id || "";
-        c.selectedDm ||= c.rooms.find((r) => r.type === "dm")?.id || "";
-        await Promise.all([loadMessages(c.selectedRoom), loadMessages(c.selectedDm)]);
-        c.loaded = true;
-        c.error = "";
+        do {
+          dirty = false;
+          const through = pendingSeq;
+          const [rooms, agents, runs] = await Promise.all([
+            api.superagentRooms(), api.superagentAgents(), api.superagentRuns(),
+          ]);
+          if (!current()) return;
+          c.rooms = rooms.rooms;
+          c.agents = agents.agents;
+          c.runs = runs.runs;
+          c.loaded = c.roomsLoaded = true;
+          c.error = "";
+          if (!c.rooms.some((r) => r.id === c.selectedRoom && r.type !== "dm"))
+            c.selectedRoom = c.rooms.find((r) => r.type !== "dm")?.id || "";
+          if (!c.rooms.some((r) => r.id === c.selectedDm && r.type === "dm"))
+            c.selectedDm = c.rooms.find((r) => r.type === "dm")?.id || "";
+          const results = await Promise.all([loadMessages(c.selectedRoom), loadMessages(c.selectedDm)]);
+          if (results.every(Boolean)) c.lastSeq = through;
+          if (dirty && active()) render();
+        } while (dirty && active());
       } catch (error) {
-        c.error = error?.message || "协作服务不可用";
-        c.loaded = true;
+        if (!expired(error) && current()) c.error = error?.message || "协作服务不可用";
       } finally {
         c.loading = false;
         loading = null;
@@ -47,6 +85,13 @@ export function createCollabController({ state, api, render, toast, go }) {
       }
     })();
     return loading;
+  }
+
+  function observe(seq) {
+    if (!active() || !Number.isSafeInteger(seq) || seq <= c.lastSeq) return;
+    if (loading && pendingSeq >= seq) return;
+    pendingSeq = Math.max(pendingSeq, seq);
+    void load();
   }
 
   function stopStream() {
@@ -66,8 +111,8 @@ export function createCollabController({ state, api, render, toast, go }) {
       if (!active()) return stopStream();
       try {
         const data = await api.superagentEvents(c.lastSeq);
-        if ((data.events || []).length) await load();
-      } catch { /* keep polling quietly */ }
+        if (data.events?.length) observe(data.events.at(-1).seq);
+      } catch (error) { expired(error); }
     }, 5000);
   }
 
@@ -79,16 +124,27 @@ export function createCollabController({ state, api, render, toast, go }) {
     } catch {
       return startPolling();
     }
-    source.onopen = () => { c.stream = "live"; if (active()) render(); };
-    source.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (Number.isSafeInteger(data.seq)) c.lastSeq = Math.max(c.lastSeq, data.seq);
-      } catch { /* heartbeat comment */ }
-      void load();
+    const stream = source;
+    stream.onopen = () => {
+      if (source !== stream) return;
+      c.stream = "live";
+      if (active()) render();
     };
-    source.onerror = () => {
-      source?.close();
+    // The Hub emits named SSEs. Each one invalidates the durable room, agent
+    // and run reads. Commit the cursor only after those reads succeed.
+    const receive = (event) => {
+      if (source !== stream) return;
+      try { observe(JSON.parse(event.data).seq); } catch { /* ignore malformed event */ }
+    };
+    for (const type of [
+      "runtime.registered", "runtime.revoked", "agent.status", "run.created",
+      "run.status", "run.progress", "approval.requested", "room.created",
+      "room.message", "model.config_updated", "model.key_rotated", "model.key_revoked",
+      "budget.rejected", "plan.created", "plan.node", "plan.completed", "plan.blocked",
+    ]) source.addEventListener(type, receive);
+    stream.onerror = () => {
+      if (source !== stream) return;
+      stream.close();
       source = null;
       if (active()) { startPolling(); render(); }
     };
@@ -106,15 +162,16 @@ export function createCollabController({ state, api, render, toast, go }) {
   }
 
   async function act(label, fn, done) {
-    if (c.busy) return;
+    if (c.busy || !active()) return;
     c.busy = label;
     render();
     try {
       const result = await fn();
+      if (!current()) return;
       await load();
-      if (done) done(result);
+      if (current() && done) done(result);
     } catch (error) {
-      toast(error?.message || "操作失败", "error");
+      if (!expired(error) && active()) toast(error?.message || "操作失败", "error");
     } finally {
       c.busy = "";
       if (active()) render();
@@ -127,15 +184,18 @@ export function createCollabController({ state, api, render, toast, go }) {
     const id = button.dataset.id || "";
     if (action === "collab-room-select") {
       c.selectedRoom = id;
-      void loadMessages(id).then(render);
+      void loadMessages(id).then(() => { if (active()) render(); });
       render();
     } else if (action === "collab-dm-select") {
       c.selectedDm = id;
-      void loadMessages(id).then(render);
+      void loadMessages(id).then(() => { if (active()) render(); });
       render();
     } else if (action === "collab-mention") {
-      c.mentions = toggleMention(c.mentions, id);
+      const room = button.closest("form").dataset.room;
+      c.mentionsByRoom.set(room, toggleMention(c.mentionsByRoom.get(room), id));
       render();
+    } else if (action === "collab-retry") {
+      if (active()) void load();
     } else if (action === "collab-agent-open") {
       c.selectedAgent = id;
       render();
@@ -179,12 +239,12 @@ export function createCollabController({ state, api, render, toast, go }) {
       render();
       void Promise.all([api.superagentModelConfig(id), api.superagentUsage(id)])
         .then(([cfg, usage]) => {
-          if (c.configAgent !== id) return;
+          if (!current() || c.configAgent !== id) return;
           c.config = cfg.config;
           c.usage = usage.usage;
           render();
         })
-        .catch((error) => toast(error?.message || "配置读取失败", "error"));
+        .catch((error) => { if (!expired(error) && active()) toast(error?.message || "配置读取失败", "error"); });
     } else if (action === "collab-config-close") {
       c.configAgent = "";
       render();
@@ -204,12 +264,14 @@ export function createCollabController({ state, api, render, toast, go }) {
     const form = event.target;
     if (form.id === "collab-message-form") {
       event.preventDefault();
-      const text = new FormData(form).get("text")?.toString().trim();
-      if (!text) return true;
+      const draft = new FormData(form).get("text")?.toString() || "";
+      if (!draft.trim() || !active()) return true;
       const roomId = form.dataset.room;
-      const mentions = [...c.mentions];
-      void act("send", () => api.superagentPostMessage(roomId, { text, mentions }), () => {
-        c.mentions = [];
+      const mentions = c.mentionsByRoom.get(roomId) || [];
+      c.drafts.set(roomId, draft);
+      void act("send", () => api.superagentPostMessage(roomId, { text: draft.trim(), mentions }), () => {
+        if (c.drafts.get(roomId) === draft) c.drafts.delete(roomId);
+        if (c.mentionsByRoom.get(roomId) === mentions) c.mentionsByRoom.delete(roomId);
       });
       return true;
     }
@@ -235,5 +297,46 @@ export function createCollabController({ state, api, render, toast, go }) {
     return false;
   }
 
-  return { sync, handleClick, handleSubmit };
+  function handleInput(event) {
+    if (event.target.id !== "collab-draft" || !active()) return false;
+    c.drafts.set(event.target.form.dataset.room, event.target.value);
+    return true;
+  }
+
+  function composition(event) {
+    if (event.target.id !== "collab-draft" || !active()) return;
+    if (event.type === "compositionstart") {
+      composing = event.target;
+    } else if (composing === event.target) {
+      handleInput(event);
+      composing = null;
+      if (renderDeferred) {
+        renderDeferred = false;
+        setTimeout(() => { if (active()) render(); }, 0);
+      }
+    }
+  }
+
+  function deferRender() {
+    if (!active() || !composing?.isConnected || composing !== document.activeElement) return false;
+    if (composing.form.dataset.room !== (state.view === "rooms" ? c.selectedRoom : c.selectedDm)) return false;
+    renderDeferred = true;
+    return true;
+  }
+
+  function preserveThread(app) {
+    const old = app.querySelector(".collab-messages");
+    const atEnd = !old || old.scrollHeight - old.clientHeight - old.scrollTop < 4;
+    const top = old?.scrollTop;
+    for (const item of old?.querySelectorAll("[data-progress]") || []) {
+      if (item.open) c.openProgress.add(item.dataset.progress);
+      else c.openProgress.delete(item.dataset.progress);
+    }
+    return () => {
+      const thread = app.querySelector(".collab-messages");
+      if (thread) thread.scrollTop = atEnd || thread.dataset.room !== old?.dataset.room ? thread.scrollHeight : top;
+    };
+  }
+
+  return { sync, reset: stopStream, handleClick, handleSubmit, handleInput, composition, deferRender, preserveThread };
 }

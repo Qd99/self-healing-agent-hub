@@ -187,8 +187,12 @@ body::before {
   backdrop-filter: none;
   box-shadow: none;
 }
-.breadcrumb {
-  font-size: 12px;
+.topbar .row.grow, .topbar .breadcrumb { min-width: 0; }
+.topbar .breadcrumb {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  font-size: 12.5px;
   color: var(--muted);
   gap: 9px;
 }
@@ -197,10 +201,15 @@ body::before {
   color: var(--faint);
 }
 .breadcrumb-current {
-  display: none;
+  display: inline;
+  color: var(--ink);
 }
-.project-name {
+.breadcrumb .project-name {
+  display: block;
   max-width: 430px;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .content {
   padding: 28px 32px 36px;
@@ -417,9 +426,8 @@ body.nav-overlay-open {
     width: 28px;
     height: 30px;
   }
-  .topbar .project-name {
-    display: none;
-  }
+  .topbar .breadcrumb .project-name { display: block; min-width: 2em; max-width: 20vw; }
+  .topbar .breadcrumb { gap: 5px; }
   .project-glyph,
   .search-trigger-copy {
     display: none;

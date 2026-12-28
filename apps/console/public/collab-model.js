@@ -42,7 +42,9 @@ export function initialCollabState() {
   return {
     loaded: false, loading: false, error: "", stream: "off", lastSeq: 0,
     rooms: [], agents: [], runs: [], messagesByRoom: {},
-    selectedRoom: "", selectedDm: "", selectedAgent: "", mentions: [],
+    selectedRoom: "", selectedDm: "", selectedAgent: "",
+    drafts: new Map(), mentionsByRoom: new Map(), errorsByRoom: new Map(),
+    openProgress: new Set(), roomsLoaded: false,
     pairing: null, configAgent: "", config: null, usage: null, busy: "",
   };
 }

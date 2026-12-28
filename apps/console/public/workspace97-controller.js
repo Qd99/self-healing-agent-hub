@@ -10,12 +10,13 @@ export function createWorkspace97Controller({ state, api, render, toast, go, run
     if (!["overview", "tasks", "requirements"].includes(state.view)) return;
     if (state.mode === "demo" || !state.snapshot || state.authRequired) return;
     if (state.collab?.loaded || syncing) return;
+    const collab = state.collab;
     syncing = true;
     try {
       const [agents, runs] = await Promise.all([
         api.superagentAgents(), api.superagentRuns(),
       ]);
-      if (state.collab && !state.collab.loaded) {
+      if (collab && state.collab === collab && !collab.loaded) {
         state.collab.agents = agents.agents || [];
         state.collab.runs = runs.runs || [];
         state.collab.loaded = true;

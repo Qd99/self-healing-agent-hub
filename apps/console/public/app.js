@@ -159,13 +159,15 @@ const workbenchController = createWorkbenchController({
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
-const collabController = createCollabController({ state, api, render, toast, go });
+let collabController = newCollabController();
 const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, go, runMutation });
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMutation,
   onSelectRun: () => void workbenchController.sync() });
 const ops99Controller = createOps99Controller({ state, api, render, toast });
 const kr100Controller = createKr100Controller({ state, api, render, toast });
 app.addEventListener("toggle", workbenchController.handleToggle, true);
+for (const type of ["compositionstart", "compositionend", "focusout"])
+  app.addEventListener(type, (event) => collabController.composition(event), true);
 for (const type of ["pointerdown", "compositionstart"])
   app.addEventListener(type, jenkinsController.holdPicker, true);
 for (const type of ["pointerup", "pointercancel", "click", "change", "focusout", "compositionend", "keydown"])
@@ -183,8 +185,25 @@ function fitFlowCanvas(canvas) {
   space.style.setProperty("--af-fit", String(fit));
 }
 
+function newCollabController() {
+  return createCollabController({ state, api, render, toast, go, requireAuthentication: expireCollabSession });
+}
+
+function expireCollabSession(error) {
+  loadSequence += 1;
+  abortController?.abort();
+  state.loading = state.refreshing = false;
+  requireAuthentication(error);
+  render();
+}
+
+function resetCollab() {
+  collabController.reset();
+  collabController = newCollabController();
+}
+
 function render() {
-  if (jenkinsController.deferRender()) return;
+  if (jenkinsController.deferRender() || (chatFocusView() && collabController.deferRender())) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -241,7 +260,9 @@ function render() {
   const expandedBuildTasks = state.view === "overview"
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
     : null;
+  const restoreThread = chatFocusView() && collabController.preserveThread(app);
   app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  if (restoreThread) restoreThread();
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
@@ -607,6 +628,7 @@ function setSnapshot(next) {
   const projectChanged =
     state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
   if (projectChanged) {
+    resetCollab();
     taskController.reset(true);
     administrationController.reset();
     closeDetail();
@@ -623,6 +645,7 @@ function setSnapshot(next) {
   return true;
 }
 function requireAuthentication(error) {
+  resetCollab();
   workbenchController.reset();
   jenkinsController.reset();
   resetTrace();
@@ -642,6 +665,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
   abortController = controller;
   const changed = mode !== state.mode;
   if (changed) {
+    resetCollab();
     closeDetail();
     closeCreate();
     taskController.reset(true);
@@ -725,6 +749,7 @@ async function authenticate(form) {
   abortController = null;
   state.loading = false;
   state.refreshing = false;
+  resetCollab();
   state.authPending = true;
   state.authError = "";
   jenkinsController.reset();
@@ -1038,6 +1063,7 @@ document.addEventListener("click", (event) => {
         loadSequence += 1;
         abortController?.abort();
         state.snapshot = null;
+        resetCollab();
         state.authRequired = true;
         state.authError = "";
         state.createDraft = null;
@@ -1121,6 +1147,7 @@ function captureCiImportDraft(target) {
   return true;
 }
 document.addEventListener("input", (event) => {
+  if (collabController.handleInput(event)) return;
   if (state.view === "trace" && event.target.id === "trace-run-search") {
     state.traceQuery = String(event.target.value ?? "").slice(0, 120);
     if (!event.isComposing) render();
