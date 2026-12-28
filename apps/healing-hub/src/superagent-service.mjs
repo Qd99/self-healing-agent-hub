@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { createConsoleStore, HealingError } from "./console-store.mjs";
 import {
@@ -6,6 +6,9 @@ import {
   invalid,
   publicAgent,
   publicMessage,
+  publicModelConfig,
+  validateApiKey,
+  validateModelConfig,
   publicRoom,
   publicRun,
   publicRuntime,
@@ -38,7 +41,41 @@ export function createSuperagentService({
   dataDir,
   clock = Date.now,
   sharedState = false,
+  masterKey = "",
 } = {}) {
+  // Model API keys are encrypted at rest with AES-256-GCM. The master key
+  // comes from the server environment (SUPERAGENT_MASTER_KEY[_FILE], read
+  // via secrets.mjs by the entrypoint); without it, storing a key fails
+  // closed instead of degrading to plaintext.
+  const encryptionKey = masterKey
+    ? Buffer.from(hkdfSync("sha256", masterKey, "heal-superagent", "model-key-v1", 32))
+    : null;
+  function encryptApiKey(plaintext) {
+    if (!encryptionKey)
+      throw new HealingError(503, "MASTER_KEY_MISSING",
+        "服务端未配置 SUPERAGENT_MASTER_KEY，拒绝存储模型 Key。");
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", encryptionKey, iv);
+    const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    return {
+      iv: iv.toString("base64"),
+      tag: cipher.getAuthTag().toString("base64"),
+      ciphertext: ciphertext.toString("base64"),
+    };
+  }
+  function decryptApiKey(record) {
+    if (!encryptionKey)
+      throw new HealingError(503, "MASTER_KEY_MISSING",
+        "服务端未配置 SUPERAGENT_MASTER_KEY，无法解密模型 Key。");
+    const decipher = createDecipheriv("aes-256-gcm", encryptionKey, Buffer.from(record.iv, "base64"));
+    decipher.setAuthTag(Buffer.from(record.tag, "base64"));
+    return Buffer.concat([
+      decipher.update(Buffer.from(record.ciphertext, "base64")),
+      decipher.final(),
+    ]).toString("utf8");
+  }
+  const keyFingerprint = (plaintext) => hash(plaintext).slice(0, 12);
+  const keyMasked = (plaintext) => `••••${plaintext.slice(-4)}`;
   const store = createConsoleStore({
     dataDir: join(dataDir, "superagent"),
     sharedState,
@@ -54,6 +91,7 @@ export function createSuperagentService({
       eventSeq: 0,
       rooms: [],
       messages: [],
+      modelConfigs: [],
     },
     validate: validateSuperagentState,
   });
@@ -118,12 +156,40 @@ export function createSuperagentService({
     if (state.messages.length > 20000) state.messages = state.messages.slice(-20000);
     return message;
   }
-  function createRunInState(state, emit, { agentId, task, roomId = null, actor = null }) {
+  function ensureModelConfigs(state) { state.modelConfigs ??= []; }
+  function modelConfigOf(state, agentId) {
+    ensureModelConfigs(state);
+    return state.modelConfigs.find((c) => c.agentId === agentId) ?? null;
+  }
+  function dailySpend(state, agentId) {
+    const today = iso(clock()).slice(0, 10);
+    return state.runs
+      .filter((r) => r.agentId === agentId && r.createdAt.slice(0, 10) === today)
+      .reduce((sum, r) => sum + r.cost, 0);
+  }
+  /** Budget / revoked-key gate shared by direct dispatch and @mentions. */
+  function assertDispatchAllowed(state, agent, estimatedCost) {
+    const config = modelConfigOf(state, agent.id);
+    if (config?.keyStatus === "revoked")
+      throw new HealingError(409, "MODEL_KEY_REVOKED", `${agent.name} 的模型 Key 已撤销，停派活。`);
+    if (!config) return null;
+    const estimate = estimatedCost ?? 0;
+    if (config.budgetPerRun !== null && estimate > config.budgetPerRun)
+      throw new HealingError(409, "BUDGET_EXCEEDED",
+        `预估成本 ${estimate} 超过单 Run 预算 ${config.budgetPerRun}，拒绝派活。`);
+    if (config.budgetDaily !== null && dailySpend(state, agent.id) + estimate > config.budgetDaily)
+      throw new HealingError(409, "BUDGET_EXCEEDED",
+        `今日已用 ${dailySpend(state, agent.id)}，加上预估 ${estimate} 超过每日预算 ${config.budgetDaily}，拒绝派活。`);
+    return config;
+  }
+  function createRunInState(state, emit, { agentId, task, roomId = null, actor = null, estimatedCost = null }) {
     const agent = state.agents.find((c) => c.id === agentId);
     if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
     if (agent.status === "offline") throw new HealingError(409, "AGENT_OFFLINE", "Agent 离线，不能派活。");
+    const config = assertDispatchAllowed(state, agent, estimatedCost);
     const now = clock();
     const run = { id: randomUUID(), agentId, task, roomId, status: "queued", cost: 0,
+      estimatedCost, provider: config?.provider ?? null, model: config?.model ?? null,
       progress: null, createdBy: actor, createdAt: iso(now), updatedAt: iso(now) };
     state.runs.push(run);
     emit("run.created", { runId: run.id, agentId, task, roomId });
@@ -285,10 +351,19 @@ export function createSuperagentService({
   async function createRun(body, actor) {
     const input = validateRunCreate(body);
     let run;
-    await transactWithEvents((state, emit) => {
-      run = createRunInState(state, emit, { ...input, roomId: body.roomId ?? null, actor: actor ?? null });
-      return { changed: true };
-    });
+    try {
+      await transactWithEvents((state, emit) => {
+        run = createRunInState(state, emit, { ...input, roomId: body.roomId ?? null, actor: actor ?? null });
+        return { changed: true };
+      });
+    } catch (error) {
+      if (error.code === "BUDGET_EXCEEDED" || error.code === "MODEL_KEY_REVOKED")
+        await transactWithEvents((state, emit) => {
+          emit("budget.rejected", { agentId: input.agentId, reason: error.code });
+          return { changed: true };
+        }).catch(() => {});
+      throw error;
+    }
     return { run: publicRun(run) };
   }
 
@@ -350,7 +425,12 @@ export function createSuperagentService({
         emit("run.progress", { runId: run.id, agentId: run.agentId, progress: input.progress });
         broadcastRun(state, emit, run, "progress", input.progress);
       }
-      if (input.cost !== undefined) run.cost = input.cost;
+      if (input.cost !== undefined) {
+        run.cost = input.cost;
+        agent.costTotal = state.runs
+          .filter((r) => r.agentId === agent.id)
+          .reduce((sum, r) => sum + r.cost, 0);
+      }
       run.updatedAt = iso(clock());
       updated = publicRun(run);
       return { changed: true };
@@ -411,7 +491,16 @@ export function createSuperagentService({
               sender: "system", text: `派活跳过：${agent ? agent.name : agentId} 不在线` })));
             continue;
           }
-          const run = createRunInState(state, emit, { agentId, task: input.text, roomId, actor: actor ?? null });
+          let run;
+          try {
+            run = createRunInState(state, emit, { agentId, task: input.text, roomId, actor: actor ?? null });
+          } catch (error) {
+            if (error.code !== "BUDGET_EXCEEDED" && error.code !== "MODEL_KEY_REVOKED") throw error;
+            emit("budget.rejected", { agentId, roomId, reason: error.code });
+            confirmations.push(publicMessage(appendMessage(state, emit, { roomId, type: "system",
+              sender: "system", text: `派活拒绝：${error.message}` })));
+            continue;
+          }
           runs.push(publicRun(run));
           confirmations.push(publicMessage(appendMessage(state, emit, { roomId, type: "dispatch",
             sender: "system", text: `已派活给 ${agent.name}，Run ${run.id} 排队中`, runId: run.id })));
@@ -421,6 +510,134 @@ export function createSuperagentService({
       return { changed: true };
     });
     return result;
+  }
+
+  async function getModelConfig(agentId) {
+    const state = await store.read();
+    if (!state.agents.some((a) => a.id === agentId))
+      throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
+    return { config: publicModelConfig(modelConfigOf(state, agentId)) };
+  }
+
+  async function putModelConfig(agentId, body, actor) {
+    const input = validateModelConfig(body);
+    // Encrypt before the transaction so a missing master key fails closed
+    // without touching stored state.
+    const keyCipher = input.apiKey ? encryptApiKey(input.apiKey) : undefined;
+    let saved;
+    await transactWithEvents((state, emit) => {
+      const agent = state.agents.find((a) => a.id === agentId);
+      if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
+      ensureModelConfigs(state);
+      let config = modelConfigOf(state, agentId);
+      if (!config) {
+        config = { agentId, keyCipher: null, keyMasked: null, keyFingerprint: null, keyStatus: "none" };
+        state.modelConfigs.push(config);
+      }
+      Object.assign(config, {
+        provider: input.provider, model: input.model, params: input.params,
+        budgetPerRun: input.budgetPerRun, budgetDaily: input.budgetDaily,
+        freeTier: input.freeTier, updatedAt: iso(clock()), updatedBy: actor ?? null,
+      });
+      if (keyCipher) {
+        config.keyCipher = keyCipher;
+        config.keyMasked = keyMasked(input.apiKey);
+        config.keyFingerprint = keyFingerprint(input.apiKey);
+        config.keyStatus = "active";
+      }
+      agent.modelConfigRef = agentId;
+      emit("model.config_updated", { agentId, provider: config.provider, model: config.model,
+        keyFingerprint: config.keyFingerprint, freeTier: config.freeTier });
+      saved = publicModelConfig(config);
+      return { changed: true };
+    });
+    return { config: saved };
+  }
+
+  async function rotateModelKey(agentId, body, actor) {
+    const { apiKey } = validateApiKey(body);
+    const keyCipher = encryptApiKey(apiKey);
+    let saved;
+    await transactWithEvents((state, emit) => {
+      const config = modelConfigOf(state, agentId);
+      if (!config)
+        throw new HealingError(404, "MODEL_CONFIG_NOT_FOUND", "该 Agent 尚无模型配置，先 PUT 配置。");
+      const previousFingerprint = config.keyFingerprint;
+      config.keyCipher = keyCipher;
+      config.keyMasked = keyMasked(apiKey);
+      config.keyFingerprint = keyFingerprint(apiKey);
+      config.keyStatus = "active";
+      config.updatedAt = iso(clock());
+      config.updatedBy = actor ?? null;
+      emit("model.key_rotated", { agentId, previousFingerprint, keyFingerprint: config.keyFingerprint });
+      saved = publicModelConfig(config);
+      return { changed: true };
+    });
+    return { config: saved };
+  }
+
+  async function revokeModelKey(agentId, actor) {
+    let saved;
+    await transactWithEvents((state, emit) => {
+      const agent = state.agents.find((a) => a.id === agentId);
+      const config = modelConfigOf(state, agentId);
+      if (!agent || !config)
+        throw new HealingError(404, "MODEL_CONFIG_NOT_FOUND", "该 Agent 尚无模型配置。");
+      config.keyCipher = null;
+      config.keyMasked = null;
+      config.keyFingerprint = null;
+      config.keyStatus = "revoked";
+      config.updatedAt = iso(clock());
+      config.updatedBy = actor ?? null;
+      emit("model.key_revoked", { agentId });
+      const room = ensureDefaultRoom(state, emit);
+      appendMessage(state, emit, { roomId: room.id, type: "system", sender: "system",
+        text: `${agent.name} 的模型 Key 已撤销，停派活` });
+      saved = publicModelConfig(config);
+      return { changed: true };
+    });
+    return { config: saved };
+  }
+
+  async function agentUsage(agentId) {
+    const state = await store.read();
+    const agent = state.agents.find((a) => a.id === agentId);
+    if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
+    const runs = state.runs.filter((r) => r.agentId === agentId);
+    const byModel = {};
+    for (const run of runs) {
+      const key = `${run.provider ?? "unknown"}/${run.model ?? "unknown"}`;
+      byModel[key] = (byModel[key] ?? 0) + run.cost;
+    }
+    const config = modelConfigOf(state, agentId);
+    return { usage: {
+      agentId, runCount: runs.length,
+      costTotal: runs.reduce((sum, r) => sum + r.cost, 0),
+      dailySpend: dailySpend(state, agentId),
+      budgetPerRun: config?.budgetPerRun ?? null,
+      budgetDaily: config?.budgetDaily ?? null,
+      freeTier: config?.freeTier ?? null,
+      byModel,
+    } };
+  }
+
+  /**
+   * The ONLY plaintext exit for a model key: the owning node's daemon,
+   * authenticated by its per-node credential, over HTTPS in deployment.
+   * Returns only that node's own Agent config.
+   */
+  async function nodeModelConfig(credential) {
+    const runtime = await authenticateNode(credential);
+    const state = await store.read();
+    const agent = state.agents.find((a) => a.runtimeId === runtime.id);
+    if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "该节点尚无 Agent。");
+    const config = modelConfigOf(state, agent.id);
+    if (!config) return { config: null };
+    return { config: {
+      agentId: agent.id, provider: config.provider, model: config.model,
+      params: config.params, freeTier: config.freeTier, keyStatus: config.keyStatus,
+      apiKey: config.keyCipher ? decryptApiKey(config.keyCipher) : null,
+    } };
   }
 
   async function listEvents(since = 0, limit = 500) {
@@ -440,6 +657,12 @@ export function createSuperagentService({
     listRooms,
     listMessages,
     postMessage,
+    getModelConfig,
+    putModelConfig,
+    rotateModelKey,
+    revokeModelKey,
+    agentUsage,
+    nodeModelConfig,
     subscribe,
     registerRuntime,
     authenticateNode,
