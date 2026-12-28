@@ -3,6 +3,7 @@ import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
+import { createSuperagentService } from "./superagent-service.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
@@ -94,6 +95,11 @@ export function createConsoleServer({
     sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
   });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
+  const superagent = createSuperagentService({
+    dataDir: storageRoot,
+    clock,
+    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+  });
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
@@ -142,6 +148,18 @@ export function createConsoleServer({
         return;
       }
       if(await advancedRoutes.machine(route,request,response))return;
+      if (route === "/superagent/register" || route === "/superagent/heartbeat") {
+        requireMethod(request, "POST");
+        const body = await readBody(request);
+        json(
+          response,
+          route === "/superagent/register" ? 201 : 200,
+          route === "/superagent/register"
+            ? await superagent.registerRuntime(body)
+            : await superagent.heartbeat(body?.nodeCredential),
+        );
+        return;
+      }
       if (route === operations.sessionCreate.route) {
         requireMethod(request, [operations.sessionCreate.method, operations.sessionDelete.method]);
         request.resume();
@@ -201,6 +219,26 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      if (route === "/superagent/pairing-codes") {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        json(response, 201, await superagent.createPairingCode(await readBody(request), identity.actor));
+        return;
+      }
+      if (route === "/superagent/agents") {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await superagent.listAgents());
+        return;
+      }
+      const superagentRevoke = /^\/superagent\/runtimes\/([a-z0-9-]{8,64})\/revoke$/.exec(route);
+      if (superagentRevoke) {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        request.resume();
+        json(response, 200, await superagent.revokeRuntime(superagentRevoke[1]));
+        return;
+      }
       if (route === "/monitoring/findings") {
         requireMethod(request, "GET");
         request.resume();
@@ -449,7 +487,7 @@ export function createConsoleServer({
   server.on("listening", () => service.reportObservation.start(assertSafeStorage));
   server.on("close", () => {
     clearInterval(sampleTimer);
-    void Promise.all([closeService(), issueDrafts.close()]).catch(() => {});
+    void Promise.all([closeService(), issueDrafts.close(), superagent.close()]).catch(() => {});
   });
   server.shutdown = () =>
     (shutdownPromise ||= (async () => {
@@ -459,7 +497,7 @@ export function createConsoleServer({
           server.closeIdleConnections?.();
         });
       }
-      await Promise.all([closeService(), issueDrafts.close()]);
+      await Promise.all([closeService(), issueDrafts.close(), superagent.close()]);
     })());
   return server;
 }
