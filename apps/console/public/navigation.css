@@ -140,17 +140,6 @@ body::before {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sidebar .nav-count {
-  margin-left: auto;
-  padding: 1px 5px;
-  min-width: 20px;
-  text-align: center;
-  color: var(--amber);
-  background: var(--amber-bg);
-  border: 0;
-  font-size: 11px;
-  font-weight: 500;
-}
 .nav-divider {
   height: 20px;
   margin: 0;
@@ -239,12 +228,6 @@ body::before {
 .page-heading > .row .ui-button:not(.primary) {
   display: inline-flex;
 }
-.page-heading .heading-icon {
-  display: none;
-}
-.page-heading .heading-description {
-  display: none;
-}
 .page-heading .btn {
   min-height: 36px;
   height: 36px;
@@ -274,9 +257,6 @@ body::before {
 .page-heading .btn[data-action="refresh"]:hover {
   background: var(--hover);
 }
-.page-footer {
-  display: none;
-}
 :root[data-sidebar="collapsed"] .sidebar {
   padding-left: 10px;
   padding-right: 10px;
@@ -295,8 +275,7 @@ body::before {
 :root[data-sidebar="collapsed"] .project-copy,
 :root[data-sidebar="collapsed"] .nav-group-label,
 :root[data-sidebar="collapsed"] .brand-copy,
-:root[data-sidebar="collapsed"] .nav-copy,
-:root[data-sidebar="collapsed"] .nav-count {
+:root[data-sidebar="collapsed"] .nav-copy {
   display: none;
 }
 :root[data-sidebar="collapsed"] .sidebar .nav-item {
@@ -419,14 +398,6 @@ body.nav-overlay-open {
   .search-trigger-copy {
     display: none;
   }
-  .topbar .search-trigger.ui-icon-button {
-    width: 30px;
-    min-height: 30px;
-    padding: 5px;
-    justify-content: center;
-    border-color: transparent;
-    background: transparent;
-  }
   .breadcrumb-current {
     display: inline;
     font-size: 12px;
@@ -475,8 +446,7 @@ body.nav-overlay-open {
 }
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
-  .shell,
-  .mode-badge::before {
+  .shell {
     animation: none !important;
     transition: none !important;
   }
