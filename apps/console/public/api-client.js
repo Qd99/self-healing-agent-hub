@@ -240,7 +240,7 @@ export function createApiClient({
     publishIssueDraft: (body,editorToken)=>request(existingOperations.issuePublish.path,{method:"POST",body,editorToken,operationId:"issuePublish"}).then(value=>validateExisting("issuePublish",value)),
     reconcileIssueDraft: (requestId,editorToken)=>checkedRead("issuePublicationRead",{requestId},{editorToken}),
     readAdvanced(kind,params={},options={}){
-      if(!["profiles","trace","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
+      if(!["profiles","trace","trace-quality","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
       return request("/api/healing/advanced/"+kind+"?"+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString(),options);
     },
     writeAdvanced(kind,body){

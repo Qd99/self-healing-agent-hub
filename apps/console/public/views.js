@@ -2,10 +2,8 @@ import { repairAssociations, repairStates } from "./v20/shared/repair-associatio
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { renderWorkerObservations } from "./v20/domains/workers/index.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
-import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
 import { isV20, workspaceExecution } from "./workspace-model.js";
 import { table, time as repairTime } from "./workbench-view-kit.js";
-import { renderDeliveryPage } from "./delivery-views.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
 import { icon } from "./icons.js";
 import {
@@ -15,11 +13,11 @@ import {
 } from "./connection-views.js";
 import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
-import { renderTracePage } from "./trace-views.js";
 import { renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
 import { renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
+import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
 import {
   renderActivityPage,
   renderRulesPage,
@@ -153,11 +151,11 @@ function renderPage(s) {
   const views = {
     overview: renderOverview97,
     approvals: renderApprovalPage,
-    jenkins: renderJenkinsWorkspace,
+    jenkins: renderJenkins98,
     requirements: renderRequirements97,
-    trace: renderTracePage,
-    tests:renderWorkbenchPage,
-    delivery: renderDeliveryPage,
+    trace: renderTrace98,
+    tests: renderTests98,
+    delivery: renderDelivery98,
     metrics:renderWorkbenchPage,
     healing: renderHealingPage,
     knowledge:renderWorkbenchPage,
