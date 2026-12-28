@@ -9,12 +9,13 @@ permissions:
 
 jobs:
   browser:
-    # An isolated QA branch creation is the sole trigger. No PR, retry or later push.
-    if: github.repository == 'Qd99/self-healing-agent-hub' && github.event.created && !github.event.deleted && github.run_attempt == 1
+    # One ordinary fast-forward from the first reviewed harness, not a workflow re-run.
+    if: github.repository == 'Qd99/self-healing-agent-hub' && !github.event.created && !github.event.deleted && !github.event.forced && github.event.before == 'd95255b73f3060529212849b174ff5f944430c24' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CANDIDATE: 09a42d6ba38ab4b3f32b78de65ae974a0f5c2cfc
+      PREVIOUS_HARNESS: d95255b73f3060529212849b174ff5f944430c24
       EXPECTED_TREE: bf3ffc8f3a5f7dc189cc8718cc2d1c7d4e0dd7f4
       BEFORE: ac7768f91d95f1299d69196d91a862ed87139a0c
       IMAGE: mcr.microsoft.com/playwright@sha256:d8e0bdf35da90942fc8f97a65fa7f1969200ccd916ec0fd78780d80d9b81e07b
@@ -23,23 +24,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Bind the read-only fixtures and QA code to their exact commits
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/task/qa-chromium-pr88-09a42d6b
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse 'HEAD^')" = "$CANDIDATE"
+          test "$(git show -s --format=%P HEAD)" = "$PREVIOUS_HARNESS"
+          test "$(git show -s --format=%P "$PREVIOUS_HARNESS")" = "$CANDIDATE"
           test "$(git rev-parse "$CANDIDATE^{tree}")" = "$EXPECTED_TREE"
           test "$(git rev-parse "$CANDIDATE^")" = "$BEFORE"
-          diff <(printf '%s\n' '.github/workflows/pr88-visual.yml' 'tests/visual-hub/chromium.mjs') <(git diff --name-only "$CANDIDATE" HEAD)
+          diff <(printf '%s\n' '.github/workflows/pr88-visual.yml' 'tests/visual-hub/chromium.mjs' 'tests/visual-hub/diagnostic.mjs' 'tests/visual-hub/diagnostic.test.mjs') <(git diff --name-only "$CANDIDATE" HEAD)
           stage="$RUNNER_TEMP/hub-visual"
           mkdir -p "$stage"/{candidate,baseline,driver,evidence}
           git archive "$CANDIDATE" package.json apps/console/public apps/healing-hub/src packages/contract/src packages/framework/src tests/helpers/v20-hub.mjs configs/healing-config.example.json configs/healing-rules.example.json | tar -xf - -C "$stage/candidate"
           git archive "$BEFORE" apps/console/public | tar -xf - -C "$stage/baseline"
           cp tests/visual-hub/chromium.mjs "$stage/visual.mjs"
+          cp tests/visual-hub/diagnostic.mjs "$stage/diagnostic.mjs"
           node --check "$stage/visual.mjs"
+          node --test tests/visual-hub/diagnostic.test.mjs
       - name: Prepare pinned official browser, driver and standard browser sandbox profile
         shell: bash
         run: |
@@ -53,7 +57,7 @@ jobs:
           docker pull --platform linux/amd64 "$IMAGE"
           test "$(docker image inspect "$IMAGE" --format '{{.Id}}')" = "$IMAGE_CONFIG"
           test "$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
-          tar -czf input.tar.gz candidate baseline driver visual.mjs
+          tar -czf input.tar.gz candidate baseline driver visual.mjs diagnostic.mjs
           chmod 0644 input.tar.gz
       - name: Exercise 168 synthetic route combinations and both old workbenches offline
         shell: bash
@@ -64,7 +68,7 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$PWD/browser-seccomp.json" \
             --pids-limit 512 --memory 3g --cpus 2 --shm-size 512m \
             --env HOME=/home/pwuser --env QA_OUTPUT=/tmp/qa-evidence --entrypoint /bin/sh "$IMAGE" \
-            -ec 'umask 077; mkdir /tmp/qa-input; cd /tmp/qa-input; tar --no-same-owner -xzf /tmp/qa-input.tgz; exec node visual.mjs')
+            -ec 'umask 077; mkdir /tmp/qa-input; cd /tmp/qa-input; tar --no-same-owner -xzf /tmp/qa-input.tgz; exec node diagnostic.mjs')
           trap 'docker rm -f "$box" >/dev/null' EXIT
           test "$(docker inspect "$box" --format '{{.HostConfig.NetworkMode}}/{{.Config.User}}/{{.HostConfig.Privileged}}')" = none/pwuser/false
           test "$(docker inspect "$box" --format '{{len .Mounts}}')" = 0
@@ -73,8 +77,9 @@ jobs:
           exit_code=$(docker wait "$box")
           docker logs "$box"
           docker cp "$box:/tmp/qa-evidence/." evidence/
+          node -e "const r=require('./evidence/result.json');console.log(JSON.stringify({decision:r.decision,smoke:r.smoke,fatal:r.fatal||null,executed:r.matrix.length,shots:r.shots.length}))"
           test "$exit_code" = 0
-          node -e "const r=require('./evidence/result.json');if(r.decision!=='PASS'||r.sha!==process.env.CANDIDATE||r.tree!==process.env.EXPECTED_TREE||r.matrix.length!==168||r.matrix.some(i=>i.pass!==true)||r.legacyComparisons.length!==8||r.legacyComparisons.some(i=>!i.equal)||r.failures.length)process.exit(1);console.log('168/168 browser routes; 8/8 legacy before/after sets; Chromium',r.browser)"
+          node -e "const r=require('./evidence/result.json');if(r.decision!=='PASS'||r.smoke?.status!=='passed'||r.sha!==process.env.CANDIDATE||r.tree!==process.env.EXPECTED_TREE||r.matrix.length!==168||r.matrix.some(i=>i.pass!==true)||r.legacyComparisons.length!==8||r.legacyComparisons.some(i=>!i.equal)||r.failures.length)process.exit(1);console.log('168/168 browser routes; 8/8 legacy before/after sets; Chromium',r.browser)"
       - name: Retain synthetic screenshots and verdict for independent inspection
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -83,6 +88,7 @@ jobs:
           path: |
             ${{ runner.temp }}/hub-visual/evidence/*.png
             ${{ runner.temp }}/hub-visual/evidence/result.json
+            ${{ runner.temp }}/hub-visual/evidence/diagnostics.jsonl
           if-no-files-found: warn
           retention-days: 3
           compression-level: 0

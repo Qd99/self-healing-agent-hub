@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { projectError, projectLine } from "./diagnostic.mjs";
 import os from "node:os";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -15,6 +16,7 @@ const report = {
   sha: "09a42d6ba38ab4b3f32b78de65ae974a0f5c2cfc",
   tree: "bf3ffc8f3a5f7dc189cc8718cc2d1c7d4e0dd7f4",
   baseline: "ac7768f91d95f1299d69196d91a862ed87139a0c",
+  smoke: { status: "pending", phases: [] },
   matrix: [],
   legacyComparisons: [],
   failures: [],
@@ -80,7 +82,24 @@ const checkpoint = (val) => {
   report.checks.push(val);
 };
 let browser;
+const started = performance.now();
+async function phase(name) {
+  report.smoke.phases.push({
+    name,
+    elapsedMs: Math.round(performance.now() - started),
+  });
+  await persist();
+}
+async function flag(file) {
+  try {
+    const raw = (await fs.readFile(file, "utf8")).trim();
+    return /^\d+$/.test(raw) ? BigInt(raw) > 0n : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
 async function browserPreflight() {
+  await phase("container-preflight");
   assert.notEqual(process.getuid(), 0, "container must not be root");
   const ifaces = Object.keys(os.networkInterfaces());
   assert(ifaces.length === 1 && ifaces[0] === "lo", "only loopback is allowed");
@@ -93,15 +112,51 @@ async function browserPreflight() {
     )),
     "Docker socket present",
   );
+  report.smoke.environment = {
+    nonRoot: true,
+    networkOnlyLoopback: true,
+    dockerSocketAbsent: true,
+    seccompFiltered: true,
+    noNewPrivileges: /^NoNewPrivs:\s+1$/m.test(status),
+    effectiveCapsZero: /^CapEff:\s+0+$/m.test(status),
+    // Read-only advertised OS policy: these values do not prove that any syscall was denied.
+    unprivilegedUsernsConfigured: await flag(
+      "/proc/sys/kernel/unprivileged_userns_clone",
+    ),
+    apparmorUsernsRestrictionConfigured: await flag(
+      "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+    ),
+    positiveUserNamespaceCapacity: await flag(
+      "/proc/sys/user/max_user_namespaces",
+    ),
+  };
+  assert(
+    report.smoke.environment.noNewPrivileges &&
+      report.smoke.environment.effectiveCapsZero,
+    "container hardening not in effect",
+  );
+  await phase("browser-launch");
   browser = await chromium.launch({
     channel: "chromium",
     headless: true,
     chromiumSandbox: true,
   });
+  await phase("local-blank-page");
   const pp = await browser.newPage();
+  await pp.goto("about:blank");
+  await pp.setContent("<main>isolated browser smoke</main>");
+  assert(
+    await pp.getByText("isolated browser smoke", { exact: true }).isVisible(),
+    "blank smoke document was not painted",
+  );
+  await phase("browser-sandbox-check");
   await pp.goto("chrome://sandbox");
   const s = await pp.locator("body").innerText();
-  report.sandbox = s;
+  report.sandbox = {
+    seccompBpf: /Seccomp.BPF sandbox\s+Yes/i.test(s),
+    namespaceOrSuid:
+      /(?:SUID sandbox|Namespace sandbox|PID namespaces)\s+Yes/i.test(s),
+  };
   assert(
     /Seccomp.BPF sandbox\s+Yes/i.test(s) &&
       /(?:SUID sandbox|Namespace sandbox|PID namespaces)\s+Yes/i.test(s),
@@ -118,6 +173,8 @@ async function browserPreflight() {
   report.browser = browser.version();
   assert.match(report.browser, /^140\.0\.7339\.186$/);
   await pp.close();
+  report.smoke.status = "passed";
+  await phase("smoke-complete");
   checkpoint(
     "Verified nonroot, network=none/loopback only, container seccomp, isolated browser Chromium sandbox and revision",
   );
@@ -162,11 +219,17 @@ async function makePage(env, viewport, theme) {
   await page.clock.setFixedTime(new Date(clock()));
   const issues = [];
   page.on("pageerror", (e) =>
-    issues.push("pageerror: " + e.message.slice(0, 220)),
+    issues.push({ type: "pageerror", error: projectError(e) }),
   );
   page.on("console", (msg) => {
     if (msg.type() === "error")
-      issues.push("console: " + msg.text().slice(0, 220));
+      issues.push({
+        type: "console",
+        lines: msg
+          .text()
+          .split(/\r\n|\n|\r/)
+          .map((line) => projectLine(line, false)),
+      });
   });
   await page.route("**/*", (r) => {
     const u = new URL(r.request().url());
@@ -327,7 +390,7 @@ async function routeMatrix(env, kind, viewport, theme) {
         entry.pass = true;
       } catch (e) {
         entry.pass = false;
-        entry.issue = e.message.split("\n").slice(0, 2).join(" ").slice(0, 350);
+        entry.issue = projectError(e);
         report.failures.push({ key, reason: entry.issue });
         await shot(page, "failed-" + key).catch(() => {});
       }
@@ -415,7 +478,7 @@ async function workbench(env, tree, kind, viewport, theme) {
   } catch (e) {
     report.failures.push({
       key: "workbench-" + tree + "-" + key,
-      reason: e.message.split("\n").slice(0, 2).join(" ").slice(0, 380),
+      reason: projectError(e),
     });
   } finally {
     await context.close();
@@ -424,6 +487,21 @@ async function workbench(env, tree, kind, viewport, theme) {
 }
 try {
   await browserPreflight();
+  // The reporter acknowledges strict redaction before any synthetic session is created.
+  assert.equal(typeof process.send, "function", "missing isolated supervisor");
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("diagnostic handoff timed out")),
+      5000,
+    );
+    process.once("message", (message) => {
+      clearTimeout(timer);
+      if (message?.event === "fixture-boundary-ack") resolve();
+      else reject(new Error("bad diagnostic handoff"));
+    });
+    process.send({ event: "no-more-boot-logs" });
+  });
+  process.disconnect();
   const cand = await fixture("candidate"),
     prev = await fixture("baseline");
   for (const viewport of [
@@ -448,21 +526,21 @@ try {
   assert.equal(report.failures.length, 0, "visual or interaction failures");
   report.decision = "PASS";
 } catch (e) {
-  report.decision = browser ? "FAIL_OR_INCOMPLETE" : "HOLD_ENV";
-  report.fatal = e.message.slice(0, 550);
+  report.decision =
+    report.smoke.status === "passed" ? "FAIL_OR_INCOMPLETE" : "HOLD_ENV";
+  if (report.smoke.status !== "passed") report.smoke.status = "blocked";
+  report.fatal = projectError(e, report.smoke.status !== "passed");
   process.exitCode = 1;
 } finally {
-  await browser?.close();
-  for (const f of cleanups.reverse()) await f();
+  // No product fixture is created on smoke failure. Release the private IPC even on launch errors.
+  if (process.connected) process.disconnect();
+  try {
+    await browser?.close();
+    for (const f of cleanups.reverse()) await f();
+  } catch (error) {
+    report.cleanupError = projectError(error);
+    if (report.decision === "PASS") report.decision = "FAIL_OR_INCOMPLETE";
+    process.exitCode = 1;
+  }
   await persist();
-  console.log(
-    JSON.stringify({
-      decision: report.decision,
-      checks: report.checks,
-      passed: report.matrix.filter((x) => x.pass).length,
-      executed: report.matrix.length,
-      failures: report.failures.slice(0, 8),
-      fatal: report.fatal,
-    }),
-  );
 }
