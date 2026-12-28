@@ -603,7 +603,7 @@ body.nav-overlay-open {
   :root { --mobile-rail: 48px; }
   .shell { margin-left: var(--mobile-rail); }
   .sidebar:not(.mobile-open) {
-    width: var(--mobile-rail); padding: 4px 2px; visibility: visible;
+    width: var(--mobile-rail); padding: 4px 2px; visibility: visible; z-index: 40;
     transform: none; box-shadow: none; border-right: 1px solid var(--line);
   }
   .sidebar:not(.mobile-open) :is(.brand-copy,.project-switch,.nav-group-label,.nav-copy,.sidebar-close) { display: none; }
@@ -624,6 +624,15 @@ body.nav-overlay-open {
   .content { min-width: 0; }
   :is([data-view="ai-evaluations"],[data-view="ai-metrics"]) .wb-workspace { min-width: 0; }
   :is([data-view="ai-evaluations"],[data-view="ai-metrics"]) :is(.wb-workspace,.wb-detail-dialog) :is(button,select) { min-height: 44px; }
+  :is([data-view="ai-evaluations"],[data-view="ai-metrics"]) .wb-workspace {
+    padding-bottom: calc(60px + env(safe-area-inset-bottom));
+  }
+  :is([data-view="ai-evaluations"],[data-view="ai-metrics"]) #wb-refresh {
+    position: fixed; z-index: 45; bottom: 0; left: var(--mobile-rail); right: 0;
+    min-height: calc(48px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+    border-radius: 0; border-width: 1px 0 0; background: var(--paper);
+  }
+  .report-screen .page-heading .row { flex-wrap: wrap; }
   .wb-card-table thead {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }

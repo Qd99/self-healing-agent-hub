@@ -140,3 +140,58 @@ test("AI指标 reads scoped Worker samples even without advanced evaluation jobs
     assert.equal(measure(html, label), "未采集");
   assert.doesNotMatch(renderShell({ ...state, mode: "demo" }), /aria-label="Worker 模型观测"/);
 });
+
+test("public evaluation links and sibling tabs keep the approved hashes", async () => {
+  const { parseConsoleRoute, consoleHref } = await import("../apps/console/public/console-route.js");
+  const { pages } = await import("../apps/console/public/views.js");
+  for (const alias of ["eval", "ai-evaluations"]) {
+    const route = parseConsoleRoute(`#${alias}?samples=regression`, pages);
+    assert.equal(route.view, "ai-evaluations");
+    assert.equal(consoleHref({ view: route.view, consoleRoute: route }), "#eval?samples=regression");
+  }
+  for (const [view, links] of [["tests", ["tests", "eval"]], ["ai-metrics", ["metrics", "ai-metrics"]]]) {
+    const html = renderShell({ view, snapshot: snapshot(), mode: "live" });
+    const tabs = html.match(/<nav[^>]+aria-label="关联页面"[\s\S]*?<\/nav>/)?.[0] || "";
+    for (const link of links) assert.ok(tabs.includes(`href="#${link}"`));
+  }
+});
+
+test("pausing the report freezes incoming data and keeps period choices usable until resume", async (t) => {
+  const { createWorkspace97Controller } = await import("../apps/console/public/workspace97-controller.js");
+  const now = Date.parse("2026-06-10T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const project = { id: "test", repo: "example/p", defaultBranch: "main" };
+  const item = { title: "today", task: { id: "a", payload: { repo: project.repo }, metadata: { createdAt: new Date(now).toISOString() } }, status: { status: "completed" } };
+  const state = { mode: "live", view: "overview", reportScreen: true, days: 1, snapshot: snapshot({ project, tasks: [item] }) };
+  let resumed = 0;
+  const ctrl = createWorkspace97Controller({ state, render() {}, refreshReport() { resumed++; } });
+  const click = () => ctrl.handleClick({}, { dataset: { action: "ws97-report-pause" } });
+  assert.match(renderShell(state), /暂停刷新/);
+  click();
+  state.snapshot = snapshot({ project, tasks: [] });
+  state.days = 7;
+  assert.match(renderShell(state), /恢复刷新/);
+  assert.match(renderShell(state), /近 7 天共 1 项/);
+  click();
+  assert.equal(resumed, 1);
+  assert.match(renderShell(state), /近 7 天共 0 项/);
+});
+
+test("browser history keeps local filter text per entry without sharing it in URLs or persisted state", async () => {
+  const { createFilterHistory } = await import("../apps/console/public/console-route.js");
+  const history = { state: null, replaceState(next) { this.state = next; } };
+  const entries = createFilterHistory(history);
+  const workbench = { view: "ai-evaluations", tab: "evaluation", scope: "project", query: "local-only" };
+  entries.save(workbench);
+  const first = history.state;
+  assert.ok(first);
+  assert.ok(!JSON.stringify(first).includes("local-only"));
+  history.state = null;
+  entries.save({ ...workbench, query: "second" });
+  assert.equal(entries.restore(workbench).query, "second");
+  history.state = first;
+  assert.equal(entries.restore(workbench).query, "local-only");
+  assert.equal(entries.restore({ ...workbench, scope: "new-project" }), undefined);
+  entries.clear();
+  assert.equal(entries.restore(workbench), undefined);
+});

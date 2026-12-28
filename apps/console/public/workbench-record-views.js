@@ -14,11 +14,12 @@ function testRun(p,w){
   return report+note("操作者导入的报告，不独立证明执行环境，不作为可信放行证据。")+table(["用例","结果","尝试","耗时","错误类型"],page.items.map(x=>[e(x.name)+"<small>"+e(x.id)+"</small>",status(x.result),e(x.attempt),e(formatDuration(x.durationMs)),e(x.error||"—")]))+pager(page.page,page.page<page.pageCount,"wb-detail-page",page.total);
 }
 function evaluation(p,w,cards){
+  const latency = value => Number.isFinite(value) && value >= 0 ? formatDuration(value) : "未采集";
   const a=evaluationSummary(p.samples);
   const rows=p.samples.filter(x=>w.detailFilter==="all"||(w.detailFilter==="regression"?x.baseline==="pass"&&x.candidate==="fail":x.baseline!=="pass"||x.candidate!=="pass"));
   const page=localPage(rows,w.detailPage,15);
   const chart='<div class="wb-report-grid"><section>'+head("基线与候选")+bars({baseline:a.baselinePass,candidate:a.candidatePass},a.total,"",false)+props([["样本 / 可比较",a.total+" / "+a.paired],["退化 / 改善",a.regressions+" / "+a.improvements],["异常或未知样本",a.unknown]])+'</section><section>'+head("冻结配置")+props([["数据集摘要",p.datasetDigest],["策略摘要",p.policyDigest],["基线配置",p.baselineConfig],["候选配置",p.candidateConfig]])+'</section></div>';
-  return chart+note("导入样本，非独立评估执行器，不触发自动推广。")+button("全部样本","wb-detail-filter",`data-value="all" aria-pressed="${w.detailFilter==="all"}"`)+button("退化样本","wb-detail-filter",`data-value="regression" aria-pressed="${w.detailFilter==="regression"}"`)+button("非双通过","wb-detail-filter",`data-value="other" aria-pressed="${w.detailFilter==="other"}"`)+table(["样本","轮次","基线","候选","基线 / 候选耗时"],page.items.map(x=>[e(x.caseId),e(x.trial),status(x.baseline),status(x.candidate),e(formatDuration(x.baselineLatencyMs)+" / "+formatDuration(x.candidateLatencyMs))]),cards)+pager(page.page,page.page<page.pageCount,"wb-detail-page",page.total);
+  return chart+note("导入样本，非独立评估执行器，不触发自动推广。")+button("全部样本","wb-detail-filter",`data-value="all" aria-pressed="${w.detailFilter==="all"}"`)+button("退化样本","wb-detail-filter",`data-value="regression" aria-pressed="${w.detailFilter==="regression"}"`)+button("非双通过","wb-detail-filter",`data-value="other" aria-pressed="${w.detailFilter==="other"}"`)+table(["样本","轮次","基线","候选","基线 / 候选耗时"],page.items.map(x=>[e(x.caseId),e(x.trial),status(x.baseline),status(x.candidate),e(latency(x.baselineLatencyMs)+" / "+latency(x.candidateLatencyMs))]),cards)+pager(page.page,page.page<page.pageCount,"wb-detail-page",page.total);
 }
 export function renderRecords(s,w){
   const rows=(w.data?.items||[]).filter(x=>matchingText(x,w.query)),record=selectedRecord(w);

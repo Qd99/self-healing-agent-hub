@@ -11,8 +11,8 @@ const submit=t=>'<button class="ui-button ui-button-primary" type="submit">'+esc
 const form=(id,body)=>'<form class="adv-form wb-form" id="'+id+'">'+body+'</form>';
 const rowButton=(text,id)=>button(text,"adv-job",'data-id="'+esc(id)+'"',"ghost");
 const stateForm=w=>w.advancedDraft||{};
-function listPage(w,rows,headers,render){
-  return '<div class="wb-tools">'+search(w)+'</div>'+(rows.length?table(headers,rows.map(render)):empty("没有匹配记录"))+pager(w.data?.page||w.page,(w.data?.page||1)<(w.data?.pageCount||1),"wb-page",w.data?.total??null);
+function listPage(w,rows,headers,render,cards=false){
+  return '<div class="wb-tools">'+search(w)+'</div>'+(rows.length?table(headers,rows.map(render),cards):empty("没有匹配记录"))+pager(w.data?.page||w.page,(w.data?.page||1)<(w.data?.pageCount||1),"wb-page",w.data?.total??null);
 }
 function graph(w){
   const g=w.data?.graph;
@@ -118,7 +118,7 @@ function evaluationUsage(w, detailOpen) {
     matchingText([job.profile, job.id], w.query));
   const list = listPage(w, jobs, ["执行配置", "创建时间", "状态", "用量"], job => [
     esc(job.profile), time(job.createdAt), tag(job.state), rowButton("查看样本", job.id),
-  ]);
+  ], true);
   const job = jobs.find(row => row.id === w.advancedDetail?.id) && w.advancedDetail;
   const samples = job?.result?.samples;
   let detail = empty(job ? "该作业尚无用量样本" : "选择评测作业");

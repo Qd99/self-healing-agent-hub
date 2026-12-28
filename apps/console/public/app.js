@@ -1,4 +1,4 @@
-import { parseConsoleRoute, consoleHref, linkedView } from "./console-route.js";
+import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "./console-route.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
@@ -159,16 +159,24 @@ const jenkinsController = createJenkinsWorkspaceController({
   state, api, render: () => render(), requireAuthentication,
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
+const filterHistory = createFilterHistory(history);
 const workbenchController = createWorkbenchController({
+  restoreFilters: filterHistory.restore,
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
 let collabController = newCollabController();
-const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, go, runMutation });
+const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, go, runMutation,
+  refreshReport: () => loadData(state.mode, { background: true }) });
 document.addEventListener("fullscreenchange", workspace97Controller.onFullscreenChange);
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMutation,
   onSelectRun: () => void workbenchController.sync() });
-const ops99Controller = createOps99Controller({ state, api, render, toast });
+let ops99Controller;
+function resetOps() {
+  ops99Controller = createOps99Controller({ state, api, render, toast });
+  if (state.ops99 && state.consoleRoute?.view === "metrics") state.ops99.rangeDays = state.consoleRoute.costDays;
+}
+resetOps();
 const kr100Controller = createKr100Controller({ state, api, render, toast });
 restoreLinkedRoute(initialRoute);
 app.addEventListener("toggle", event => {
@@ -567,6 +575,7 @@ function saveLinkedRoute() {
   const href = consoleHref(state);
   state.consoleRoute = parseConsoleRoute(href, pages);
   if (location.hash !== href) history.pushState(null, "", href);
+  filterHistory.save(state.workbench);
 }
 
 function go(view) {
@@ -576,7 +585,8 @@ function go(view) {
   state.mobileNav = false;
   taskController.onNavigate();
   administrationController.onNavigate();
-  if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
+  const href = consoleHref({ view });
+  if (location.hash !== href) history.pushState(null, "", href);
   setView(view);
   restoreLinkedRoute(parseConsoleRoute("#" + view, pages));
   refreshWorkspace();
@@ -676,6 +686,13 @@ function setSnapshot(next) {
   } else demoSnapshot = next;
   const projectChanged =
     state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
+  if (state.pausedReport && (projectChanged || state.snapshot?.csrfToken !== next.csrfToken ||
+      state.snapshot?.auth?.actor !== next.auth?.actor)) workspace97Controller.closeReport();
+  if (state.snapshot && (projectChanged || state.snapshot.csrfToken !== next.csrfToken ||
+      state.snapshot.auth?.actor !== next.auth?.actor)) {
+    filterHistory.clear();
+    resetOps();
+  }
   if (projectChanged) {
     resetCollab();
     taskController.reset(true);
@@ -694,6 +711,8 @@ function setSnapshot(next) {
   return true;
 }
 function requireAuthentication(error) {
+  filterHistory.clear();
+  resetOps();
   resetCollab();
   workbenchController.reset();
   jenkinsController.reset();
@@ -714,6 +733,8 @@ async function loadData(mode = state.mode, { background = false } = {}) {
   abortController = controller;
   const changed = mode !== state.mode;
   if (changed) {
+    filterHistory.clear();
+    resetOps();
     resetCollab();
     closeDetail();
     closeCreate();
@@ -859,7 +880,7 @@ document.addEventListener("click", (event) => {
   const navLink = event.target.closest('.sidebar a[href^="#"]');
   if (navLink) {
     event.preventDefault();
-    go(navLink.getAttribute("href").slice(1));
+    go(parseConsoleRoute(navLink.getAttribute("href"), pages).view);
     document.querySelector("#main-content")?.focus({ preventScroll: true });
     return;
   }
@@ -1211,7 +1232,10 @@ document.addEventListener("input", (event) => {
     return;
   }
   if (jenkinsController.handleInput(event)) return;
-  if(workbenchController.handleInput(event))return;
+  if (workbenchController.handleInput(event)) {
+    if (["wb-search", "adv-case-query"].includes(event.target.id)) filterHistory.save(state.workbench);
+    return;
+  }
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
   if (event.target.closest?.("#create-form") && event.target.name) {
@@ -1261,6 +1285,7 @@ document.addEventListener("change", (event) => {
   }
   if (jenkinsController.handleChange(event)) return;
   if (workbenchController.handleChange(event)) {
+    if (event.target.id === "wb-namespace") filterHistory.save(state.workbench);
     if (["worker-usage-range", "wb-range", "wb-metric", "wb-alert-status", "adv-metric", "adv-case-result"].includes(event.target.id))
       saveLinkedRoute();
     return;
@@ -1691,6 +1716,7 @@ setInterval(() => {
   if (
     state.mode !== "live" ||
     document.hidden ||
+    state.pausedReport ||
     state.authRequired ||
     state.loading ||
     state.refreshing ||

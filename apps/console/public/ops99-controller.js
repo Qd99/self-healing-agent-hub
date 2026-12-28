@@ -18,8 +18,8 @@ export function createOps99Controller({ state, api, render, toast }) {
       const [usage, config] = await Promise.allSettled([
         api.superagentUsage(agent.id), api.superagentModelConfig(agent.id),
       ]);
-      if (usage.status === "fulfilled") o.usageByAgent[agent.id] = usage.value.usage;
-      if (config.status === "fulfilled") o.configByAgent[agent.id] = config.value.config;
+      o.usageByAgent[agent.id] = usage.status === "fulfilled" ? usage.value.usage : null;
+      o.configByAgent[agent.id] = config.status === "fulfilled" ? config.value.config : null;
     }));
   }
 

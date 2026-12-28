@@ -49,5 +49,32 @@ export function consoleHref(s) {
     for (const [key, field, choices] of rules[tab] || [])
       if (choices.includes(w?.[field]) && w[field] !== choices[0]) p.set(key, w[field]);
   }
-  return "#" + view + (p.size ? "?" + p.toString() : "");
+  return "#" + (view === "ai-evaluations" ? "eval" : view) + (p.size ? "?" + p.toString() : "");
+}
+
+// Keep free text and namespaces in this document only. The history entry gets
+// an opaque key, so revisiting a tab restores its local filters without copying
+// project information into a link or the browser's persisted session state.
+export function createFilterHistory(history) {
+  const entries = new Map();
+  const documentId = Date.now().toString(36);
+  let nextId = 0;
+  return {
+    save(w) {
+      if (!w || !linkedView(w.view)) return;
+      const filters = { query: w.query, namespace: w.namespace, advancedCaseQuery: w.advancedCaseQuery };
+      let id = history.state?.consoleFilterId;
+      if (!id && !Object.values(filters).some(Boolean)) return;
+      if (!id) {
+        id = documentId + "-" + ++nextId;
+        history.replaceState({ ...history.state, consoleFilterId: id }, "");
+      }
+      entries.set(id, { view: w.view, tab: w.tab, scope: w.scope, filters });
+    },
+    restore(w) {
+      const entry = entries.get(history.state?.consoleFilterId);
+      if (entry && entry.view === w.view && entry.tab === w.tab && entry.scope === w.scope) return entry.filters;
+    },
+    clear() { entries.clear(); },
+  };
 }

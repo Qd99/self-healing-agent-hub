@@ -1,7 +1,7 @@
 import { initialWorkspace97State } from "./workspace97-model.js";
 
 /** Workspace #97 controller: drawer/convert/new + collab cost/online sync. */
-export function createWorkspace97Controller({ state, api, render, toast, go, runMutation }) {
+export function createWorkspace97Controller({ state, api, render, toast, go, runMutation, refreshReport }) {
   state.workspace97 = initialWorkspace97State();
   const ws = state.workspace97;
   let syncing = false;
@@ -30,6 +30,7 @@ export function createWorkspace97Controller({ state, api, render, toast, go, run
 
   function closeReport() {
     state.reportScreen = false;
+    state.pausedReport = null;
     if (requestedFullscreen && document.fullscreenElement === document.documentElement)
       void document.exitFullscreen().catch(() => {});
     requestedFullscreen = false;
@@ -78,6 +79,16 @@ export function createWorkspace97Controller({ state, api, render, toast, go, run
     if (!action.startsWith("ws97-")) return false;
     const id = button.dataset.id || "";
     if (action === "ws97-report-screen") toggleReport();
+    else if (action === "ws97-report-pause" && state.reportScreen) {
+      if (state.pausedReport) {
+        state.pausedReport = null;
+        void refreshReport();
+      } else {
+        state.pausedReport = { snapshot: state.snapshot, reportTime: Date.now() };
+      }
+      render();
+      globalThis.document?.getElementById("report-pause")?.focus();
+    }
     else if (action === "ws97-task-open") { ws.drawerTaskId = id; render(); }
     else if (action === "ws97-task-close") { ws.drawerTaskId = ""; render(); }
     else if (action === "ws97-approval-select") {

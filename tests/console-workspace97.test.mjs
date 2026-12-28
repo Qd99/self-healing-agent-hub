@@ -37,6 +37,13 @@ test("overview renders decision line, blocked, rings, activity, legacy details",
     "优先级队列", "成本预算", "最近活动", "完整概览"]) assert.match(html, new RegExp(text));
 });
 
+test("pending approval shortcuts open the dedicated approval workspace", () => {
+  const overview = renderOverview97(state());
+  assert.match(overview, /data-view="approvals">\s*<span>待审批<\/span>/);
+  for (const page of [overview, renderTasks97(state())])
+    assert.match(page, /data-view="approvals">待审批<\/button>/);
+});
+
 test("tasks renders filters, bulk selection and drawer evidence", () => {
   const s = state();
   const first = s.snapshot.tasks[0];

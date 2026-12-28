@@ -1,6 +1,6 @@
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
 import test from "node:test";
-import { parseConsoleRoute, consoleHref, linkedView } from "../apps/console/public/console-route.js";
+import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "../apps/console/public/console-route.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
@@ -106,7 +106,7 @@ function harness(fetch, { realTasks = false } = {}) {
     },
   });
   const context = {
-    parseConsoleRoute, consoleHref, linkedView,
+    parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
     createTaskController: realTasks ? createTaskController : controller,

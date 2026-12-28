@@ -47,6 +47,7 @@ export function createTaskController({
     selectedTaskIds: [],
     taskFilterOpen: false,
     taskDisplayOpen: false,
+    taskFullList: false,
     taskDensity: preferences.density === "compact" ? "compact" : "comfortable",
     taskColumns: Object.fromEntries(
       ["engine", "duration", "created"].map((k) => [
@@ -302,6 +303,10 @@ export function createTaskController({
       return false;
     }
     switch (action) {
+      case "task-layout-toggle":
+        state.taskFullList = !state.taskFullList;
+        redraw('[data-action="task-layout-toggle"]');
+        break;
       case "task-filter-toggle":
         state.taskFilterOpen = !state.taskFilterOpen;
         redraw();

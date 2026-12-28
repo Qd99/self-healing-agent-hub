@@ -106,3 +106,23 @@ test("existing Hub style + thumb rules in CSS", async () => {
   assert.match(css, /\.o99-drawer \{ position: fixed; inset: 0/);
   assert.doesNotMatch(css, /font-size: 1[6-9]px; line-height: 1\.7/);
 });
+
+test("metrics distinguish missing observations from reported zero and empty intervals", () => {
+  const s = state();
+  s.ops99.superState = "error";
+  const html = renderMetrics99(s);
+  assert.match(html, /<span>预算告警<\/span><strong>未采集<\/strong>/);
+  assert.match(html, /<span>范围成本<\/span><strong>未采集<\/strong>/);
+  assert.equal(budgetState(null, { budgetDaily: 5 }).ratio, null);
+  assert.equal(budgetState({ dailySpend: 0, budgetDaily: 0 }, null).level, "zero-limit");
+  assert.equal(budgetState({ dailySpend: 1, budgetDaily: 0 }, null).level, "exceeded");
+  assert.equal(budgetState({ dailySpend: 0, budgetDaily: 5 }, null).ratio, 0);
+  const observations = [
+    { createdAt: new Date(NOW).toISOString(), agentId: "a", cost: null },
+    { createdAt: new Date(NOW).toISOString(), agentId: "b", cost: 0 },
+    { createdAt: new Date(NOW + 1000).toISOString(), agentId: "c", cost: 1 },
+  ];
+  const totals = costSeries(observations, 1, NOW);
+  assert.deepEqual([totals.runCount, totals.reported, totals.total], [2, 1, 0]);
+  assert.equal(agentRanking([], observations, 1, NOW).find(row => row.agentId === "a").reported, 0);
+});

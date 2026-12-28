@@ -4,6 +4,7 @@ import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { getApprovalFlow } from "./approvals.js";
 import { DEFAULT_TASK_FILTERS, getTaskFilterOptions, getTaskList, planBulkAction, taskListSource } from "./task-model.js";
+import { renderTaskPage } from "./task-views.js";
 import { renderStudioDashboard } from "./dashboard.js";
 import { renderRequirements } from "./workbench-requirements.js";
 import { initialWorkbench, workbenchScope } from "./workbench-model.js";
@@ -35,7 +36,7 @@ function decisionLine(s) {
     `<button type="button" class="ws97-decision ${alert ? "is-alert" : ""}" data-action="navigate" data-view="${view}">
       <span>${e(label)}</span><strong>${e(value)}</strong></button>`;
   return `<section class="ws97-decisions" aria-label="决策行">
-    ${cell("待审批", d.pending, "requirements", d.pending > 0)}
+    ${cell("待审批", d.pending, "approvals", d.pending > 0)}
     ${cell("阻塞", d.blocked, "tasks", d.blocked > 0)}
     ${cell(d.onlineKnown ? "Agent 在线" : "引擎可用", d.online, "agents", false)}
     ${cell("预算告警", "未采集", "agents", false)}
@@ -58,7 +59,7 @@ function ringsAndCost(s) {
   </section>`;
 }
 
-export function overviewReports(s, st = overviewStats(s.snapshot, s.collab, Date.now(), s.days)) {
+export function overviewReports(s, st = overviewStats(s.snapshot, s.collab, s.reportTime ?? Date.now(), s.days)) {
   const period = st.days.length;
   const maxDay = Math.max(1, ...st.days.map((d) => d.total));
   const bars = st.days.map((d) => `<div class="ws97-day" title="${e(d.key)} 共 ${d.total} · 完成 ${d.completed} · 失败 ${d.failed}${d.successRate == null ? "" : ` · 成功率 ${d.successRate}%`}">
@@ -129,7 +130,7 @@ export function renderOverview97(s) {
         : empty("暂无活动记录")}
       ${navBtn("全部操作记录", "activity")}</section>
     ${taskDrawer(s)}
-    ${mobileBar([["待审批", "navigate", 'data-view="requirements"'],
+    ${mobileBar([["待审批", "navigate", 'data-view="approvals"'],
       ["任务", "navigate", 'data-view="tasks"'], ["发起巡检", "new-task"]])}
     <details class="ws97-details"><summary>完整概览（趋势/状态/类型/引擎，旧视图）</summary>
       ${renderStudioDashboard(s)}</details>
@@ -189,6 +190,11 @@ export function taskDrawer(s) {
 
 export function renderTasks97(s) {
   if (!s.snapshot) return empty("尚未连接管理服务");
+  const layoutToggle = `<button type="button" class="btn" data-action="task-layout-toggle">${s.taskFullList ? "返回简洁任务列表" : "完整任务列表"}</button>`;
+  const actions = mobileBar([["发起巡检", "new-task"], ["待审批", "navigate", 'data-view="approvals"'],
+    ["概览", "navigate", 'data-view="overview"']]);
+  if (s.taskFullList)
+    return `<div class="ws97-page"><div class="ws97-toolbar">${layoutToggle}</div>${renderTaskPage(s)}${actions}</div>`;
   const tasks = taskListSource(s);
   const filters = { ...DEFAULT_TASK_FILTERS, ...s.taskFilters };
   const list = getTaskList(tasks, { filters, sort: s.taskSort || "priority-desc",
@@ -223,6 +229,7 @@ export function renderTasks97(s) {
       </select></label>
       <button type="button" class="btn" data-action="task-filter-reset">重置</button>
       <button type="button" class="btn" data-action="task-export" ${list.total ? "" : "disabled"}>导出 CSV</button>
+      ${layoutToggle}
     </div>
     ${selected.size ? `<div class="ws97-selection" aria-label="批量操作">
       <span>已选 ${selected.size} 项</span>
@@ -253,8 +260,7 @@ export function renderTasks97(s) {
     </section>
     ${taskDrawer(s)}
     </div>
-    ${mobileBar([["发起巡检", "new-task"], ["待审批", "navigate", 'data-view="requirements"'],
-      ["概览", "navigate", 'data-view="overview"']])}
+    ${actions}
   </div>`;
 }
 

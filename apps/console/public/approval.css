@@ -1719,6 +1719,22 @@
   .af-decision-panel textarea::placeholder {
     font-size: 12px;
   }
+  .af-workspace:has(#approval-decision-form button[type="submit"]:enabled) {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+  #approval-decision-form .af-decision-actions:has(button:enabled) {
+    position: fixed;
+    z-index: 50;
+    inset: auto 0 0 var(--mobile-rail, 0px);
+    margin: 0;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    background: var(--af-surface);
+    border-top: 1px solid var(--af-line);
+  }
+  #approval-decision-form .af-decision-actions:has(button:enabled) button {
+    flex: 1;
+    min-height: 44px;
+  }
   .af-history,
   .af-changes {
     padding: 20px 17px;

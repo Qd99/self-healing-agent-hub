@@ -13,6 +13,7 @@ import {
 import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
+import { consoleHref, linkedView } from "./console-route.js";
 import { renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
@@ -138,6 +139,17 @@ export function renderShell(s) {
   return `${renderSidebar(s, pages)}<div class="shell">${renderTopbar(s, pages)}<main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s)}</main></div>`;
 }
 
+function relatedPages(s) {
+  if (!linkedView(s.view)) return "";
+  const ids = ["tests", "ai-evaluations"].includes(s.view)
+    ? ["tests", "ai-evaluations"] : ["metrics", "ai-metrics"];
+  const links = ids.map(view => {
+    const active = view === s.view;
+    return `<a class="ui-tab${active ? " is-active" : ""}" href="${e(consoleHref(active ? s : { view }))}"${active ? ' aria-current="page"' : ""}>${e(pages[view].title)}</a>`;
+  });
+  return `<nav class="ui-tabs" aria-label="关联页面">${links.join("")}</nav>`;
+}
+
 function renderPage(s) {
   const activityCount = s.view === "activity" && s.snapshot
     ? filterActivities(visibleActivity(s.snapshot), s.activityFilters).length
@@ -145,8 +157,9 @@ function renderPage(s) {
   if (s.reportScreen && s.view === "overview" && s.snapshot && !s.authRequired)
     return `<section class="ws97-page report-screen" aria-labelledby="report-title"><header class="page-heading">
         <h1 id="report-title">概览大屏</h1><div class="row">${periodSelect(s.days)}
+        <button type="button" id="report-pause" data-action="ws97-report-pause" class="btn">${s.pausedReport ? "恢复刷新" : "暂停刷新"}</button>
         <button type="button" id="report-close" data-action="ws97-report-screen" class="btn">退出大屏</button></div>
-      </header>${s.error ? `<p role="status">刷新失败，显示最近快照：${e(s.error)}</p>` : ""}${overviewReports(s)}</section>`;
+      </header>${s.error ? `<p role="status">刷新失败，显示最近快照：${e(s.error)}</p>` : ""}${overviewReports(s.pausedReport ? { ...s.pausedReport, days: s.days } : s)}</section>`;
   const header = `<div class="page-heading"><h1>${pages[s.view].title}</h1><div class="row page-heading-actions">${s.view === "overview" ? periodSelect(s.days) : ""}${["overview", "tasks"].includes(s.view) ? `${uiButton({ label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing, className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新" })}${s.view === "tasks" ? uiButton({ label: "导入 CI", icon: "Download", action: "ci-import-open", disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired, title: s.snapshot?.integrations?.jenkins?.configured ? "导入 Jenkins 失败构建" : "查看 CI 来源接入状态" }) : ""}${uiButton({ label: "发起巡检", icon: "Plus", action: "new-task", variant: "primary", disabled: !s.snapshot?.capabilities.trigger || Boolean(s.pendingAction) || s.authRequired, title: !s.snapshot?.capabilities.trigger ? "当前服务未开放创建任务" : "" })}` : s.view === "activity" ? uiButton({ label: "导出记录", icon: "Download", action: "administration-export", disabled: !activityCount }) : s.view === "approvals" && s.snapshot ? uiStatus({ label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批", icon: "LockKeyhole", tone: "neutral" }) : ""}</div></div>`;
   if (s.authRequired) return header + renderSessionForm(s);
   if (s.loading && s.view !== "settings")
@@ -185,7 +198,7 @@ function renderPage(s) {
     s.error && s.snapshot
       ? `<p class="ui-section-note" role="status">${icon("CircleAlert", 14)}${e(s.error)} 当前显示最近一次读取的数据。</p>`
       : "";
-  return (["trace", "requirements"].includes(s.view) ? "" : header) + stale + views[s.view](s);
+  return (["trace", "requirements"].includes(s.view) ? "" : header) + relatedPages(s) + stale + views[s.view](s);
 }
 function connectionError() {
   return `<section class="ui-card connection-unavailable">${uiEmpty({

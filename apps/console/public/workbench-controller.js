@@ -30,7 +30,7 @@ function checkMonitoringResult(tab, query, data) {
   }
 }
 
-export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,now=Date.now}){
+export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,restoreFilters,now=Date.now}){
   let generation=0,request;
   const projectKey=()=>workbenchScope(state);
   const usable=()=>state.mode==="live"&&Boolean(state.snapshot)&&!state.authRequired;
@@ -47,6 +47,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       reset();
       state.workbench={...initialWorkbench(state.view),
         ...(state.consoleRoute?.view === state.view ? state.consoleRoute.workbench : {}), scope};
+      Object.assign(state.workbench, restoreFilters?.(state.workbench));
     }
     return state.workbench;
   }
