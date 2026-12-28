@@ -166,7 +166,10 @@ if (process.env.NAV_BROWSER) {
       await check(390, 640, false, "radar");
       for (const view of routes) {
         await side.locator(`[data-nav="${view}"]`).click();
-        await side.waitFor({ state: "hidden" });
+        await page.locator(".sidebar:not(.mobile-open)").waitFor();
+        assert.equal(await side.getAttribute("aria-modal"), null);
+        assert.equal(await open.getAttribute("aria-expanded"), "false");
+        assert.equal((await side.boundingBox()).width, 48);
         assert.equal(new URL(page.url()).hash, publicHash(view));
         await open.click();
         await afterLayout();
