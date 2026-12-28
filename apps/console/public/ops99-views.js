@@ -29,8 +29,8 @@ const time = (value) => {
 };
 const empty = (title, description = "") =>
   `<div class="o99-empty">${uiEmpty({ icon: "Inbox", title, description })}</div>`;
-const more = (label, body) =>
-  `<details class="ui-card ui-fold o99-fold"><summary>${e(label)}</summary><div class="ui-fold-content">${body}</div></details>`;
+const more = (label, body, route = "") =>
+  `<details class="ui-card ui-fold o99-fold" ${route}><summary>${e(label)}</summary><div class="ui-fold-content">${body}</div></details>`;
 const chips = (items, current, action) => `<div class="o99-chips" role="group">
   ${items.map(([value, label]) => `<button type="button" class="o99-chip ${String(value) === String(current) ? "is-on" : ""}"
     data-action="${action}" data-value="${e(value)}" aria-pressed="${String(value) === String(current)}">${e(label)}</button>`).join("")}</div>`;
@@ -102,7 +102,7 @@ export function renderMetrics99(s) {
       ? ranking.map((row, i) => `<div class="o99-rowline o99-rank"><span>${i + 1}. ${e(row.name)}</span>
           <small>${row.runs} 个 Run</small><strong>${money(row.cost)}</strong></div>`).join("")
       : empty("暂无排行数据")))}
-    ${more("完整性能监控（旧视图：指标 / 实时告警 / 告警接入 / 服务性能 / 告警历史）", renderWorkbenchPage(s))}
+    ${more("完整性能监控（旧视图：指标 / 实时告警 / 告警接入 / 服务性能 / 告警历史）", renderWorkbenchPage(s), `data-route-panel="metrics" ${s.consoleRoute?.expanded ? "open" : ""}`)}
     ${mobileBar([["刷新", "refresh"], ["自愈", "navigate", 'data-view="healing"'], ["执行器", "navigate", 'data-view="engines"']])}
   </div>`;
 }

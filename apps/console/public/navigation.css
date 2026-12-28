@@ -591,3 +591,50 @@ body.nav-overlay-open {
 }
 
 .sidebar-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.wb-detail-dialog {
+  position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh;
+  max-width: none; max-height: none; overflow-y: auto;
+  padding: clamp(14px, 3vw, 40px); border: 0; background: var(--paper); color: var(--ink);
+}
+.wb-detail-dialog > #ai-detail-close { min-height: 44px; margin-bottom: 10px; }
+
+@media (max-width: 650px) {
+  :root { --mobile-rail: 48px; }
+  .shell { margin-left: var(--mobile-rail); }
+  .sidebar:not(.mobile-open) {
+    width: var(--mobile-rail); padding: 4px 2px; visibility: visible;
+    transform: none; box-shadow: none; border-right: 1px solid var(--line);
+  }
+  .sidebar:not(.mobile-open) :is(.brand-copy,.project-switch,.nav-group-label,.nav-copy,.sidebar-close) { display: none; }
+  .sidebar:not(.mobile-open) .brand { padding: 0; margin: 0 0 4px; justify-content: center; }
+  .sidebar:not(.mobile-open) .brand a,
+  .sidebar:not(.mobile-open) .nav-item {
+    width: 44px; height: 44px; min-height: 44px; padding: 0; margin: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .sidebar:not(.mobile-open) .sidebar-scroll { scrollbar-width: none; margin: 0; scrollbar-gutter: auto; }
+  .sidebar:not(.mobile-open) .sidebar-scroll::-webkit-scrollbar { display: none; }
+  .sidebar:not(.mobile-open) .sidebar-bottom { margin-top: 4px; }
+  .sidebar:not(.mobile-open) .sidebar-tools { justify-content: center; margin: 0; }
+  .sidebar .sidebar-tools .sidebar-theme, .topbar .mobile-menu.ui-icon-button,
+  .sidebar.mobile-open .nav-item { min-width: 44px; min-height: 44px; }
+  .sidebar.mobile-open .sidebar-close { min-width: 44px; min-height: 44px; }
+  html .shell :is(.r98-mobilebar,.ws97-mobilebar,.o99-mobilebar) { left: var(--mobile-rail); }
+  .content { min-width: 0; }
+  :is([data-view="ai-evaluations"],[data-view="ai-metrics"]) .wb-workspace { min-width: 0; }
+  :is([data-view="ai-evaluations"],[data-view="ai-metrics"]) :is(.wb-workspace,.wb-detail-dialog) :is(button,select) { min-height: 44px; }
+  .wb-card-table thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .wb-card-table, .wb-card-table tbody { display: block; min-width: 0; width: 100%; }
+  .wb-card-table tbody tr {
+    display: grid; margin-block: 8px; padding: 6px 10px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--paper);
+  }
+  .wb-card-table tbody tr td {
+    display: grid; grid-template-columns: minmax(5em, 0.7fr) minmax(0, 1fr); gap: 8px;
+    border: 0; white-space: normal; overflow-wrap: anywhere; padding: 6px 0;
+  }
+  .wb-card-table td::before { content: attr(data-label); color: var(--muted); }
+}

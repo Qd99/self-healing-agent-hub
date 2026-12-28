@@ -1,3 +1,4 @@
+import { aiDetail } from "./workbench-view-kit.js";
 import {e,head,note,empty,section,props,table,button,pager,search,uiSelect,options,time,uiStatus,canWrite} from "./workbench-view-kit.js";
 import {matchingText,localPage,evaluationSummary,metricPlot} from "./workbench-model.js";
 const esc=e;
@@ -112,7 +113,7 @@ function monitoring(w){
   const selected=rows.find(x=>x.at===w.advancedSample)||rows[0];
   return head("服务级性能采样")+uiSelect({id:"adv-metric",label:"Hub 指标",value:metric,options:options([["p95Ms","P95 请求耗时"],["rssBytes","Hub RSS"],["requests","累计请求"],["serverErrors","累计服务端错误"],["cpuMs","CPU 累计毫秒"]])})+chart+note("趋势为当前页已存采样；进程 CPU 为累计时间，非 CPU 百分比。")+listPage(w,rows,["时间","P95 ms","排队 / 运行","Worker 采样","Jenkins"],x=>[button(time(x.at),"adv-sample",'data-id="'+esc(x.at)+'"'),esc(fmt(x.hub.p95Ms)),esc(x.queue.pending+" / "+x.queue.running),esc(x.workers.length),esc(x.jenkins.state+" · "+(x.jenkins.lastCompleted?.result??"—"))])+(selected?section("采样详情",props([["Hub RSS",selected.hub.rssBytes],["Hub CPU ms",selected.hub.cpuMs],["Jenkins 最后构建",selected.jenkins.lastBuild?.number],["Jenkins 排队",selected.jenkins.inQueue==null?"未知":String(selected.jenkins.inQueue)]])+table(["Worker","RSS bytes","CPU ms","观测时间"],selected.workers.map(x=>[esc(x.agent),esc(fmt(x.rssBytes)),esc(fmt(x.cpuMs)),time(x.at)]))):"");
 }
-function evaluationUsage(w) {
+function evaluationUsage(w, detailOpen) {
   const jobs = w.data.items.filter(job => job.kind === "evaluation" &&
     matchingText([job.profile, job.id], w.query));
   const list = listPage(w, jobs, ["执行配置", "创建时间", "状态", "用量"], job => [
@@ -128,8 +129,9 @@ function evaluationUsage(w) {
     detail = head(job.profile) + props([["作业", job.id], ["完成", time(job.finishedAt)],
       ["样本数", samples.length], ["数据集", job.result.datasetDigest]]) +
       table(["用例", "轮次", "Token", "延迟 ms", "估算费用 µUSD"], page.items.map(row =>
-        [esc(row.caseId), esc(row.trial), pair(row, "Tokens"), pair(row, "Ms"), pair(row, "Micros")])) +
+        [esc(row.caseId), esc(row.trial), pair(row, "Tokens"), pair(row, "Ms"), pair(row, "Micros")]), true) +
       pager(page.page, page.page < page.pageCount, "adv-case-page", samples.length);
+    detail = aiDetail(detail, detailOpen);
   }
   return section("项目评测作业", note("仅列本页的独立评测作业，分页总数含全部作业类型。") + list) +
     section("基线 / 候选用量", note("按试次显示；费用按作业费率估算。") + detail);
@@ -138,7 +140,7 @@ function evaluationUsage(w) {
 export function renderAdvanced(s,w){
   const enabled=w.advancedProfiles?.enabled;
   if(enabled===false)return '<section class="ui-card wb-reading">'+empty("高级能力未启用","按交接文档配置独立凭据与运行策略。")+'</section>';
-  if (s.view === "ai-metrics") return evaluationUsage(w);
+  if (s.view === "ai-metrics") return evaluationUsage(w, s.aiDetailOpen);
   if(["advanced-jobs","advanced-evaluations","advanced-radar"].includes(w.tab))return jobs(s,w);
   const body=w.tab==="advanced-trace"?trace(w):w.tab==="advanced-effects"?effects(s,w):w.tab==="advanced-evidence"?evidence(w):monitoring(w);
   return '<section class="ui-card wb-reading">'+body+'</section>';

@@ -45,7 +45,8 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     const scope = projectKey();
     if(state.workbench?.view!==state.view||state.workbench?.scope!==scope){
       reset();
-      state.workbench={...initialWorkbench(state.view),scope};
+      state.workbench={...initialWorkbench(state.view),
+        ...(state.consoleRoute?.view === state.view ? state.consoleRoute.workbench : {}), scope};
     }
     return state.workbench;
   }

@@ -1,0 +1,53 @@
+// Public links carry only named, non-sensitive choices. Project identifiers, free
+// text, namespaces, record keys, form drafts and credentials never enter the URL.
+import { workbenchTabs } from "./workbench-model.js";
+
+export const linkedView = view => ["tests", "ai-evaluations", "metrics", "ai-metrics"].includes(view);
+const legacyPanel = view => view === "tests" || view === "metrics";
+const rules = {
+  evaluation: [["samples", "detailFilter", ["all", "regression", "other"]]],
+  "test-run": [["samples", "detailFilter", ["all", "pass", "fail", "skip", "error", "timeout", "cancelled", "unknown"]]],
+  metrics: [["metric", "metric", ["cpu", "memory", "restarts"]], ["range", "range", ["1h", "15m", "6h"]]],
+  alerts: [["status", "status", ["all", "firing", "pending", "unknown"]]],
+  "advanced-samples": [["metric", "advancedMetric", ["p95Ms", "rssBytes", "requests", "serverErrors", "cpuMs"]]],
+  "advanced-evaluations": [["window", "workerDays", ["all", "1", "7"]]],
+  "advanced-jobs": [["result", "advancedResult", ["all", "pass", "fail", "skip", "error", "timeout", "cancelled", "unknown"]]],
+};
+
+export function parseConsoleRoute(hash, pages) {
+  const [raw, query] = hash.replace(/^#/, "").split("?", 2);
+  const name = raw === "eval" ? "ai-evaluations" : raw;
+  const view = Object.hasOwn(pages, name) ? name : "overview";
+  const params = new URLSearchParams(query);
+  const route = { view, workbench: {}, expanded: false };
+  if (!linkedView(view)) return route;
+  const tabs = workbenchTabs[view];
+  const requestedTab = params.get("tab");
+  const tab = tabs.find(([id]) => id === requestedTab)?.[0] ?? tabs[0][0];
+  route.workbench.tab = tab;
+  route.expanded = legacyPanel(view) && requestedTab === tab;
+  if (view === "metrics") route.costDays = ["1", "7", "30"].includes(params.get("days")) ? Number(params.get("days")) : 7;
+  if (view === "tests") route.testResult = ["pass", "fail", "skip"].includes(params.get("outcome")) ? params.get("outcome") : "all";
+  if (route.expanded || !legacyPanel(view)) {
+    for (const [key, field, choices] of rules[tab] || []) {
+      if (choices.includes(params.get(key))) route.workbench[field] = params.get(key);
+    }
+  }
+  return route;
+}
+
+export function consoleHref(s) {
+  const view = s.view;
+  if (!linkedView(view)) return "#" + view;
+  const p = new URLSearchParams();
+  const w = s.workbench?.view === view ? s.workbench : s.consoleRoute?.workbench;
+  const tab = w?.tab ?? workbenchTabs[view][0][0];
+  if (view === "metrics" && [1, 30].includes(s.ops99?.rangeDays)) p.set("days", s.ops99.rangeDays);
+  if (view === "tests" && ["pass", "fail", "skip"].includes(s.rnd98?.resultFilter)) p.set("outcome", s.rnd98.resultFilter);
+  if ((s.consoleRoute?.expanded || !legacyPanel(view)) && workbenchTabs[view].some(([id]) => id === tab)) {
+    if (legacyPanel(view) || tab !== workbenchTabs[view][0][0]) p.set("tab", tab);
+    for (const [key, field, choices] of rules[tab] || [])
+      if (choices.includes(w?.[field]) && w[field] !== choices[0]) p.set(key, w[field]);
+  }
+  return "#" + view + (p.size ? "?" + p.toString() : "");
+}

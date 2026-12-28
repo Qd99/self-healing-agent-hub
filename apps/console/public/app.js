@@ -1,3 +1,4 @@
+import { parseConsoleRoute, consoleHref, linkedView } from "./console-route.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
@@ -66,9 +67,11 @@ const sidebarEffectivelyCollapsed = () =>
   state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
+const initialRoute = parseConsoleRoute(location.hash, pages);
 const state = {
   ...initialTrace,
-  view: pages[location.hash.slice(1)] ? location.hash.slice(1) : "overview",
+  view: initialRoute.view,
+  consoleRoute: initialRoute,
   mode: requestedMode === "demo" ? "demo" : "live",
   presentation: document.documentElement?.dataset?.consoleUi === "v20" ? "v20" : "legacy",
   theme: readTheme() === "dark" ? "dark" : "light",
@@ -167,7 +170,15 @@ const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMu
   onSelectRun: () => void workbenchController.sync() });
 const ops99Controller = createOps99Controller({ state, api, render, toast });
 const kr100Controller = createKr100Controller({ state, api, render, toast });
-app.addEventListener("toggle", workbenchController.handleToggle, true);
+restoreLinkedRoute(initialRoute);
+app.addEventListener("toggle", event => {
+  const panel = event.target;
+  if (panel.isConnected && panel.dataset?.routePanel === state.view && state.consoleRoute.expanded !== panel.open) {
+    state.consoleRoute.expanded = panel.open;
+    saveLinkedRoute();
+  }
+  workbenchController.handleToggle(event);
+}, true);
 for (const type of ["compositionstart", "compositionend", "focusout"])
   app.addEventListener(type, (event) => collabController.composition(event), true);
 for (const type of ["pointerdown", "compositionstart"])
@@ -267,13 +278,17 @@ function render() {
     : null;
   const restoreThread = chatFocusView() && collabController.preserveThread(app);
   app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  if (state.aiDetailOpen) {
+    const dialog = document.getElementById("ai-detail-dialog");
+    if (dialog) dialog.showModal();
+    else state.aiDetailOpen = false;
+  }
   if (restoreThread) restoreThread();
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
   const sidebar = document.querySelector(".sidebar"),
     shell = document.querySelector(".shell");
-  sidebar.inert = mobileViewport.matches && !mobileOpen;
   shell.inert = mobileOpen;
   if (mobileOpen) {
     sidebar.setAttribute("role", "dialog");
@@ -527,6 +542,33 @@ function setView(view) {
   }
   state.view = view;
 }
+function restoreLinkedRoute(route) {
+  state.consoleRoute = route;
+  state.aiDetailOpen = false;
+  if (!linkedView(route.view)) return;
+  if (state.ops99 && route.view === "metrics") state.ops99.rangeDays = route.costDays;
+  if (state.rnd98 && route.view === "tests") state.rnd98.resultFilter = route.testResult;
+  workbenchController.reset();
+}
+
+function closeAiDetail() {
+  state.aiDetailOpen = false;
+  render();
+  document.getElementById("ai-detail-open")?.focus({ preventScroll: true });
+}
+app.addEventListener("cancel", event => {
+  if (event.target.id !== "ai-detail-dialog") return;
+  event.preventDefault();
+  closeAiDetail();
+}, true);
+
+function saveLinkedRoute() {
+  if (!linkedView(state.view)) return;
+  const href = consoleHref(state);
+  state.consoleRoute = parseConsoleRoute(href, pages);
+  if (location.hash !== href) history.pushState(null, "", href);
+}
+
 function go(view) {
   if (!pages[view]) return;
   closeDetail();
@@ -536,6 +578,7 @@ function go(view) {
   administrationController.onNavigate();
   if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
   setView(view);
+  restoreLinkedRoute(parseConsoleRoute("#" + view, pages));
   refreshWorkspace();
   window.scrollTo({ top: 0 });
   document.querySelector("#main-content")?.focus({ preventScroll: true });
@@ -559,8 +602,9 @@ function selectApproval(id, nodeId) {
     ?.focus({ preventScroll: true });
 }
 window.addEventListener("hashchange", () => {
-  const view = location.hash.slice(1);
-  setView(pages[view] ? view : "overview");
+  const route = parseConsoleRoute(location.hash, pages);
+  setView(route.view);
+  restoreLinkedRoute(route);
   state.mobileNav = false;
   taskController.onNavigate();
   administrationController.onNavigate();
@@ -820,13 +864,28 @@ document.addEventListener("click", (event) => {
     return;
   }
   const button = event.target.closest("[data-action]");
+  if (button?.dataset.action === "ai-detail-open") {
+    state.aiDetailOpen = true;
+    render();
+    return;
+  }
+  if (button?.dataset.action === "ai-detail-close") {
+    closeAiDetail();
+    return;
+  }
   if (taskController.handleClick(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (collabController.handleClick(event, button)) return;
   if (workspace97Controller.handleClick(event, button)) return;
-  if (rnd98Controller.handleClick(event, button)) return;
-  if (ops99Controller.handleClick(event, button)) return;
+  if (rnd98Controller.handleClick(event, button)) {
+    if (button.dataset.action === "rnd98-result") saveLinkedRoute();
+    return;
+  }
+  if (ops99Controller.handleClick(event, button)) {
+    if (button.dataset.action === "ops99-range") saveLinkedRoute();
+    return;
+  }
   if (kr100Controller.handleClick(event, button)) return;
   if (!button || button.disabled) return;
   if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
@@ -843,7 +902,10 @@ document.addEventListener("click", (event) => {
     if (button.dataset.action === "trace-pipeline-run") void workbenchController.sync();
     return;
   }
-  if(workbenchController.handleClick(event,button))return;
+  if (workbenchController.handleClick(event, button)) {
+    if (["wb-tab", "wb-detail-filter", "wb-select", "wb-page", "wb-map-case"].includes(button.dataset.action)) saveLinkedRoute();
+    return;
+  }
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
   if (action === "reload-console" && state.consoleUpdated && !state.pendingAction) {
@@ -1198,7 +1260,11 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (jenkinsController.handleChange(event)) return;
-  if(workbenchController.handleChange(event))return;
+  if (workbenchController.handleChange(event)) {
+    if (["worker-usage-range", "wb-range", "wb-metric", "wb-alert-status", "adv-metric", "adv-case-result"].includes(event.target.id))
+      saveLinkedRoute();
+    return;
+  }
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
   if (event.target.closest?.("#create-form") && event.target.name) {
@@ -1610,7 +1676,7 @@ document.addEventListener("pointerdown", (event) => {
   window.addEventListener("pointerup", up);
 });
 document.addEventListener("dblclick", (event) => {
-  if (!event.target.closest?.("[data-sidebar-resize]")) return;
+  if (mobileViewport.matches || !event.target.closest?.("[data-sidebar-resize]")) return;
   toggleSidebar();
 });
 mobileViewport.addEventListener("change", () => {

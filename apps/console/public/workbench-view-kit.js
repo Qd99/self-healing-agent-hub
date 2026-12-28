@@ -15,7 +15,7 @@ export const empty=(title,description="")=>uiEmpty({title,description,icon:"Inbo
 export const head=(title,extra="")=>'<header class="wb-head"><h2>'+e(title)+'</h2>'+extra+'</header>';
 export const section=(title,body)=>'<section class="wb-section">'+head(title)+body+'</section>';
 export const props=items=>'<dl class="wb-properties">'+items.map(([k,v])=>'<div><dt>'+e(k)+'</dt><dd>'+e(v??"未提供")+'</dd></div>').join("")+'</dl>';
-export const table=(headers,rows)=>'<div class="wb-table-wrap"><table class="ui-table wb-table"><thead><tr>'+headers.map(x=>'<th scope="col">'+e(x)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
+export const table=(headers,rows,cards=false)=>'<div class="wb-table-wrap"><table class="ui-table wb-table'+(cards?' wb-card-table':'')+'"><thead><tr>'+headers.map(x=>'<th scope="col">'+e(x)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((x,i)=>'<td'+(cards?' data-label="'+e(headers[i])+'"':'')+'>'+x+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
 export const search=w=>uiSearch({id:"wb-search",value:w.query,label:"搜索当前页",placeholder:"搜索记录…",className:"wb-search"});
 export const canWrite=s=>s.mode==="live"&&Boolean(s.snapshot)&&s.snapshot.storage?.status!=="read-only"&&!s.authRequired&&!s.pendingAction;
 export const pick=(text,id,selected,subtitle="")=>'<button type="button" class="wb-pick '+(selected?"is-selected":"")+'" data-action="wb-select" data-id="'+e(id)+'" aria-pressed="'+Boolean(selected)+'"><span><strong>'+e(text)+'</strong><small>'+e(subtitle)+'</small></span>'+icon("ChevronRight",13)+'</button>';
@@ -28,4 +28,10 @@ export function bars(counts,total,selected="",interactive=true){
     const tag=interactive?"button":"div",attrs=interactive?' type="button" data-action="wb-detail-filter" data-value="'+e(k)+'" aria-pressed="'+(selected===k)+'"':"";
     return '<'+tag+' class="wb-bar-row"'+attrs+'><span>'+e(label(k))+'</span><progress max="'+Math.max(1,total)+'" value="'+v+'" class="wb-bar-'+tone(k)+'"></progress><span>'+v+'</span></'+tag+'>';
   }).join("")+'</div>';
+}
+
+export function aiDetail(content, open) {
+  if (open) return '<dialog id="ai-detail-dialog" class="wb-detail-dialog" aria-label="样本详情">' +
+    button("返回", "ai-detail-close", 'id="ai-detail-close" autofocus') + content + "</dialog>";
+  return button("全屏查看详情", "ai-detail-open", 'id="ai-detail-open" aria-haspopup="dialog"') + content;
 }

@@ -18,8 +18,8 @@ import {
 
 const rnd = (s) => s.rnd98 || initialRnd98State();
 const empty = (title) => `<p class="r98-empty">${e(title)}</p>`;
-const more = (label, body) =>
-  `<details class="r98-more"><summary>${e(label)}</summary>${body}</details>`;
+const more = (label, body, route = "") =>
+  `<details class="r98-more" ${route}><summary>${e(label)}</summary>${body}</details>`;
 const status = (label, tone = "") =>
   `<span class="r98-status ${tone ? `is-${tone}` : ""}">${e(label)}</span>`;
 const mobileBar = (items) => `<nav class="r98-mobilebar" aria-label="主操作">
@@ -161,7 +161,7 @@ export function renderTests98(s) {
       : empty(r.jobState === "loading" ? "正在读取…" : "选择一条执行查看结果")}
     </section>
     ${selectedCase ? caseDrawer(selectedCase) : ""}
-    ${more("完整测试工作区（旧视图）", renderWorkbenchPage(s))}
+    ${more("完整测试工作区（旧视图）", renderWorkbenchPage(s), `data-route-panel="tests" ${s.consoleRoute?.expanded ? "open" : ""}`)}
     ${mobileBar([["刷新", "refresh"], ["交付", "navigate", 'data-view="delivery"']])}
   </div>`;
 }
