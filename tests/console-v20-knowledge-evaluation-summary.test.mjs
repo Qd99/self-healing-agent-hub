@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { renderKnowledge } from "../apps/console/public/v20/domains/analysis/index.js";
+import { renderKnowledge } from "../apps/console/public/v20/domains/knowledge/index.js";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 import { evaluationSummary } from "../apps/console/public/workbench-model.js";
 

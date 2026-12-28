@@ -1,3 +1,4 @@
+import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
 import { createDemoSnapshot, applyDemoAction } from "./data.js";
@@ -284,13 +285,16 @@ function refreshDetail() {
   const rule = state.snapshot?.rules.find(
     (entry) => entry.id === state.selectedRule,
   );
-  const activity = state.snapshot?.activity.find(
+  const activity = state.selectedActivity && visibleActivity(state.snapshot).find(
     (entry) => entry.id === state.selectedActivity,
   );
   if (item) detailDialog.innerHTML = renderTaskDetail(item, state);
   else if (rule) detailDialog.innerHTML = renderRuleDetail(rule, state);
   else if (activity)
     detailDialog.innerHTML = renderActivityDetail(activity, state);
+  else if (state.selectedActivity) {
+    state.selectedActivity = ""; detailDialog.innerHTML = ""; detailDialog.close(); return;
+  }
   if (receiptOpen) {
     const receipts = detailDialog.querySelector(".task-receipts");
     if (receipts) receipts.open = true;
@@ -395,10 +399,7 @@ function openRule(id) {
   detailDialog.querySelector('[data-action="close-detail"]')?.focus();
 }
 function openActivity(id) {
-  const entries = state.snapshot?.activity;
-  const entry = Array.isArray(entries)
-    ? entries.find((item) => item?.id === id)
-    : null;
+  const entry = visibleActivity(state.snapshot).find((item) => item?.id === id);
   if (!entry) {
     toast("这条操作记录已不存在。");
     return;

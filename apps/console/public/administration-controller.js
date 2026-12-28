@@ -1,3 +1,4 @@
+import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { activityPageSize } from "./workspace-model.js";
 import { applyDemoAction } from "./data.js";
 import {
@@ -31,7 +32,7 @@ export function createAdministrationController({
       ...state.activityFilters,
     };
     state.activityPageSize = activityPageSize(state.activityPageSize);
-    state.activityPage = getActivityPage(state.snapshot?.activity, {
+    state.activityPage = getActivityPage(visibleActivity(state.snapshot), {
       filters: state.activityFilters,
       page: state.activityPage,
       pageSize: state.activityPageSize,
@@ -116,8 +117,7 @@ export function createAdministrationController({
     } else if (action === "activity-detail") {
       const exists =
         typeof id === "string" &&
-        Array.isArray(state.snapshot?.activity) &&
-        state.snapshot.activity.some((entry) => entry?.id === id);
+        visibleActivity(state.snapshot).some((entry) => entry?.id === id);
       if (exists) {
         // Row clicks use the same focusable action as keyboard activation.
         button.querySelector?.('[data-action="activity-detail"]')?.focus({
@@ -126,7 +126,7 @@ export function createAdministrationController({
         openActivity?.(id);
       } else toast("这条操作记录已不存在。");
     } else if (action === "activity-page") {
-      state.activityPage = getActivityPage(state.snapshot?.activity, {
+      state.activityPage = getActivityPage(visibleActivity(state.snapshot), {
         filters: state.activityFilters,
         page: button.dataset.page,
         pageSize: state.activityPageSize,
@@ -206,7 +206,7 @@ export function createAdministrationController({
     ) {
       if (!state.snapshot) return true;
       const now = Date.now();
-      const count = filterActivities(state.snapshot.activity, {
+      const count = filterActivities(visibleActivity(state.snapshot), {
         ...state.activityFilters,
         now,
       }).length;

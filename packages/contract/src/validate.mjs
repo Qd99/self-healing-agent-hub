@@ -368,6 +368,19 @@ export function validateExisting(action, value) {
           integer(value.revision),
       );
       break;
+    case "alert-history": {
+      // The native view is explicitly limited to the first local ledger page.
+      const { items, page, total, pageSize, pageCount } = value;
+      const keys = ["hub-queue", "hub-long-queue", "hub-store-read-only", "worker-no-online-engine",
+        "jenkins-last-build-failed", "jenkins-read-unavailable"];
+      check(page === 1 && pageSize === 20 && integer(total) && total <= 2000 &&
+        pageCount === Math.max(1, Math.ceil(total / pageSize)) && Array.isArray(items) &&
+        items.length === Math.min(total, pageSize));
+      for (const row of items) check(record(row) && nonempty(row.project) && row.project.length <= 4096 &&
+        one(row.key, keys) && one(row.state, ["firing", "resolved"]) &&
+        date(row.at) && new Date(row.at).toISOString() === row.at);
+      break;
+    }
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
       break;

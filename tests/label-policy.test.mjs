@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { renderReviewEvidence } from "../apps/console/public/v20/domains/analysis/review-evidence.js";
+import { renderReviewEvidence } from "../apps/console/public/v20/domains/approvals/index.js";
 
 const manifestUrl = new URL("../configs/hub-label-policy.proposed.json", import.meta.url);
 const cli = fileURLToPath(new URL("../scripts/check-label-policy.mjs", import.meta.url));

@@ -321,7 +321,7 @@ for (const [name, labels, expected] of [
 
 async function dependentReviewRead(t, reply) {
   const { createWorkspaceLoader, workspaceRequests } = await import("../apps/console/public/v20/app/workspace-resources.js");
-  const { renderReviewEvidence } = await import("../apps/console/public/v20/domains/analysis/review-evidence.js");
+  const { renderReviewEvidence } = await import("../apps/console/public/v20/domains/approvals/index.js");
   const reads = [], records = fixture();
   const loader = createWorkspaceLoader({ api: { readExisting(action, { query }) {
     reads.push({ action, query });

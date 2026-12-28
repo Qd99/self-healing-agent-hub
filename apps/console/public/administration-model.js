@@ -1,3 +1,4 @@
+import { actionPresentation, visibleActivity } from "./v20/shared/activity-ledger.js";
 import { activityPageSize } from "./workspace-model.js";
 /** Pure presentation and export helpers for operation records and routing rules. */
 const DAY_MS = 86_400_000;
@@ -46,33 +47,6 @@ export const ACTIVITY_FILTER_FIELDS = Object.freeze({
   },
 });
 
-const activityActions = {
-  trigger: ["发起巡检", "tasks", "Plus"],
-  retry: ["重试任务", "tasks", "RotateCcw"],
-  cancel: ["取消任务", "tasks", "Square"],
-  running: ["Agent 领取任务", "tasks", "Play"],
-  proposal: ["提交候选方案", "approvals", "GitPullRequestArrow"],
-  "worker-connected": ["Agent 接入服务", "other", "Plug"],
-  pending: ["任务进入队列", "tasks", "Clock3"],
-  completed: ["任务已完成", "tasks", "Check"],
-  failed: ["任务执行失败", "tasks", "CircleAlert"],
-  cancelled: ["任务已取消", "tasks", "Square"],
-  skipped: ["任务已跳过", "tasks", "ArrowRight"],
-  "review-requested": ["提交审批", "approvals", "GitPullRequestArrow"],
-  approve: ["通过审批", "approvals", "CheckCheck"],
-  reject: ["拒绝审批", "approvals", "X"],
-  "approve-gate": ["通过审批节点", "approvals", "CheckCheck"],
-  "reject-gate": ["拒绝审批节点", "approvals", "X"],
-  "resubmit-approval": ["重新提交审批", "approvals", "GitPullRequestArrow"],
-  "toggle-rule": ["变更路由规则", "rules", "Workflow"],
-  "update-rule": ["变更路由规则", "rules", "Workflow"],
-  "update-monitoring": ["保存监控配置", "other", "Settings2"],
-  "save-monitoring": ["保存监控配置", "other", "Settings2"],
-  "cancel-requested": ["请求取消任务", "tasks", "Square"],
-  "retry-interrupted": ["重试任务已停止", "tasks", "Square"],
-  "late-result": ["补录执行回执", "tasks", "History"],
-  reconciled: ["核对执行结果", "tasks", "CheckCheck"],
-};
 const taskTypes = {
   "lint-error": "Lint 错误",
   "format-error": "代码格式",
@@ -117,9 +91,7 @@ export function administrationEngineName(id) {
 
 /** Labels come only from structured action values; free text is never interpreted. */
 export function describeActivity(entry = {}) {
-  const known = Object.hasOwn(activityActions, entry.action)
-    ? activityActions[entry.action]
-    : null;
+  const known = actionPresentation(entry.action);
   return {
     label:
       known?.[0] ||
@@ -275,7 +247,7 @@ export function exportActivitiesJSON(
     "ruleId",
     "level",
   ];
-  const activity = filterActivities(snapshot?.activity || [], {
+  const activity = filterActivities(visibleActivity(snapshot), {
     ...filters,
     now,
   }).map((entry) =>

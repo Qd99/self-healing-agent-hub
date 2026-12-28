@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
-import { renderHealing } from "../apps/console/public/v20/domains/operations/index.js";
+import { renderHealing } from "../apps/console/public/v20/domains/healing/index.js";
 import { formatTime } from "../apps/console/public/v20/shared/view.js";
 
 const ids = ["layout-paper-a", "layout-paper-b"];

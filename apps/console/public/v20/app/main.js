@@ -1,3 +1,4 @@
+import { renderHealing } from "../domains/healing/index.js";
 import { createV20Client } from "../api/client.js";
 import { taskPriorities, taskTypes } from "../api/contract.generated.js";
 import { createSessionController } from "../session/controller.js";
@@ -7,6 +8,8 @@ import {
   overviewModel,
   renderCreateTask,
   renderOverview,
+  projectTaskList,
+  renderProjectTasks,
   renderTaskDetail,
   renderTaskOperations,
   renderTasks,
@@ -14,16 +17,16 @@ import {
   taskListModel,
   taskOffers,
 } from "../domains/tasks/index.js";
+import { projectScope, retainDeliveryExpansion } from "../shared/delivery-model.js";
+import { renderDelivery } from "../domains/delivery/index.js";
 import {
-  projectScope,
-  renderAudit,
-  renderDelivery,
-  renderHealing,
-  renderJenkins,
   renderSettings,
-  renderWorkers,
-  retainDeliveryExpansion,
 } from "../domains/operations/index.js";
+import { renderOverviewSources } from "../domains/overview/index.js";
+import { activityPageModel, renderAudit } from "../domains/activity/index.js";
+import { knowledgePages, renderKnowledgePage } from "../domains/knowledge/index.js";
+import { renderWorkersPage } from "../domains/workers/index.js";
+import { renderRadarPage } from "../domains/radar/index.js";
 import * as autoloopViews from "../domains/autoloop/index.js";
 import {
   ensureGovernanceStyle,
@@ -31,21 +34,24 @@ import {
   isGovernanceTab,
   renderGovernanceChoices,
   renderTestingGovernance,
-  renderKnowledge,
-  renderRadar,
-  renderRequirements,
   renderTests,
-  requirementRecord,
 } from "../domains/analysis/index.js";
-import { renderMonitor, renderTrace } from "../domains/observability/index.js";
+import { historyNavigation, renderAlertHistory } from "../domains/monitor/index.js";
+import { renderRequirements, requirementRecord } from "../domains/approvals/index.js";
+import { renderMonitor } from "../domains/observability/index.js";
+import { renderTrace } from "../domains/trace/index.js";
+import { createTracePager } from "./trace-pager.js";
 import { governanceHref, isLegacyHash, parseRoute, routeHref } from "./routes.js";
 import {
   advancedPage,
+  jenkinsBuildBinding,
   createWorkspaceLoader,
   monitorSelection,
   requirementsSelection,
   workspaceRequests,
 } from "./workspace-resources.js";
+import { renderJenkins } from "../domains/jenkins/index.js";
+import { renderConnectionSources } from "../domains/settings/index.js";
 import { renderShell } from "./layout.js";
 import { canOperate, commandFor } from "./commands.js";
 
@@ -63,6 +69,8 @@ export function mountConsole({
     query = "",
     page = 1,
     auditQuery = "",
+    auditScope = "current",
+    auditPage = 1,
     deliveryQuery = "",
     deliveryStatus = "all",
     expandedDelivery = new Set(),
@@ -76,6 +84,8 @@ export function mountConsole({
     busy = false,
     feedback = {},
     monitorReceipt = null;
+  const freshFilters = () => ({query:"",state:"all",page:1});
+  let projectFilters = freshFilters();
   const drafts = new Map(),
     selected = new Map();
   const getPreference = (key) => {
@@ -106,6 +116,7 @@ export function mountConsole({
   const taskList = () =>
     taskListModel(sessionState.snapshot, { query, page, scope: route.scope });
   const draft = (action, id) => drafts.get(`${action}:${id ?? ""}`) ?? {};
+  const tracePager = createTracePager(api, render);
   const workspace = createWorkspaceLoader({
     api,
     onChange: () => { if (!patchGovernanceChoices()) render(); },
@@ -132,6 +143,11 @@ export function mountConsole({
   }
   function syncWorkspace() {
     const { snapshot, status, writePending } = sessionState;
+    const scoped = snapshot && route.page === "trace" && status === "ready" && !writePending;
+    const project = scoped ? projectScope(snapshot.project) : null;
+    const workflow = route.record?.startsWith("workflow:") ? route.record.slice(9) : undefined;
+    tracePager.bind(scoped ? JSON.stringify([project, snapshot.auth?.actor, route.record, readCycle]) : null,
+      project, workflow);
     if (!snapshot) {
       workspace.dispose();
       return;
@@ -148,6 +164,7 @@ export function mountConsole({
         route.record === "unattended" && snapshot.capabilities?.testingGovernanceRead === true,
         readCycle,
         snapshot.configRevisions?.monitoring,
+        route.page === "jenkins" ? jenkinsBuildBinding(snapshot) : null,
       ]),
       workspaceRequests(route, snapshot),
     );
@@ -168,9 +185,12 @@ export function mountConsole({
       next.snapshot.auth?.actor !== previous.snapshot?.auth?.actor
     ) {
       resetDelivery();
+      auditQuery = ""; auditScope = "current"; auditPage = 1;
       governanceTab = "info";
       governanceFilter = "";
       governancePaint = null;
+      projectFilters = freshFilters();
+      selected.clear();
     }
     if (next.snapshot?.capabilities?.testingGovernanceRead !== true) {
       governanceTab = "info";
@@ -207,10 +227,13 @@ export function mountConsole({
       case "overview":
         return (
           renderOverview(overviewModel(s), context) +
+          renderOverviewSources(s, ws.autoloop, { fresh: sessionState.status === "ready" && !sessionState.writePending }) +
           autoloopViews.renderAutoloopOverview(ws.autoloop)
         );
       case "tasks":
-        return renderTasks(taskList(), {
+        if (route.taskView === "project") return renderProjectTasks(s, projectFilters,
+          sessionState.status === "ready" && !sessionState.writePending);
+        return '<p class="v-note">管理快照 · <a href="#tasks?view=project">查看当前项目任务（只读）</a></p>' + renderTasks(taskList(), {
           ...context,
           selected,
           canBulkCancel: can("taskBulk", "cancel"),
@@ -224,8 +247,10 @@ export function mountConsole({
           localTask,
           sessionState.status === "ready" && !sessionState.writePending,
         );
-      case "trace":
-        return renderTrace(ws, { ...route, views: autoloopViews });
+      case "trace": {
+        const page = tracePager.view(ws.trace);
+        return renderTrace({ ...ws, trace: page.source }, { ...route, views: autoloopViews, page });
+      }
       case "tests":
         if (route.record === "unattended") {
           if (s.capabilities?.testingGovernanceRead !== true)
@@ -238,9 +263,15 @@ export function mountConsole({
       case "delivery":
         return renderDelivery(s, { ...context, deliveryQuery, deliveryStatus, expanded: expandedDelivery });
       case "jenkins":
-        return renderJenkins(s, { ...context, draft: draft("jenkinsImport") });
+        return renderJenkins(s, { ...context, draft: draft("jenkinsImport"),
+          jenkinsBuilds: !jenkinsBuildBinding(s) ? { state: "unbound" } :
+            sessionState.status === "ready" ? ws.jenkinsBuilds :
+            { state: sessionState.status === "stale" ? "error" : "loading" },
+        });
       case "monitor":
-        return renderMonitor(
+        if (route.record === "history") return renderAlertHistory(sessionState.status === "ready" ?
+          ws.alertHistory : { state: sessionState.status === "stale" ? "error" : "loading" });
+        return historyNavigation() + renderMonitor(
           ws,
           monitorSelection(route.record, s.monitoring?.namespaces ?? []),
           s.monitoring?.namespaces,
@@ -248,19 +279,22 @@ export function mountConsole({
       case "healing":
         return renderHealing(s, { ...context, autoloop: ws.autoloop, views: autoloopViews });
       case "workers":
-        return renderWorkers(s, ws, autoloopViews);
-      case "audit":
-        return renderAudit(s, { ...context, auditQuery, autoloop: ws.autoloop, views: autoloopViews });
+        return renderWorkersPage(s, ws, autoloopViews, advancedPage(route.record), sessionState.status === "ready" && !sessionState.writePending);
+      case "audit": {
+        const model = activityPageModel(s, { auditQuery, auditScope, auditPage });
+        auditPage = model.page;
+        return renderAudit(s, { model, auditQuery, autoloop: ws.autoloop, views: autoloopViews });
+      }
       case "knowledge":
-        return renderKnowledge(ws);
+        return renderKnowledgePage(ws, s.project, knowledgePages(route.record), sessionState.status === "ready" && !sessionState.writePending);
       case "radar":
-        return renderRadar(ws, advancedPage(route.record));
+        return renderRadarPage(ws, advancedPage(route.record), s.project, sessionState.status === "ready" && !sessionState.writePending);
       case "settings":
-        return renderSettings(s, ws, {
+        return renderConnectionSources(s, sessionState.status) + renderSettings(s, ws, {
           ...context,
           draft: draft("monitoringUpdate"),
           monitoringCheck:
-            monitorReceipt?.config === JSON.stringify(s.monitoring)
+            monitorReceipt && monitorReceipt.config === JSON.stringify(s.monitoring)
               ? monitorReceipt.check
               : null,
         });
@@ -325,7 +359,7 @@ export function mountConsole({
       theme,
       collapsed,
       canCreate:
-        ["overview", "tasks"].includes(route.page) &&
+        route.taskView !== "project" && ["overview", "tasks"].includes(route.page) &&
         can("taskCreate") &&
         !busy,
       feedback:
@@ -385,6 +419,7 @@ export function mountConsole({
     if (!detailDialog.open) detailDialog.showModal();
   }
   function setRoute(next, writeHash = true) {
+    if (next.taskView !== route.taskView) { projectFilters = freshFilters(); selected.clear(); }
     if (next.scope !== route.scope) resetDelivery();
     if (next.page !== route.page || next.scope !== route.scope) {
       page = 1;
@@ -394,6 +429,7 @@ export function mountConsole({
     if (
       next.page !== route.page ||
       next.taskId !== route.taskId ||
+      next.taskView !== route.taskView ||
       next.record !== route.record
     ) {
       creating = false;
@@ -456,6 +492,10 @@ export function mountConsole({
     if (form.dataset?.local && sessionState.snapshot) {
       const value = values(form);
       const local = form.dataset.local;
+      if (local === "project-task-filter" && route.taskView === "project") {
+        projectFilters = {query: String(value.q ?? "").slice(0,200),state: value.state || "all",page:1};
+        return render();
+      }
       if (local === "delivery" && isTab("delivery")) {
         deliveryQuery = (value.deliveryQuery ?? "").slice(0, 200);
         deliveryStatus = value.deliveryStatus || "all";
@@ -463,6 +503,7 @@ export function mountConsole({
       }
       if (local === "audit" && isTab("audit")) {
         auditQuery = String(value.query ?? "").slice(0, 200);
+        auditPage = 1;
         return render();
       }
       if (local === "requirements" && isTab("requirements"))
@@ -495,7 +536,7 @@ export function mountConsole({
         return setRoute({ ...route, record: String(advancedPage(value.page)) });
       return;
     }
-    if (!form.dataset?.command || !sessionState.snapshot || busy) return;
+    if (route.taskView === "project" || !form.dataset?.command || !sessionState.snapshot || busy) return;
     const action = form.dataset.command,
       id = form.dataset.id;
     const submitted = values(form),
@@ -572,6 +613,25 @@ export function mountConsole({
     const btn = event.target.closest?.("[data-action]");
     if (btn && !btn.disabled) {
       const name = btn.dataset.action;
+      if (name === "trace-page-next" && isTab("trace") && sessionState.status === "ready")
+        return tracePager.next(workspace.state().trace);
+      if (name === "trace-page-first" && isTab("trace")) {
+        tracePager.reset(); return render();
+      }
+      if (route.taskView === "project" && ["project-task-next","project-task-prev"].includes(name)) {
+        const view = projectTaskList(sessionState.snapshot, projectFilters);
+        projectFilters.page = Math.max(1, Math.min(view.pageCount, view.page + (name === "project-task-next" ? 1 : -1)));
+        return render();
+      }
+      if (name === "audit-page" && isTab("audit")) {
+        auditPage = Number(btn.dataset.page);
+        return render();
+      }
+      if (name === "audit-scope" && isTab("audit")) {
+        if (!["current", "history"].includes(btn.dataset.scopeKey)) return;
+        auditScope = btn.dataset.scopeKey; auditPage = 1; auditQuery = "";
+        return render();
+      }
       if (name === "refresh") {
         readCycle++;
         return session.refresh();
@@ -584,7 +644,7 @@ export function mountConsole({
         resetDelivery();
         return render();
       }
-      if (name === "open-create" && can("taskCreate")) {
+      if (name === "open-create" && route.taskView !== "project" && can("taskCreate")) {
         creating = true;
         feedback = {};
         return render();
@@ -615,7 +675,7 @@ export function mountConsole({
         selected.clear();
         return render();
       }
-      if (name === "select-page" && isTab("tasks")) {
+      if (name === "select-page" && isTab("tasks") && route.taskView !== "project") {
         for (const row of taskList().items)
           if (selected.size < 100)
             selected.set(row.id, { id: row.id, revision: row.revision });
@@ -668,7 +728,7 @@ export function mountConsole({
       return;
     }
     const id = el.dataset?.selectTask;
-    if (id && isTab("tasks") && sessionState.snapshot) {
+    if (id && isTab("tasks") && route.taskView !== "project" && sessionState.snapshot) {
       const row = taskList().items.find((x) => x.id === id);
       if (!el.checked) selected.delete(id);
       else if (row && selected.size < 100)
@@ -719,6 +779,7 @@ export function mountConsole({
     ready,
     dispose() {
       disposed = true;
+      tracePager.reset();
       session.dispose();
       workspace.dispose();
       for (const [name, fn] of Object.entries(rootEvents))

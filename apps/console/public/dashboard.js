@@ -1,3 +1,4 @@
+import { renderOverviewSources } from "./v20/domains/overview/index.js";
 import { isV20 } from "./workspace-model.js";
 import {
   renderWorkspaceAttention,
@@ -408,6 +409,8 @@ export function renderStudioDashboard(state) {
       <div class="home-stat">${uiMetric({ label: "待审批", value: statusCount("review"), unit: "项", icon: "GitPullRequestArrow", tone: "warning", detail: statusCount("review") ? "等待人工确认" : "本期暂无待审批任务", className: "home-metric" })}${statusCount("review") ? uiButton({ label: "去审批", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="approvals"', variant: "ghost", className: "home-stat-action" }) : ""}</div>
       ${!metrics.total && tasks.length ? periodHint(newestFirst, analytics.days, now) : ""}
     </section>
+    ${renderOverviewSources(state.snapshot, null, { legacy: true,
+      fresh: state.mode === "live" && !state.authRequired && !state.authPending && !state.error && !state.loading && !state.refreshing && !state.stale })}
     ${historySummary(tasks, now)}
     ${metrics.total ? `<div class="home-report-main">${volumeChart(analytics)}${statusChart(analytics)}</div>` : ""}
     ${
@@ -417,7 +420,7 @@ export function renderStudioDashboard(state) {
       ${renderWorkspaceAttention(newestFirst, state)}
     </div>`
         : uiEmpty({
-            title: "当前项目暂无历史任务",
+            title: "当前仓库范围暂无历史任务",
             description:
               "当前范围内没有任务，暂无问题类型数据，也暂无引擎任务数据。",
             className: "ui-card",

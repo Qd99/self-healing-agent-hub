@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as autoloopViews from "../public/v20/domains/autoloop/index.js";
-import { renderAudit, renderHealing, renderWorkers } from "../public/v20/domains/operations/index.js";
-import { renderTrace } from "../public/v20/domains/observability/index.js";
+import { renderAudit } from "../public/v20/domains/activity/index.js";
+import { renderHealing } from "../public/v20/domains/healing/index.js";
+import { renderWorkers } from "../public/v20/domains/workers/index.js";
+import { renderTrace } from "../public/v20/domains/trace/index.js";
 
 const ready = (value) => ({ state: "ready", value });
 

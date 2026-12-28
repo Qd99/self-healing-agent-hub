@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderWorkers } from "../apps/console/public/v20/domains/operations/index.js";
+import { renderWorkers } from "../apps/console/public/v20/domains/workers/index.js";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 
 const ready = (value) => ({ state: "ready", value });
