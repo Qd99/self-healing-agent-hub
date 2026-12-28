@@ -1,16 +1,7 @@
 import { e, empty, formatTime, status } from "../../shared/view.js";
 import { choices, field, listTable, panel, properties, submit, text } from "../../shared/workspace.js";
-import { deliveryList, targetFields } from "./delivery-model.js";
+import { deliveryList, deliveryLabels as labels, targetFields } from "../../shared/delivery-model.js";
 
-const labels = {
-  passed: "CI 通过",
-  failed: "CI 失败",
-  pending: "等待 CI",
-  unknown: "未核验",
-  stale: "回执已过期",
-  mismatch: "核验不匹配",
-  error: "核验读取异常",
-};
 const tones = { passed: "success", failed: "error", pending: "info", mismatch: "warning", error: "error" };
 const badge = (ci) => status(labels[ci.state], tones[ci.state]);
 

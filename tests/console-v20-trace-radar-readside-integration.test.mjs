@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createWorkspaceLoader, workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
-import { renderTrace } from "../apps/console/public/v20/domains/observability/index.js";
-import { renderRadar } from "../apps/console/public/v20/domains/analysis/index.js";
+import { renderTrace } from "../apps/console/public/v20/domains/trace/index.js";
+import { renderRadar } from "../apps/console/public/v20/domains/radar/index.js";
 
 const filter = (name) => ({ page: "trace", record: "workflow:" + name });
 const radar = (n) => ({ page: "radar", record: String(n) });

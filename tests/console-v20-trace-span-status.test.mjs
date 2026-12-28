@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderTrace } from "../apps/console/public/v20/domains/observability/index.js";
+import { renderTrace } from "../apps/console/public/v20/domains/trace/index.js";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 
 const ready = (value) => ({ state: "ready", value });

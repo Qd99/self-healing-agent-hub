@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
-import { renderTrace } from "../apps/console/public/v20/domains/observability/index.js";
+import { renderTrace } from "../apps/console/public/v20/domains/trace/index.js";
 
 const ready = (value) => ({ state: "ready", value });
 const baseline = {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderHealing } from "../apps/console/public/v20/domains/operations/index.js";
+import { renderHealing } from "../apps/console/public/v20/domains/healing/index.js";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 
 const labels = {
@@ -37,7 +37,10 @@ test("existing healing navigation, row order, status, external result and hundre
   for (const heading of ["任务", "类型", "当前状态", "外部结果"]) assert.ok(html.includes(">" + heading + "</th>"), heading);
   assert.deepEqual([...html.matchAll(/href="#tasks\?task=(paper-\d+)"/g)].map((m) => m[1]), tasks.slice(0, 100).map((x) => x.task.id));
   assert.match(dataRow(html, "paper-0"), /completed.*required/);
-  assert.ok(render([]).includes("当前项目没有修复任务"));
+  const emptySnapshot = render([]);
+  assert.match(emptySnapshot, /没有任务记录|没有已登记任务|暂无任务记录/);
+  assert.match(emptySnapshot, /无法核对|未提供.*关联|无法核实|未核验/);
+  assert.doesNotMatch(emptySnapshot, /当前项目没有修复任务/);
   assert.deepEqual(workspaceRequests({ page: "healing" }, { tasks }).map((x) => x.action), ["autoloopRead"]);
   assert.equal(requests.mock.callCount(), 0);
   assert.deepEqual(tasks, before);

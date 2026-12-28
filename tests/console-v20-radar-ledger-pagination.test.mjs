@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { renderRadar } from "../apps/console/public/v20/domains/analysis/index.js";
+import { renderRadar } from "../apps/console/public/v20/domains/radar/index.js";
 import { parseRoute } from "../apps/console/public/v20/app/routes.js";
 import { createWorkspaceLoader, workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 import { formatTime } from "../apps/console/public/v20/shared/view.js";

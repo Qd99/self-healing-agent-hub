@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderKnowledge, renderTests } from "../apps/console/public/v20/domains/analysis/index.js";
+import { renderTests } from "../apps/console/public/v20/domains/analysis/index.js";
+import { renderKnowledge } from "../apps/console/public/v20/domains/knowledge/index.js";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 import { reportSummary } from "../apps/console/public/workbench-model.js";
 

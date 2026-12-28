@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderTrace } from "../apps/console/public/v20/domains/observability/index.js";
+import { renderTrace } from "../apps/console/public/v20/domains/trace/index.js";
 
 const observed = "2026-05-17T01:12:21.000Z";
 const row = (cursor, extra = {}) => ({

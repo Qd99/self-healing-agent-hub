@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { renderHealing } from "../apps/console/public/v20/domains/operations/index.js";
+import { renderHealing } from "../apps/console/public/v20/domains/healing/index.js";
 import { workspaceRequests } from "../apps/console/public/v20/app/workspace-resources.js";
 import { formatTime } from "../apps/console/public/v20/shared/view.js";
 
@@ -43,7 +43,10 @@ test("healing list, order and external status remain read-only and keep the exis
   for (const label of ["任务", "类型", "当前状态", "外部结果"]) assert.ok(html.includes(">" + label + "</th>"));
   assert.deepEqual([...html.matchAll(/href="#tasks\?task=(paper-\d+)"/g)].map((m) => m[1]), tasks.slice(0, 100).map((x) => x.task.id));
   assert.match(row(html, "paper-0"), /pending.*required/);
-  assert.ok(render([]).includes("当前项目没有修复任务"));
+  const emptySnapshot = render([]);
+  assert.match(emptySnapshot, /没有任务记录|没有已登记任务|暂无任务记录/);
+  assert.match(emptySnapshot, /无法核对|未提供.*关联|无法核实|未核验/);
+  assert.doesNotMatch(emptySnapshot, /当前项目没有修复任务/);
   assert.deepEqual(workspaceRequests({ page: "healing" }, {}).map((x) => x.action), ["autoloopRead"]);
   assert.deepEqual(tasks, before); assert.equal(fetch.mock.callCount(), 0);
   noPrivateOrConclusions(html, tasks);

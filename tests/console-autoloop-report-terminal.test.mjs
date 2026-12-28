@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { createHealingService } from "../apps/healing-hub/src/console-service.mjs";
-import { renderWorkers } from "../apps/console/public/v20/domains/operations/index.js";
+import { renderWorkers } from "../apps/console/public/v20/domains/workers/index.js";
 
 const sourceId = "terminal-source", expectedRule = "文档报告";
 const project = { id: "terminal-project", repo: "fixture/docs", defaultBranch: "main" };

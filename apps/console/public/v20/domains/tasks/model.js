@@ -174,7 +174,7 @@ export function taskListModel(
       ? pageSize
       : 20;
   const pageCount = Math.max(1, Math.ceil(filtered.length / size));
-  const current = Math.min(pageCount, Math.max(1, Number(page) || 1));
+  const current = Number.isSafeInteger(page) ? Math.min(pageCount, Math.max(1, page)) : 1;
   return {
     items: filtered.slice((current - 1) * size, current * size),
     total: filtered.length,

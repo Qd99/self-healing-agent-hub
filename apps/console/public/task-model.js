@@ -2,7 +2,7 @@
 
 import { filterTasks } from "./model.js";
 import { applyDemoAction } from "./data.js";
-import { projectScope } from "./v20/domains/operations/delivery-model.js";
+import { projectScope } from "./v20/shared/delivery-model.js";
 
 export function projectTasks({ project, tasks } = {}) {
   const scope = projectScope(project);

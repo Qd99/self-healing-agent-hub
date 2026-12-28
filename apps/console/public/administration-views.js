@@ -1,3 +1,4 @@
+import { activitySources, activityScopeSummary } from "./v20/shared/activity-ledger.js";
 import { isV20 } from "./workspace-model.js";
 import { renderWorkspacePager } from "./workspace-views.js";
 import { icon } from "./icons.js";
@@ -89,7 +90,8 @@ export function renderActivityPage(s) {
   if (!s.snapshot)
     return `<section class="ui-card adm-workspace adm-activity" aria-label="操作记录">${uiEmpty({ icon: "History", title: "尚未读取操作记录", description: "管理服务连接后，任务操作、审批与规则变更的记录会显示在这里。", action: uiButton({ label: "连接设置", icon: "Plug", action: "navigate", attrs: 'data-view="settings"' }) })}</section>`;
   const filters = { ...DEFAULT_ACTIVITY_FILTERS, ...s.activityFilters };
-  const all = filterActivities(s.snapshot.activity);
+  const sources = activitySources(s.snapshot);
+  const all = filterActivities(sources.visible);
   const page = getActivityPage(all, {
     filters,
     page: s.activityPage,
@@ -107,6 +109,7 @@ export function renderActivityPage(s) {
   const count = selected.length;
   const active = count > 0 || Boolean(String(filters.query || "").trim());
   return `<section class="ui-card adm-workspace adm-activity" aria-label="操作记录">
+    ${activityScopeSummary(sources)}
     <div class="ui-toolbar adm-toolbar adm-audit-toolbar">
       ${uiSearch({ id: "activity-search", value: filters.query, label: "搜索操作记录", placeholder: "搜索操作记录、ID…", className: "adm-search" })}
       ${fields.map(([key, field]) => uiSelect({ id: `activity-${key}`, value: filters[key], options: field.options, label: field.label, showLabel: true, className: "adm-filter-field" })).join("")}
