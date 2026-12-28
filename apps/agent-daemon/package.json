@@ -1,0 +1,1 @@
+{"bin":{"heal-agent":"src/index.mjs"},"description":"heal-agent daemon：配对接入 Hub、心跳、拉任务、报进展","engines":{"node":">=20"},"name":"@healing/agent-daemon","private":true,"type":"module","version":"0.1.0"}
