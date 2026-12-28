@@ -214,6 +214,8 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const data = await read(w.tab, params);
         if (!isCurrent(w,g)) return;
         checkMonitoringResult(w.tab, params, data);
+        if (w.tab === "panels" && !data.panels.some(p => p.id === w.embedPanelId && p.canEmbed))
+          w.embedPanelId = null;
         if (w.tab === "metrics") w.metricTemplates = data.templates || [];
         if (w.tab === "metrics" && w.sampleIndex !== null) {
           const at = w.data?.points?.[w.sampleIndex]?.[0];
@@ -241,6 +243,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
       if (w.view === "metrics") {
+        w.embedPanelId = null;
         w.data = null;
         w.sampleIndex = null;
         if (error.code === "ADVANCED_DISABLED") {

@@ -684,8 +684,9 @@ export function createWorkbenchConnectors({
         restarts: "sum(kube_pod_container_status_restarts_total{" + sel + "})",
       };
       const catalog = grafanaCatalog(env.HUB_GRAFANA_CATALOG_JSON, snapshot.project, m, namespace);
-      if (!catalog) fail(422, "CATALOG_UNCONFIGURED", "监控目录配置无效。");
-      const custom = direct && catalog.directOrigin !== source.origin ? new Map() : catalog.queries;
+      if (!catalog && !Object.hasOwn(queries, metric))
+        fail(422, "CATALOG_UNCONFIGURED", "监控目录配置无效。");
+      const custom = (!direct || catalog?.directOrigin === source.origin) && catalog ? catalog.queries : new Map();
       const units = { cpu: "cores", memory: "bytes", restarts: "count" };
       for (const q of custom.values()) {
         const selector = q.series + "{" + sel + "}";

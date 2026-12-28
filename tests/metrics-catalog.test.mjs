@@ -296,3 +296,32 @@ test("catalog HTTP routes use the Hub session and scoped GET only", async (t) =>
     "/api/datasources/proxy/uid/samples/api/v1/rules",
   ]);
 });
+
+test("an invalid optional directory leaves the three built-in metrics readable", async () => {
+  let calls = 0;
+  const c = createWorkbenchConnectors({
+    env: { HUB_GRAFANA_CATALOG_JSON: "incomplete" },
+    grafanaAllowedOrigins: [origin],
+    grafanaFetch: async (href) => {
+      calls++;
+      if (href.includes("/api/datasources/uid/"))
+        return Response.json({ uid: "samples", type: "prometheus" });
+      return Response.json({
+        status: "success",
+        data: { resultType: "matrix", result: [] },
+      });
+    },
+  });
+  for (const name of ["cpu", "memory", "restarts"]) {
+    const data = await c.read("metrics", snapshot, params({ metric: name }));
+    assert.equal(data.metric, name);
+    assert.equal(data.templates, undefined);
+  }
+  assert.equal(calls, 6);
+  await assert.rejects(
+    c.read("metrics", snapshot, params({ metric: "additional" })),
+    { status: 422 },
+  );
+  await assert.rejects(c.read("panels", snapshot, params()), { status: 422 });
+  assert.equal(calls, 6);
+});
