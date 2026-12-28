@@ -125,7 +125,17 @@ export function createConsoleServer({
   }
   async function attachRequirementActivity(project, items, summary) {
     if (!items.length) return;
-    const activity = await superagent.requirementActivity(project, items.map(item => item.number));
+    let activity;
+    try {
+      activity = await superagent.requirementActivity(project, items.map(item => item.number));
+    } catch (error) {
+      if (error.status !== 503 || !error.code?.startsWith("STORE_")) throw error;
+      for (const item of items) {
+        item.activity = null;
+        item.activityError = "unavailable";
+      }
+      return;
+    }
     for (const item of items) {
       item.activity = activity.get(item.number);
       if (summary) for (const thread of item.activity.threads)
@@ -567,8 +577,10 @@ export function createConsoleServer({
           if (kind === "github-issues") data.items = data.items.map(item => ({ ...item }));
           const items = kind === "github-issues" ? data.items : [data.item];
           await attachRequirementActivity(snapshot.project, items, kind === "github-issues");
-          if (kind === "github-issues")
-            await service.requirementListStatuses(snapshot.project, items, () => workbench.defaultBranchSha(snapshot));
+          if (kind === "github-issues") {
+            const error = await service.requirementListStatuses(snapshot.project, items, () => workbench.defaultBranchSha(snapshot));
+            if (error) data.requirementStatusError = error;
+          }
           if (kind === "github-issue") {
             const item = data.item;
             const records = await service.workbenchRecords({kind:"requirement-decision",issueNumber:item.number,

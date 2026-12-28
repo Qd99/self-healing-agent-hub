@@ -405,3 +405,14 @@ test("choosing another issue while entering a decision preserves its reason and 
   click({ action: "wb-decision-cancel" });
   assert.equal(w.decisionDraft, null);
 });
+
+test("an optional evidence outage preserves the Issue, explains the missing facts and offers a retry", () => {
+  const { w, html } = workspace({ ...item, activity: null, activityError:"unavailable" });
+  w.data.requirementStatusError = "forbidden";
+  const content = html();
+  assert.match(content, /Fixture requirement/);
+  assert.match(content, /GitHub 拒绝读取主干基线/);
+  assert.match(content, /重读列表证据/);
+  assert.match(content, /重读任务记录/);
+  assert.doesNotMatch(content, /data-stage="development" aria-current/);
+});

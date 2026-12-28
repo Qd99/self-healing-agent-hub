@@ -40,7 +40,15 @@ export function createWorkbenchService({
         latest.get(item.number)?.payload.contractHash === item.contractHash);
       if (!matched.length) return;
       // The list's ETag says nothing about the configured branch tip.
-      const baseline = await readBaseline();
+      let baseline;
+      try {
+        baseline = await readBaseline();
+      } catch (error) {
+        if (error.code === "GITHUB_FORBIDDEN") return "forbidden";
+        if (error.code === "GITHUB_RATE_LIMITED") return "rate-limited";
+        if (["UPSTREAM_UNAVAILABLE", "UPSTREAM_FORMAT", "GITHUB_NOT_VISIBLE"].includes(error.code)) return "unavailable";
+        throw error;
+      }
       for (const item of matched) {
         const {payload} = latest.get(item.number);
         if (payload.baselineSha === baseline) item.requirementStatus = payload.decision;

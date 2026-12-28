@@ -162,7 +162,17 @@ function renderList(state, w, pr, controls, inbox) {
   const rows = w.data?.items || [];
   const shown = rows.filter((row) => matches(row, w.query));
   const page = w.data?.page ?? w.page;
-  return `<header class="rw-list-head"><h2>${inbox ? "待我处理的需求" : pr ? "Pull Requests" : "需求列表"}</h2>${w.data ? `<span class="wb-meta">${shown.length} / ${rows.length}（本页）</span>` : ""}</header>${inbox ? renderBatchDecisions(state, w) : ""}${pr || inbox ? "" : `<div class="rw-list-filter">${controls}</div>`}
+  const statusError = {
+    forbidden: "GitHub 拒绝读取主干基线",
+    "rate-limited": "GitHub 已限制主干基线读取频率",
+    unavailable: "主干基线读取失败",
+  }[w.data?.requirementStatusError];
+  const partial = [
+    statusError && statusError + "，本地决定待核验。",
+    rows.some(row => row.activityError) && "任务记录服务暂不可用，执行归属待核验。",
+  ].filter(Boolean);
+  const warning = partial.length ? `<div class="wb-error" role="alert">${e(partial.join(" "))} ${button("重读列表证据","wb-refresh")}</div>` : "";
+  return `<header class="rw-list-head"><h2>${inbox ? "待我处理的需求" : pr ? "Pull Requests" : "需求列表"}</h2>${w.data ? `<span class="wb-meta">${shown.length} / ${rows.length}（本页）</span>` : ""}</header>${warning}${inbox ? renderBatchDecisions(state, w) : ""}${pr || inbox ? "" : `<div class="rw-list-filter">${controls}</div>`}
     <div class="rw-result-list" id="rw-result-list" data-requirement-scroll="${e(requirementPaneKey(w, "list", w.githubState, page, w.query))}">${
       shown
         .map((row) => {

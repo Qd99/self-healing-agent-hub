@@ -292,17 +292,19 @@ test("pool decisions use the full current Issue and fresh default baseline even 
   let tip = "a".repeat(40),
     baselineReads = 0,
     cacheHits = 0,
-    denied = false,
+    baselineFailure = 0,
+    pageForbidden = false,
     etag = '"page-v1"';
   const hub = await createRequirementHub(t, {
     beforeRead(path, init) {
       if (path.includes("/commits/")) {
         baselineReads++;
-        return denied
-          ? new Response(null, { status: 403 })
+        return baselineFailure
+          ? new Response(null, { status: baselineFailure })
           : Response.json({ sha: tip });
       }
       if (path.endsWith("/issues")) {
+        if (pageForbidden) return new Response(null, { status: 403 });
         if (new Headers(init.headers).get("if-none-match") === etag) {
           cacheHits++;
           return new Response(null, { status: 304 });
@@ -347,9 +349,21 @@ test("pool decisions use the full current Issue and fresh default baseline even 
     await save(decision, version);
     assert.equal((await pool()).requirementStatus, decision);
   }
-  denied = true;
+  for (const [status, expected] of [
+    [403, "forbidden"],
+    [429, "rate-limited"],
+    [503, "unavailable"],
+  ]) {
+    baselineFailure = status;
+    const page = await hub.requestApi("workbench/github-issues");
+    assert.equal(page.items[0].title, item.title);
+    assert.equal(page.items[0].requirementStatus, undefined);
+    assert.equal(page.requirementStatusError, expected);
+  }
+  pageForbidden = true;
   await assert.rejects(pool(), { status: 403 });
-  denied = false;
+  pageForbidden = false;
+  baselineFailure = 0;
   etag = '"page-v2"';
   hub.issue.body += "更新的验收条件";
   const prior = baselineReads;
@@ -392,5 +406,27 @@ test("both list projections show the real bound Run owner without returning Run 
       items.find((item) => item.number === 8).activity.threads.length,
       0,
     );
+  }
+});
+
+test("unavailable auxiliary Run storage preserves the verified Issue, list and inbox", async (t) => {
+  const hub = await openQueue(t, { sharedState: true });
+  // Exercise a storage read failure in this isolated HTTP fixture.
+  await writeFile(
+    join(hub.rootDir, "data", "superagent", "console-state.json"),
+    "invalid synthetic fixture",
+  );
+  for (const path of [
+    "workbench/github-issues",
+    "workbench/requirement-inbox",
+    "workbench/github-issue?number=7",
+  ]) {
+    const data = await hub.requestApi(path);
+    const row = data.item || data.items.find((item) => item.number === 7);
+    assert.equal(row.title, hub.issue.title);
+    assert.equal(row.activity, null);
+    assert.equal(row.activityError, "unavailable");
+    if (data.item) assert.equal(row.body, hub.issue.body);
+    else assert.equal(row.requirementStatus, "submit");
   }
 });

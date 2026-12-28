@@ -121,6 +121,7 @@ function decisionPanel(s, w, item) {
 }
 
 function threadEvidence(w, item, project, activity) {
+  if (item.activityError) return `<div class="wb-error" role="alert">任务记录服务暂不可用，Run 与执行 Agent 待核验。 ${button("重读任务记录", "wb-refresh")}</div>`;
   if (!activity) return note("任务线程读取不可用或项目绑定无法核验。");
   if (!activity.threads.length)
     return note(
