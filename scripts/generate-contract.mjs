@@ -41,18 +41,25 @@ export async function renderContract() {
   const governance = await readFile(
     new URL("packages/contract/src/testing-governance-response.mjs", root), "utf8",
   );
+  const snapshot = await readFile(
+    new URL("packages/contract/src/console-snapshot-response.mjs", root), "utf8",
+  );
   const primitiveNames = "record, text, nonempty, integer, positiveInteger, boundedText, one, check";
-  const primitiveDependency = `import { ${primitiveNames} } from "./response-primitives.mjs";`;
+  const allPrimitives = primitiveNames + ", date";
+  const importPrimitives = names => `import { ${names} } from "./response-primitives.mjs";`;
+  const primitiveDependency = importPrimitives(allPrimitives);
   const governanceDependency = 'import { governanceResponse } from "./testing-governance-response.mjs";';
-  const primitiveBody = privateBody(primitives, "", `export { ${primitiveNames} };\n`);
-  const governanceBody = privateBody(governance, primitiveDependency + "\n", "export { governanceResponse };\n");
+  const snapshotDependency = 'import { snapshot } from "./console-snapshot-response.mjs";';
+  const primitiveBody = privateBody(primitives, "", `export { ${allPrimitives} };\n`);
+  const governanceBody = privateBody(governance, importPrimitives(primitiveNames) + "\n", "export { governanceResponse };\n");
+  const snapshotBody = privateBody(snapshot, importPrimitives("record, text, nonempty, integer, one, check, date") + "\n", "export { snapshot };\n");
   const jenkinsDependency =
     'import { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace, validEvidenceFields } from "./jenkins-workspace.mjs";\nexport { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace };';
   const workspaceDependency =
     'import { githubWorkspace } from "./github-workspace.mjs";\nexport { githubWorkspace };';
   const dependency =
     'import { existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";\n';
-  const knownImports = [workspaceDependency, jenkinsDependency, primitiveDependency, governanceDependency];
+  const knownImports = [workspaceDependency, jenkinsDependency, primitiveDependency, governanceDependency, snapshotDependency];
   if (!validation.startsWith(dependency) || knownImports.some(marker => validation.split(marker).length !== 2))
     throw new Error("Unsupported contract dependency");
   return (
@@ -62,6 +69,7 @@ export async function renderContract() {
     validation.slice(dependency.length).trimStart()
       .replace(primitiveDependency, () => primitiveBody)
       .replace(governanceDependency, () => governanceBody)
+      .replace(snapshotDependency, () => snapshotBody)
       .replace(workspaceDependency, () => githubWorkspace.trimEnd())
       .replace(jenkinsDependency, () => jenkinsWorkspace.trimEnd())
   );
