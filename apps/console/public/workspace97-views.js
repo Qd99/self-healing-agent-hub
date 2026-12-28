@@ -48,9 +48,7 @@ function ringsAndCost(s) {
   const rings = d.rings.map((r) => `<div class="ws97-ring"><span>${e(r.name)}</span>
     <span class="ws97-bar" role="img" aria-label="${e(r.name)} ${r.score}%"><i style="width:${r.score}%"></i></span>
     <b>${r.score}%</b></div>`).join("");
-  const cost = d.cost.known
-    ? `Agent 累计 ${d.cost.agentCost} · Run ${d.cost.runCost}${d.cost.taskCost ? ` · 任务 ${d.cost.taskCost}` : ""}`
-    : "快照未提供成本数据（Agent 接入后按 Run 汇总）";
+  const cost = `Agent 累计 ${d.cost.agentCost} · Run ${d.cost.runCost} · 任务 ${d.cost.taskCost}`;
   return `<section class="ws97-card" aria-label="六环完整度与成本预算">
     <h2>六环完整度</h2>${rings}
     <p class="ws97-hint">按快照信号估算（需求/开发/测试/上线/修复/监控各 3 项证据），非服务端评估。</p>
@@ -59,8 +57,8 @@ function ringsAndCost(s) {
   </section>`;
 }
 
-function overviewReports(s) {
-  const st = overviewStats(s.snapshot, s.collab);
+export function overviewReports(s, st = overviewStats(s.snapshot, s.collab, Date.now(), s.days)) {
+  const period = st.days.length;
   const maxDay = Math.max(1, ...st.days.map((d) => d.total));
   const bars = st.days.map((d) => `<div class="ws97-day" title="${e(d.key)} 共 ${d.total} · 完成 ${d.completed} · 失败 ${d.failed}${d.successRate == null ? "" : ` · 成功率 ${d.successRate}%`}">
       <span class="ws97-day-bars"><i class="is-ok" style="height:${Math.round((d.completed / maxDay) * 100)}%"></i><i class="is-bad" style="height:${Math.round((d.failed / maxDay) * 100)}%"></i><i class="is-rest" style="height:${Math.round(((d.total - d.completed - d.failed) / maxDay) * 100)}%"></i></span>
@@ -71,30 +69,35 @@ function overviewReports(s) {
         <span class="ws97-bar" role="img" aria-label="${e(r.label)} ${r.count}"><i style="width:${total ? Math.round((r.count / total) * 100) : 0}%"></i></span>
         <b>${r.count}</b></div>`).join("")
     : empty(emptyText);
-  const maxCost = Math.max(0, ...st.costRanking.map((r) => r.cost));
-  const costs = st.costRanking.length
-    ? st.costRanking.map((r) => `<div class="ws97-ring"><span title="${e(r.label)}">${e(r.label)}</span>
+  const maxCost = Math.max(0, ...st.periodCosts.map((r) => r.cost));
+  const costs = st.periodCosts.length
+    ? st.periodCosts.map((r) => `<div class="ws97-ring"><span title="${e(r.label)}">${e(r.label)}</span>
         <span class="ws97-bar" role="img" aria-label="${e(r.label)} ${r.cost}"><i style="width:${maxCost ? Math.round((r.cost / maxCost) * 100) : 0}%"></i></span>
-        <b>$${r.cost.toFixed(2)}</b></div>`).join("")
-    : empty("暂无成本数据", st.costKnown ? "Agent/任务产生费用后排行" : "待后端：成本聚合接口未提供");
+        <b>${e(r.cost)}</b></div>`).join("")
+    : empty("当前周期未采集任务费用");
   const statusRows = Object.entries(st.statusCounts)
     .map(([label, count]) => ({ label: statusLabel97(label), count }))
     .sort((a, b) => b.count - a.count);
-  return `<div class="ws97-grid">
-    <section class="ws97-card" aria-label="近7天任务趋势"><h2>近 7 天任务量 / 成功率</h2>
+  return `<section class="ws97-report" aria-label="项目数字报表">
+    <p class="ws97-hint">${e(st.days[0].key)} 至 ${e(st.days.at(-1).key)} · 北京时间 · 当前项目可见任务</p>
+    <dl class="ws97-report-totals">${[["创建任务", st.total], ["已完成", st.week.completed], ["失败", st.week.failed],
+      ["成功率", st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`]].map(([label, value]) =>
+        `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl><div class="ws97-grid">
+    <section class="ws97-card" aria-label="周期任务趋势"><h2>近 ${period} 天任务量 / 成功率</h2>
       <div class="ws97-days">${bars}</div>
-      <p class="ws97-hint">近 7 天共 ${st.week.total} 项 · 完成 ${st.week.completed} · 失败 ${st.week.failed} · 成功率 ${st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`}（按快照创建时间统计；长周期趋势待后端聚合接口）</p></section>
+      <p class="ws97-hint">近 ${period} 天共 ${st.week.total} 项 · 完成 ${st.week.completed} · 失败 ${st.week.failed} · 成功率 ${st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`}（完成 ÷ 已完成与失败任务；当前项目快照，按北京时间创建日期）</p></section>
     <section class="ws97-card" aria-label="状态与失败分布"><h2>状态分布</h2>
       ${dist(statusRows, st.total, "暂无任务")}
       <h3>失败分布（共 ${st.failureTotal}）</h3>
       ${dist(st.failures, st.failureTotal, "无失败")}</section>
   </div>
   <section class="ws97-card" aria-label="成本排行"><h2>成本排行</h2>${costs}
-    <p class="ws97-hint">Agent 累计与单任务成本合并排行；按模型/按日成本拆分待后端。</p></section>`;
+    <p class="ws97-hint">当前周期 ${st.costCount}/${st.total} 项任务上报费用，显示前六项；沿用来源单位。</p></section></section>`;
 }
 
 export function renderOverview97(s) {
   if (!s.snapshot) return empty("尚未连接管理服务", "连接后显示决策行与阻塞清单");
+  const stats = overviewStats(s.snapshot, s.collab, Date.now(), s.days);
   const blocked = blockedList(s.snapshot);
   const queue = priorityQueue(s.snapshot);
   const activity = recentActivity(s.snapshot, 10);
@@ -112,7 +115,11 @@ export function renderOverview97(s) {
         ${queue.length ? queue.map((t) => row(t, time(t.task.metadata?.createdAt))).join("")
           : empty("队列为空", "待审批/运行/排队任务按优先级排在这里")}</section>
     </div>
-    ${overviewReports(s)}
+    <div><button class="btn" type="button" data-action="ws97-report-screen" id="report-open">进入大屏</button></div>
+    ${overviewReports(s, stats)}
+    ${stats.costRanking.length ? `<section class="ws97-card" aria-label="Agent 累计成本"><h2>Agent 累计成本</h2>
+      ${stats.costRanking.map(row => `<p>${e(row.label)} · ${e(row.cost)}</p>`).join("")}
+      <p class="ws97-hint">Agent 自报累计值，不按所选任务周期拆分。</p></section>` : ""}
     ${ringsAndCost(s)}
     <section class="ws97-card" aria-label="最近活动"><h2>最近活动</h2>
       ${activity.length ? activity.map((a) => `<div class="ws97-row"><span class="ws97-row-main is-static">

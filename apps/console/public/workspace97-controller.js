@@ -26,6 +26,38 @@ export function createWorkspace97Controller({ state, api, render, toast, go, run
     finally { syncing = false; }
   }
 
+  let requestedFullscreen = false;
+
+  function closeReport() {
+    state.reportScreen = false;
+    if (requestedFullscreen && document.fullscreenElement === document.documentElement)
+      void document.exitFullscreen().catch(() => {});
+    requestedFullscreen = false;
+  }
+
+  function toggleReport() {
+    if (state.reportScreen) {
+      closeReport();
+    } else {
+      if (state.view !== "overview" || !state.snapshot || state.authRequired) return;
+      state.reportScreen = true;
+      state.mobileNav = false;
+      if (!document.fullscreenElement && document.fullscreenEnabled) {
+        requestedFullscreen = true;
+        void document.documentElement.requestFullscreen().then(() => {
+          if (!state.reportScreen && document.fullscreenElement === document.documentElement)
+            void document.exitFullscreen().catch(() => {});
+        }, () => { requestedFullscreen = false; });
+      }
+    }
+    render();
+    document.getElementById(state.reportScreen ? "report-close" : "report-open")?.focus();
+  }
+
+  function onFullscreenChange() {
+    if (state.reportScreen && requestedFullscreen && !document.fullscreenElement) toggleReport();
+  }
+
   function createTask(title, priority) {
     if (state.mode !== "live") { toast("演示模式请用「发起巡检」创建模拟任务"); return; }
     void runMutation("trigger", () => api.triggerTask({
@@ -45,7 +77,8 @@ export function createWorkspace97Controller({ state, api, render, toast, go, run
     const action = button?.dataset?.action || "";
     if (!action.startsWith("ws97-")) return false;
     const id = button.dataset.id || "";
-    if (action === "ws97-task-open") { ws.drawerTaskId = id; render(); }
+    if (action === "ws97-report-screen") toggleReport();
+    else if (action === "ws97-task-open") { ws.drawerTaskId = id; render(); }
     else if (action === "ws97-task-close") { ws.drawerTaskId = ""; render(); }
     else if (action === "ws97-approval-select") {
       ws.approvalTaskId = id; state.approvalComment = ""; state.approvalError = ""; render();
@@ -80,5 +113,5 @@ export function createWorkspace97Controller({ state, api, render, toast, go, run
     return false;
   }
 
-  return { sync, handleClick, handleSubmit };
+  return { sync, handleClick, handleSubmit, toggleReport, closeReport, onFullscreenChange };
 }

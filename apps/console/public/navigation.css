@@ -589,3 +589,5 @@ body.nav-overlay-open {
     margin-top: 4px;
   }
 }
+
+.sidebar-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

@@ -3,6 +3,8 @@ export const workbenchTabs=Object.freeze({
   trace:[["trace","任务链路"],["advanced-trace","持久 Trace / DAG"]],
   tests:[["zentao","禅道用例"],["case-map","用例映射"],["test-plan","测试计划"],["test-run","执行报告"],["advanced-jobs","独立执行"],["advanced-evidence","质量门禁"],["advanced-effects","禅道回写"]],
   metrics:[["metrics","指标"],["alerts","实时告警"],["findings","告警接入"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
+  "ai-evaluations":[["evaluation","评测记录"]],
+  "ai-metrics":[["advanced-evaluations","评测作业用量"]],
   knowledge:[["knowledge","知识库"],["evaluation","评估实验"],["advanced-evaluations","独立评估"]],
   radar:[["radar","技术候选"],["advanced-radar","自动调研"]],
 });
@@ -32,6 +34,7 @@ export function workbenchScope(state) {
   const { project, monitoring } = state.snapshot ?? {};
   const scope = [state.mode, project?.id, project?.repo];
   if (state.view === "metrics") scope.push(monitoring, metricSession(state));
+  else if (state.view === "ai-metrics" || state.view === "ai-evaluations") scope.push(metricSession(state), state.snapshot?.auth?.actor);
   else scope.push(null);
   return JSON.stringify(scope);
 }
