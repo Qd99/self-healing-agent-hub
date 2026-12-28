@@ -488,7 +488,7 @@ export function createConsoleServer({
         json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding));
         return;
       }
-      const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts)$/.exec(route);
+      const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts|panels|alert-rules)$/.exec(route);
       if(workspaceRead){
         requireMethod(request,"GET");
         request.resume();

@@ -278,3 +278,50 @@ export async function checkGrafanaConnection(
     controller.abort();
   }
 }
+
+// Additional catalog entries require an exact deployment, project and namespace
+// binding. Metadata reads and browser embedding are separate permissions.
+export function grafanaCatalog(raw, project, monitoring, namespace) {
+  const primary = monitoring.grafana.dashboardUid;
+  const dashboards = new Map([[primary, []]]);
+  const datasources = new Map([[monitoring.datasource.uid, "prometheus"]]);
+  const queries = new Map();
+  if (!raw) return { dashboards, datasources, queries };
+  if (typeof raw !== "string" || raw.length > 65536) return null;
+  let bindings;
+  try { bindings = JSON.parse(raw); } catch { return null; }
+  if (!Array.isArray(bindings) || bindings.length > 128) return null;
+  const matches = bindings.filter(b => record(b) && project?.id && project?.repo &&
+    b.projectId === project.id && b.repo === project.repo &&
+    b.baseUrl === monitoring.grafana.baseUrl && (b.orgId ?? null) === (monitoring.grafana.orgId ?? null) &&
+    b.primaryDashboardUid === primary && b.datasourceUid === monitoring.datasource.uid && b.namespace === namespace);
+  if (!matches.length) return { dashboards, datasources, queries };
+  const [binding] = matches;
+  if (matches.length !== 1 || !Array.isArray(binding.dashboards) || binding.dashboards.length > 32 ||
+      !Array.isArray(binding.datasources) || binding.datasources.length > 5) return null;
+  const validUid = value => typeof value === "string" && UID.test(value);
+  const seen = new Set();
+  for (const d of binding.dashboards) {
+    if (!record(d) || !validUid(d.uid) || seen.has(d.uid) || !Array.isArray(d.embedPanelIds) ||
+        d.embedPanelIds.length > 200 || d.embedPanelIds.some(id => !Number.isSafeInteger(id) || id <= 0)) return null;
+    seen.add(d.uid);
+    dashboards.set(d.uid, d.embedPanelIds);
+  }
+  for (const d of binding.datasources) {
+    if (!record(d) || !validUid(d.uid) || datasources.has(d.uid) ||
+        !["prometheus", "alertmanager", "loki"].includes(d.type)) return null;
+    datasources.set(d.uid, d.type);
+  }
+  const extraQueries = binding.queries ?? [];
+  if (!Array.isArray(extraQueries) || extraQueries.length > 24) return null;
+  for (const q of extraQueries) {
+    if (!record(q) || typeof q.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(q.id) ||
+        ["cpu", "memory", "restarts"].includes(q.id) || queries.has(q.id) ||
+        typeof q.series !== "string" || !/^[a-zA-Z_:][a-zA-Z0-9_:]{0,127}$/.test(q.series) ||
+        typeof q.label !== "string" || !q.label.trim() || q.label.length > 100 ||
+        !["sum", "avg", "max", "rate"].includes(q.operation) ||
+        !["cores", "bytes", "count", "ms", "perSecond", "seconds", "ratio"].includes(q.unit)) return null;
+    queries.set(q.id, q);
+  }
+  return { dashboards, datasources, queries, directOrigin: binding.directOrigin };
+}
