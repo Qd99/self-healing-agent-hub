@@ -233,6 +233,7 @@ export function createApiClient({
       const query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)]));
       return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);
     },
+    rejectRequirementInbox: body => idempotentRequest("/api/healing/workbench/requirement-inbox/reject", body, { acceptSnapshot: () => false }),
     saveWorkbenchRecord: body=>request("/api/healing/workbench/records",{method:"POST",body}),
     readIssueDraft: (query,options={})=>checkedRead("issueDraftRead",query,options),
     saveIssueDraft: body=>request(existingOperations.issueDraftSave.path,{method:"POST",body,operationId:"issueDraftSave"}).then(value=>validateExisting("issueDraftSave",value)),

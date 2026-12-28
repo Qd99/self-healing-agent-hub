@@ -12,6 +12,7 @@ export async function createRequirementHub(t, options = {}) {
     updated_at: "2026-03-04T12:00:00Z",
     comments: 0,
   };
+  const issues = [issue, ...(options.additionalIssues ?? [])];
   const pull = {
     ...issue,
     number: 12,
@@ -26,10 +27,16 @@ export async function createRequirementHub(t, options = {}) {
     if (init?.method && init.method !== "GET")
       throw Error("Fixture only permits GET");
     const path = new URL(url).pathname;
+    const override = await options.beforeRead?.(path, init);
+    if (override instanceof Response) return override;
+    if (path.includes("/compare/") && options.compare) {
+      const value = options.compare(path);
+      return value instanceof Response ? value : Response.json(value);
+    }
     const result = path.endsWith("/issues")
-      ? [issue]
-      : path.endsWith("/issues/7")
-        ? issue
+      ? issues
+      : /\/issues\/\d+$/.test(path)
+        ? issues.find((row) => path.endsWith("/issues/" + row.number))
         : path.endsWith("/pulls/12")
           ? pull
           : /\/(comments|reviews|files)$/.test(path)
@@ -55,7 +62,10 @@ export async function createRequirementHub(t, options = {}) {
   };
   const hub = await createV20Hub(t, {
     ...options,
-    integrationsEnv: { HUB_GITHUB_READ_ENABLED: "1" },
+    integrationsEnv: {
+      HUB_GITHUB_READ_ENABLED: "1",
+      ...(options.sharedState && { HEALING_SHARED_STATE: "1" }),
+    },
     integrationsFetch: fixtureRead,
   });
   const session = await hub.login();
@@ -80,6 +90,7 @@ export async function createRequirementHub(t, options = {}) {
   return {
     ...hub,
     requestApi: request,
+    fixtureRead,
     issue,
     pull,
     project: session.body.snapshot.project,

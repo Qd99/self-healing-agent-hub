@@ -291,7 +291,7 @@ export function renderRequirements97(s) {
   const convertItem = items.find((i) => i.number === ws.convertNumber);
   return `<div class="ws97-page">
     ${renderRequirements(s, w)}
-    ${approvalEntry(s)}
+    <details class="rw-task-approval-entry"${ws.taskApprovalOpen ? " open" : ""}><summary>任务审批入口</summary>${approvalEntry(s)}</details>
     <section class="ws97-card" aria-label="需求拆解">
       <div class="ws97-card-head"><h2>需求（按优先级）</h2>
         <button type="button" class="btn" data-action="ws97-requirement-new">${ws.newOpen ? "收起" : "新建需求"}</button></div>

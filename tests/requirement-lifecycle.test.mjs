@@ -168,10 +168,39 @@ test("project-bound task threads show the real run, PR reference and independent
   assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
   w.relatedPull.item.merged = true;
   w.relatedPull.item.state = "closed";
-  assert.match(html(), /data-stage="closed" aria-current="step"/);
   assert.match(html(), /Issue 开放 · PR 已合并/);
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
+  row.state = "closed";
+  w.relatedPull.item.baseRef = "feature/predecessor";
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
+  w.relatedPull.item.baseRef = project.defaultBranch;
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
+  w.relatedPull.item.defaultBranchMerge = {
+    repo: project.repo, branch: project.defaultBranch, headSha: w.relatedPull.item.headSha,
+    tipSha: row.baselineSha, mergeSha: "c".repeat(40),
+  };
+  assert.match(html(), /data-stage="closed" aria-current="step"/);
+  assert.match(html(), /Issue 已关闭 · PR 已合并/);
+  row.state = "open";
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
+  row.state = "closed";
+  w.relatedPull.item.headSha = "d".repeat(40);
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
+  w.relatedPull.item.headSha = w.relatedPull.item.defaultBranchMerge.headSha;
+  row.baselineSha = "e".repeat(40);
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
   row.activity = { ...row.activity, projectId: "different" };
   assert.doesNotMatch(html(), /Studio|run-fixture|读取 PR 与 CI/);
+});
+
+test("a legacy negative decision keeps its reason without guessing its stopping point", () => {
+  const {html} = workspace({...item,requirementDecision:{
+    kind:"requirement-decision",project:JSON.stringify([project.id,project.repo]),actor:"fixture-operator",
+    payload:{issueNumber:7,contractHash:item.contractHash,baselineSha:item.baselineSha,decision:"return",note:"请列明验收条件"},
+  }});
+  assert.match(html(), /原停点未记录/);
+  assert.match(html(), /请列明验收条件/);
+  assert.doesNotMatch(html(), /aria-current="step"/);
 });
 
 test("the authenticated HTTP routes bind decisions to current content and project, without writing upstream", async (t) => {
@@ -221,6 +250,44 @@ test("the authenticated HTTP routes bind decisions to current content and projec
   issue.state = "closed";
   assert.equal((await read()).item.state, "closed");
   assert.equal(pr.merged, false);
+});
+
+test("the related PR must reach the observed default branch at its exact GitHub merge commit", async t => {
+  const {createRequirementHub} = await import("./helpers/requirement-lifecycle.mjs");
+  const mergeSha = "c".repeat(40), tipSha = "a".repeat(40);
+  let denied = false;
+  const comparisons = [];
+  const comparison = { status: "ahead", base_commit: {sha: mergeSha}, merge_base_commit: {sha: mergeSha} };
+  const {requestApi, pull, project} = await createRequirementHub(t, {
+    compare(path) { comparisons.push(path); return denied ? Response.json({}, {status: 403}) : comparison; },
+  });
+  Object.assign(pull, {state: "closed", merged: true, merge_commit_sha: mergeSha});
+  pull.base = {ref: "feature/predecessor", repo: {full_name: project.repo, default_branch: project.defaultBranch}};
+  const read = async () => (await requestApi("workbench/github-pr?number=12")).item;
+  assert.equal((await read()).defaultBranchMerge, undefined);
+  pull.base.ref = project.defaultBranch;
+  const expected = {repo: project.repo, branch: project.defaultBranch, headSha: pull.head.sha, mergeSha, tipSha};
+  assert.deepEqual((await read()).defaultBranchMerge, expected);
+  assert.deepEqual(comparisons, [`/repos/${project.repo}/compare/${mergeSha}...${tipSha}`]);
+  denied = true;
+  const unavailable = await read();
+  assert.equal(unavailable.defaultBranchMergeError, "GITHUB_FORBIDDEN");
+  assert.equal(unavailable.defaultBranchMerge, null);
+  denied = false;
+  comparison.merge_base_commit.sha = "e".repeat(40);
+  assert.equal((await read()).defaultBranchMerge, null);
+  pull.base.repo.full_name = "foreign/project";
+  assert.equal((await read()).defaultBranchMerge, undefined);
+  pull.base.repo.full_name = project.repo;
+  pull.base.repo.default_branch = "other";
+  assert.equal((await read()).defaultBranchMerge, undefined);
+  pull.base.repo.default_branch = project.defaultBranch;
+  pull.merge_commit_sha = tipSha;
+  assert.deepEqual((await read()).defaultBranchMerge, {...expected, mergeSha: tipSha});
+  pull.head.sha = "d".repeat(40);
+  const changed = await read();
+  assert.deepEqual(changed.checks, []);
+  assert.equal(changed.defaultBranchMerge.headSha, pull.head.sha);
 });
 
 test("legacy, foreign, or untrusted issue bindings never supply a task room", async (t) => {
@@ -316,4 +383,25 @@ test("the inbox requires an explicit authenticated pending request and removes d
   await write("resubmit",2);
   issue.body += "新正文";
   assert.equal((await inbox()).items.length,0);
+});
+
+test("choosing another issue while entering a decision preserves its reason and cancel action", async () => {
+  const { createWorkbenchController } = await import("../apps/console/public/workbench-controller.js");
+  const { state, w, html } = workspace({ ...item, requirementDecision: null });
+  state.snapshot.csrfToken = "synthetic-session";
+  state.snapshot.auth = { actor: "fixture-operator" };
+  w.scope = workbenchScope(state);
+  state.workbench = w;
+  const controller = createWorkbenchController({ state, render() {} });
+  const click = dataset => controller.handleClick({ preventDefault() {} }, { dataset });
+  click({ action: "wb-decision-open", value: "return" });
+  controller.handleInput({ target: { id: "wb-decision-note", value: "补充主干验收" } });
+  click({ action: "wb-select", id: "8" });
+  assert.equal(w.selected, "7");
+  assert.match(html(), /补充主干验收/);
+  assert.match(html(), /请先保存或取消当前录入/);
+  assert.match(html(), /data-action="wb-decision-cancel"/);
+  assert.equal(w.error, "");
+  click({ action: "wb-decision-cancel" });
+  assert.equal(w.decisionDraft, null);
 });

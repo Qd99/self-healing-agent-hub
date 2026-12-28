@@ -88,10 +88,11 @@ function blocks(tokens = [], depth = 0) {
             )
             .join("")}</${token.ordered ? "ol" : "ul"}>`;
         case "table": {
-          const cells = (row, tag) =>
-            row
-              .map((cell) => `<${tag}>${inline(cell.tokens)}</${tag}>`)
-              .join("");
+          const cells = (row, tag) => row.map((cell, column) => {
+            const heading = token.header[column]?.text ?? "";
+            const label = tag === "td" ? ` data-label="${e(heading.length > 120 ? heading.slice(0, 120) + "…" : heading)}"` : ' scope="col"';
+            return `<${tag}${label}>${inline(cell.tokens)}</${tag}>`;
+          }).join("");
           return `<div class="rw-markdown-table"><table><thead><tr>${cells(token.header || [], "th")}</tr></thead><tbody>${(
             token.rows || []
           )

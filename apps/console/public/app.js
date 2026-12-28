@@ -107,6 +107,7 @@ const state = {
   approvalTaskId: "",
   approvalNodeId: "",
   approvalTab: "flow",
+  approvalScope: "requirements",
   approvalFilter: "pending",
   approvalError: "",
   approvalComment: "",
@@ -157,7 +158,7 @@ const jenkinsController = createJenkinsWorkspaceController({
 });
 const workbenchController = createWorkbenchController({
   go,
-  state, api, render, runMutation, requireAuthentication,
+  state, api, render, runMutation, requireAuthentication: expireWorkspaceSession,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
 let collabController = newCollabController();
@@ -167,6 +168,10 @@ const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMu
 const ops99Controller = createOps99Controller({ state, api, render, toast });
 const kr100Controller = createKr100Controller({ state, api, render, toast });
 app.addEventListener("toggle", workbenchController.handleToggle, true);
+app.addEventListener("toggle", ({ target }) => {
+  if (target.isConnected && target.matches(".rw-task-approval-entry"))
+    state.workspace97.taskApprovalOpen = target.open;
+}, true);
 for (const type of ["compositionstart", "compositionend", "focusout"])
   app.addEventListener(type, (event) => collabController.composition(event), true);
 for (const type of ["pointerdown", "compositionstart"])
@@ -187,13 +192,16 @@ function fitFlowCanvas(canvas) {
 }
 
 function newCollabController() {
-  return createCollabController({ state, api, render, toast, go, requireAuthentication: expireCollabSession });
+  return createCollabController({ state, api, render, toast, go, requireAuthentication: expireWorkspaceSession });
 }
 
-function expireCollabSession(error) {
+function expireWorkspaceSession(error) {
   loadSequence += 1;
   abortController?.abort();
   state.loading = state.refreshing = false;
+  api.clearSession();
+  state.snapshot = null;
+  state.approvalComment = "";
   requireAuthentication(error);
   render();
 }
@@ -219,7 +227,7 @@ function render() {
     ? "#jenkins-job-results"
     : inTrace
     ? "[data-trace-scroll]"
-    : state.view === "requirements"
+    : state.view === "requirements" || (state.view === "approvals" && state.approvalScope === "requirements")
       ? "[data-requirement-scroll]"
       : null;
   const paneScroll = scrollSelector
@@ -629,7 +637,9 @@ function setSnapshot(next) {
   } else demoSnapshot = next;
   const projectChanged =
     state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
-  if (projectChanged) {
+  const sessionChanged = state.snapshot?.mode === "live" && next.mode === "live" &&
+    (state.snapshot.auth?.actor !== next.auth?.actor || state.snapshot.csrfToken !== next.csrfToken);
+  if (projectChanged || sessionChanged) {
     resetCollab();
     taskController.reset(true);
     administrationController.reset();
@@ -889,6 +899,9 @@ document.addEventListener("click", (event) => {
     state.mobileNav = false;
     render();
     document.querySelector(".mobile-menu")?.focus();
+  } else if (action === "open-requirement-inbox") {
+    state.approvalScope = "requirements";
+    go("approvals");
   } else if (action === "navigate") {
     if (state.view === "overview" && view === "tasks")
       taskController.applyReportFilter({ dimension: "all", days: 0 });

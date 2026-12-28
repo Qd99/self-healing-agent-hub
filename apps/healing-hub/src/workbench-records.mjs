@@ -246,6 +246,27 @@ export function testingGovernanceRecordsForProject(records, project) {
 }
 const MAX_RECORDS = 1000,
   MAX_BYTES = 4 * 1024 * 1024;
+export function parseRequirementRejection(body) {
+  fields(body, ["requestId", "projectId", "repo", "note", "items"]);
+  const items = array(body.items, 10, (item) => {
+    fields(item, ["issueNumber", "contractHash", "baselineSha", "expectedVersion"]);
+    return {
+      issueNumber: integer(item.issueNumber, 1, 1e9),
+      contractHash: hex(item.contractHash, 64),
+      baselineSha: hex(item.baselineSha, 40),
+      expectedVersion: integer(item.expectedVersion, 1, MAX_RECORDS),
+    };
+  });
+  if (!items.length || new Set(items.map((item) => item.issueNumber)).size !== items.length) invalid();
+  return { requestId: text(body.requestId, 128), projectId: text(body.projectId, 160),
+    repo: text(body.repo, 300), note: text(body.note, 500), items };
+}
+
+const reviewScope = (project, payload) =>
+  JSON.stringify([project, payload.issueNumber, payload.contractHash, payload.baselineSha]);
+const isNegativeDecision = (kind, payload) =>
+  kind === "requirement-decision" && ["reject", "return"].includes(payload.decision);
+
 export function validateWorkbenchRecords(records, tasks = []) {
   if (records === undefined) return;
   if (
@@ -255,6 +276,7 @@ export function validateWorkbenchRecords(records, tasks = []) {
   )
     invalid();
   const versions = new Map();
+  const reviewed = new Set();
   const sources = new Map(tasks.map((entry) => [entry.task.id, entry]));
   for (const r of records) {
     fields(r, [
@@ -266,6 +288,7 @@ export function validateWorkbenchRecords(records, tasks = []) {
       "digest",
       "actor",
       "at",
+      "reviewStage",
     ]);
     one(r.kind, persistedKinds);
     text(r.project, 500);
@@ -275,6 +298,9 @@ export function validateWorkbenchRecords(records, tasks = []) {
     iso(r.at);
     const { payload: p, digest } = canonicalWorkbenchPayload(r.kind, r.payload);
     if (digest !== r.digest || keyFor(r.kind, p, r.key) !== r.key) invalid();
+    if (r.kind === "review") reviewed.add(reviewScope(r.project, p));
+    if (Object.hasOwn(r, "reviewStage") &&
+        (!isNegativeDecision(r.kind, p) || r.reviewStage !== (reviewed.has(reviewScope(r.project, p)) ? "three" : "review"))) invalid();
     if (r.kind === governanceKind && r.project !== governanceScope(p)) invalid();
     const id = JSON.stringify([r.project, r.kind, r.key]),
       previous = versions.get(id);
@@ -387,6 +413,11 @@ function appendRecord(state, project, body, actor, at, allowedKinds) {
     actor: text(actor, 160),
     at: iso(at),
   };
+  if (isNegativeDecision(kind, payload)) {
+    const target = reviewScope(scope, payload);
+    record.reviewStage = records.some((r) => r.kind === "review" && reviewScope(r.project, r.payload) === target)
+      ? "three" : "review";
+  }
   const next = [...records, record];
   if (
     next.length > MAX_RECORDS ||

@@ -1,3 +1,4 @@
+import { getApprovalFlow } from "../apps/console/public/approvals.js";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -119,6 +120,7 @@ function harness(fetch, { realTasks = false } = {}) {
     createJenkinsWorkspaceController,
     createTracePipelines,
     canImportJenkinsBuild,
+    getApprovalFlow,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
@@ -1136,7 +1138,9 @@ test("classic approval shortcuts keep the selected task through evidence, execut
     return json({ items: [] });
   });
   app.setSnapshot(current);
-  app.go("approvals");
+  // The task-specific shortcut opens the original task flow from the new inbox.
+  clickAction(app, "select-approval", item.task.id);
+  assert.equal(app.state.approvalScope, "tasks");
   const classic = renderShell({ ...app.state, loading: false, presentation: "legacy" });
   const shortcut = classic.match(/<button[^>]*id="af-candidate-evidence"[^>]*data-id="([^"]+)"[^>]*data-tab="([^"]+)"/);
   assert.ok(shortcut);

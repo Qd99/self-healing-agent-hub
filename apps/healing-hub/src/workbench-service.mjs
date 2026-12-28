@@ -1,4 +1,5 @@
-import { fail, MAX_EVENTS } from "./console-domain.mjs";
+import { actorIdentity, fail, MAX_EVENTS } from "./console-domain.mjs";
+import { idempotent, previousRequest } from "./console-requests.mjs";
 import { readTestingGovernance } from "./testing-governance-service.mjs";
 import { syncLessonGit } from "./lesson-git.mjs";
 import {
@@ -7,6 +8,16 @@ import {
   listWorkbenchRecords,
   projectOf,
 } from "./workbench-records.mjs";
+
+function latestRequirementDecisions(records, project) {
+  const latest = new Map();
+  const scope = projectOf(project);
+  for (const record of records ?? []) {
+    if (record.kind === "requirement-decision" && record.project === scope)
+      latest.set(record.payload.issueNumber, record);
+  }
+  return latest;
+}
 
 export function createWorkbenchService({
   store,
@@ -22,15 +33,60 @@ export function createWorkbenchService({
       const { project } = await loadConfig();
       return readTestingGovernance((await store.read()).workbenchRecords, project, params);
     },
-    async pendingRequirements(project, actor) {
-      const latest = new Map();
+    async requirementListStatuses(project, items, readBaseline) {
       const {workbenchRecords} = await store.read();
-      for (const record of workbenchRecords ?? []) {
-        if (record.kind === "requirement-decision" && record.project === projectOf(project))
-          latest.set(record.payload.issueNumber, record);
+      const latest = latestRequirementDecisions(workbenchRecords, project);
+      const matched = items.filter(item => item.contractHash &&
+        latest.get(item.number)?.payload.contractHash === item.contractHash);
+      if (!matched.length) return;
+      // The list's ETag says nothing about the configured branch tip.
+      const baseline = await readBaseline();
+      for (const item of matched) {
+        const {payload} = latest.get(item.number);
+        if (payload.baselineSha === baseline) item.requirementStatus = payload.decision;
       }
+    },
+    async pendingRequirements(project, actor) {
+      const {workbenchRecords} = await store.read();
+      const latest = latestRequirementDecisions(workbenchRecords, project);
       return [...latest.values()].filter(record => record.actor === actor && ["submit","resubmit"].includes(record.payload.decision))
         .sort((a,b) => b.at.localeCompare(a.at) || b.payload.issueNumber - a.payload.issueNumber);
+    },
+    async rejectRequirements(batch, actor, verifySources, assertAuthorized) {
+      const replay = previousRequest(await store.read(), batch.requestId, actorIdentity(actor));
+      const verifiedBranch = replay ? null : await verifySources();
+      return mutate(actor, (state, config, identity, time) => {
+        // Source reads and lock acquisition can outlive the originating session.
+        assertAuthorized();
+        if (config.project.id !== batch.projectId || config.project.repo !== batch.repo ||
+            (!replay && config.project.defaultBranch !== verifiedBranch))
+          fail(409, "GITHUB_SOURCE_CHANGED", "项目已变化，请刷新待办。");
+        const result = idempotent(state, "reject-requirement-inbox", batch, identity, () => {
+          if (replay) fail(409, "WORKBENCH_CONFLICT", "回执已变化，请刷新待办。");
+          const current = latestRequirementDecisions(state.workbenchRecords, config.project);
+          const decisions = [];
+          for (const item of batch.items) {
+            const { expectedVersion, ...binding } = item;
+            const record = current.get(item.issueNumber);
+            if (record && record.actor !== identity.name)
+              fail(403, "REQUIREMENT_ACTOR", "当前管理身份不能处理这条申请。");
+            if (!record || !["submit", "resubmit"].includes(record.payload.decision) ||
+                record.version !== expectedVersion || record.payload.contractHash !== item.contractHash ||
+                record.payload.baselineSha !== item.baselineSha)
+              fail(409, "WORKBENCH_CONFLICT", "所选需求的待办或版本已变化，请刷新。");
+            const { value } = appendWorkbenchRecord(state, config.project, {
+              kind: "requirement-decision", projectId: batch.projectId, repo: batch.repo, expectedVersion,
+              payload: { ...binding, decision: "reject", note: batch.note },
+            }, identity.name, time.toISOString());
+            decisions.push({ issueNumber: item.issueNumber, version: value.record.version });
+          }
+          audit(state, "workbench-record", "批量拒绝需求：" + decisions.map(d => "#" + d.issueNumber).join("、"),
+            identity, time.toISOString());
+          return { changed: true, value: { requestId: batch.requestId, decisions } };
+        });
+        if (result.changed) assertWorkbenchHeadroom(state, maxBytes ?? 32 * 1024 * 1024);
+        return result;
+      }, false);
     },
     async workbenchRecords(query, expectedProject) {
       const config = await loadConfig();
@@ -43,10 +99,11 @@ export function createWorkbenchService({
         now().toISOString(),
       );
     },
-    async saveWorkbenchRecord(body, actor, binding) {
+    async saveWorkbenchRecord(body, actor, binding, assertAuthorized) {
       const saved = await mutate(
         actor,
         (state, config, identity, time) => {
+          assertAuthorized?.();
           if (
             ["review", "requirement-decision"].includes(body.kind) &&
             (!binding ||
