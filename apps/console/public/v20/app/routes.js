@@ -35,6 +35,23 @@ const detailPages = new Set([
   "knowledge",
   "radar",
 ]);
+// Only the exact opt-in record uses local batch/page parameters.
+const batchIdPattern = /^batch:[a-f0-9]{64}$/;
+function governanceSelection(params) {
+  const page = params.get("page") ?? "1";
+  if (!/^[1-9]\d{0,4}$/.test(page) || params.getAll("page").length > 1) return null;
+  if (!params.has("batchId") && !params.has("revision")) return {page:Number(page)};
+  const batchId = params.get("batchId"), revision = params.get("revision");
+  if (params.getAll("batchId").length !== 1 || params.getAll("revision").length !== 1 ||
+    !batchIdPattern.test(batchId) || !/^[1-9]\d{0,2}$|^1000$/.test(revision)) return null;
+  return {page:Number(page),batchId,revision:Number(revision)};
+}
+export function governanceHref(page=1,batchId,revision) {
+  const p = new URLSearchParams({record:"unattended"});
+  if (page !== 1) p.set("page",String(page));
+  if (batchId) { p.set("batchId",batchId); p.set("revision",String(revision)); }
+  return "#tests?" + p;
+}
 export function parseRoute(hash = "") {
   const [candidate, search = ""] = hash.replace(/^#/, "").split("?", 2);
   const params = new URLSearchParams(search);
@@ -58,6 +75,7 @@ export function parseRoute(hash = "") {
         ? params.get("scope")
         : "all",
     ...(record ? { record } : {}),
+    ...(selected === "tests" && record === "unattended" ? { governance: governanceSelection(params) } : {}),
   };
 }
 export const isLegacyHash = (hash) =>
@@ -67,12 +85,15 @@ export function routeHref({
   taskId,
   scope = "all",
   record,
+  governance,
 } = {}) {
   const target = Object.hasOwn(registry, page) ? page : "overview";
   const params = new URLSearchParams();
   if (target === "tasks" && taskId) params.set("task", taskId);
   if (target === "tasks" && scope !== "all" && scopes.has(scope))
     params.set("scope", scope);
+  if (target === "tests" && record === "unattended" && governance)
+    return governanceHref(governance.page,governance.batchId,governance.revision);
   if (detailPages.has(target) && record) params.set("record", record);
   return `#${target}${params.size ? `?${params}` : ""}`;
 }

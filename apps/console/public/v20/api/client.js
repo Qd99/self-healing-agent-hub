@@ -13,8 +13,8 @@ function projection(snapshot) {
   return value;
 }
 
-const scope = (snapshot) =>
-  JSON.stringify([snapshot.project.id, snapshot.project.repo]);
+const projectScope = (id, repo) => JSON.stringify([id, repo]);
+const scope = (snapshot) => projectScope(snapshot.project.id, snapshot.project.repo);
 
 /** Only allowlisted management operations; credentials remain inside the transport. */
 export function createV20Client({ transport = createApiClient, fetch } = {}) {
@@ -115,6 +115,8 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
       });
       if (started !== generation)
         throw failure("STALE_RESPONSE", "已忽略上一次会话的读取结果。");
+      if (action === "testingGovernanceRead" && projectScope(value.projectId, value.repo) !== activeScope)
+        throw failure("GOVERNANCE_SCOPE_UNVERIFIED", "无法核实当前项目，请刷新快照。");
       return value;
     },
     async mutateExisting(action, options) {

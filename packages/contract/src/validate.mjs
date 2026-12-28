@@ -1,17 +1,7 @@
 import { existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";
 
-const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const text = (v) => typeof v === "string";
-const nonempty = (v) => text(v) && v.length > 0;
-const integer = (v) => Number.isSafeInteger(v) && v >= 0;
+import { record, text, nonempty, integer, positiveInteger, boundedText, one, check } from "./response-primitives.mjs";
 const date = (v) => text(v) && Number.isFinite(Date.parse(v));
-const one = (v, values) => values.includes(v);
-const check = (condition) => {
-  if (!condition)
-    throw Object.assign(new Error("管理服务返回的数据格式不正确。"), {
-      code: "INVALID_RESPONSE",
-    });
-};
 
 function task(item) {
   check(
@@ -183,7 +173,6 @@ export { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace };
 
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
-const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
 import { githubWorkspace } from "./github-workspace.mjs";
@@ -195,7 +184,6 @@ export const isGithubWorkspaceRepo = (value) =>
   ![".", ".."].includes(value.split("/")[1]);
 
 const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
-const boundedText = (value, limit) => text(value) && value.length <= limit;
 const boundedGitHubPage = (items, validate) =>
   Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
 
@@ -347,6 +335,8 @@ function jenkinsRuntime(value) {
   if (view === "summary") check(queue.items.length === 0 && nodes.items.length === 0);
 }
 
+import { governanceResponse } from "./testing-governance-response.mjs";
+
 export function validateExisting(action, value) {
   check(Object.hasOwn(existingOperations, action) && record(value));
   switch (existingOperations[action].response) {
@@ -380,6 +370,9 @@ export function validateExisting(action, value) {
       break;
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "testing-governance":
+      governanceResponse(value);
       break;
     case "jenkins-jobs":
       jenkinsJobs(value);

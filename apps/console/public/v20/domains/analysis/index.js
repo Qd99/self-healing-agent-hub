@@ -3,6 +3,13 @@ import { evaluationSummary } from "../../shared/evaluation-summary.js";
 import { e, formatTime } from "../../shared/view.js";
 import { renderReviewEvidence } from "./review-evidence.js";
 export { reviewBinding } from "./review-evidence.js";
+export {
+  ensureGovernanceStyle,
+  governanceTabFromKey,
+  isGovernanceTab,
+  renderGovernanceChoices,
+  renderTestingGovernance,
+} from "./testing-governance.js";
 import {
   choices,
   field,

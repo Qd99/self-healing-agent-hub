@@ -107,6 +107,7 @@ export const existingOperations = Object.freeze({
   issuePublicationRead: read("/workbench/issue-publish", "issue-publication"),
   zentaoRead: read("/workbench/zentao"),
   recordsRead: read("/workbench/records"),
+  testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
   profilesRead: read("/advanced/profiles", "profiles"),
@@ -147,7 +148,8 @@ const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => typeof v === "string";
 const nonempty = (v) => text(v) && v.length > 0;
 const integer = (v) => Number.isSafeInteger(v) && v >= 0;
-const date = (v) => text(v) && Number.isFinite(Date.parse(v));
+const positiveInteger = (value) => integer(value) && value > 0;
+const boundedText = (value, limit) => text(value) && value.length <= limit;
 const one = (v, values) => values.includes(v);
 const check = (condition) => {
   if (!condition)
@@ -155,6 +157,7 @@ const check = (condition) => {
       code: "INVALID_RESPONSE",
     });
 };
+const date = (v) => text(v) && Number.isFinite(Date.parse(v));
 
 function task(item) {
   check(
@@ -377,7 +380,6 @@ export function validEvidenceFields(detail) {
 
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
-const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
 export const githubWorkspace = Object.freeze({
@@ -405,7 +407,6 @@ export const isGithubWorkspaceRepo = (value) =>
   ![".", ".."].includes(value.split("/")[1]);
 
 const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
-const boundedText = (value, limit) => text(value) && value.length <= limit;
 const boundedGitHubPage = (items, validate) =>
   Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
 
@@ -557,6 +558,26 @@ function jenkinsRuntime(value) {
   if (view === "summary") check(queue.items.length === 0 && nodes.items.length === 0);
 }
 
+function governanceResponse(v) {
+  check(nonempty(v.projectId) && boundedText(v.projectId,160) && nonempty(v.repo) && boundedText(v.repo,300));
+  const summary = row => record(row) && text(row.batchId) && /^batch:[0-9a-f]{64}$/.test(row.batchId)
+    && positiveInteger(row.revision) && row.revision <= 1000 && (row.requirementRef === null || boundedText(row.requirementRef,300))
+    && one(row.readiness,["needs-input","ready"]) && integer(row.gapCount);
+  if (Array.isArray(v.items)) {
+    check(positiveInteger(v.page) && positiveInteger(v.pageSize) && v.pageSize <= 50 && integer(v.total)
+      && v.items.length <= v.pageSize && v.items.every(summary));
+    return;
+  }
+  check(summary(v) && ["sourceDigest","ledgerDigest","knowledgeDigest","planDigest"].every(k=>text(v[k]) && /^[a-f0-9]{64}$/.test(v[k]))
+    && Array.isArray(v.steps) && v.steps.length === 8 && Array.isArray(v.gaps) && v.gaps.every(record)
+    && Array.isArray(v.cases) && v.cases.every(record) && v.executionReceipt === null && v.cleanupReceipt === null);
+  for (const [index,s] of v.steps.entries()) {
+    check(record(s) && s.step === index+1 && Array.isArray(s.items) && s.items.every(record));
+    for (const k of ["externalSources","adoptions"])
+      if (s[k] !== undefined) check(Array.isArray(s[k]) && s[k].every(record));
+  }
+}
+
 export function validateExisting(action, value) {
   check(Object.hasOwn(existingOperations, action) && record(value));
   switch (existingOperations[action].response) {
@@ -590,6 +611,9 @@ export function validateExisting(action, value) {
       break;
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "testing-governance":
+      governanceResponse(value);
       break;
     case "jenkins-jobs":
       jenkinsJobs(value);

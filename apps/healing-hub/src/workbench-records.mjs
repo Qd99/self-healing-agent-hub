@@ -32,6 +32,57 @@ export const recordKinds = [
   "radar",
 ];
 
+// Internal-only record. The public workbench import/list kinds remain unchanged.
+const governanceKind = "testing-governance-draft";
+const persistedKinds = [...recordKinds, governanceKind];
+
+// Order nested JSON members once for the private record envelope. Arrays retain
+// their order; the producer's own frozen digests and receipts are preserved.
+function snapshotValue(value, depth = 0) {
+  if (depth > 12) invalid();
+  if (value === null || typeof value === "boolean" || Number.isSafeInteger(value)) return value;
+  if (typeof value === "string") { text(value, 6000, true); return value; }
+  if (Array.isArray(value)) return array(value, 8192, (v) => snapshotValue(v, depth + 1));
+  obj(value);
+  const keys = Object.keys(value).sort();
+  if (keys.length > 64 || keys.some((k) => !/^[a-zA-Z][a-zA-Z0-9]*$/.test(k) || k === "constructor")) invalid();
+  return Object.fromEntries(keys.map((k) => [k, snapshotValue(value[k], depth + 1)]));
+}
+
+function governanceDraftPayload(p) {
+  fields(p, ["knowledgeBudgetBytes", "ledger", "draft"]);
+  const { ledger, draft } = p;
+  fields(ledger, ["steps", "gaps", "readiness", "sourceDigest", "ledgerDigest"]);
+  fields(draft, ["status", "requirement", "knowledgeDigest", "cases", "gaps", "planDigest"]);
+  one(ledger.readiness, ["ready", "needs-input"]);
+  one(draft.status, ["draft"]);
+  for (const h of [ledger.sourceDigest, ledger.ledgerDigest, draft.knowledgeDigest, draft.planDigest]) hex(h, 64);
+  if (!Array.isArray(ledger.steps) || ledger.steps.length !== 8 || !Array.isArray(ledger.gaps) ||
+      !Array.isArray(draft.cases) || !Array.isArray(draft.gaps)) invalid();
+  ledger.steps.forEach((s, i) => {
+    if (s?.step !== i + 1 || !Array.isArray(s.items)) invalid();
+  });
+  const pinned = obj(ledger.steps[0].request), req = obj(draft.requirement);
+  for (const key of ["projectId", "repo", "requirementRef", "revision", "contractHash", "baselineSha", "treeSha", "title"]) {
+    if (!Object.hasOwn(req, key) || pinned[key] !== req[key]) invalid();
+  }
+  text(req.projectId, 160); text(req.repo, 300); text(req.requirementRef, 300);
+  hex(req.contractHash, 64); hex(req.baselineSha, 40); hex(req.treeSha, 40);
+  // Both projections are created inside the service from approved inputs. No
+  // catalogue bodies, loader arguments, generic command or upstream reply is saved.
+  return { knowledgeBudgetBytes: integer(p.knowledgeBudgetBytes, 0, 6000),
+    ledger: snapshotValue(ledger), draft: snapshotValue(draft) };
+}
+
+function governanceKey(payload) {
+  const r = payload.draft.requirement;
+  return "batch:" + hash([r.projectId, r.repo, r.requirementRef]);
+}
+function governanceScope(payload) {
+  const r = payload.draft.requirement;
+  return projectOf({ id: r.projectId, repo: r.repo });
+}
+
 function lessonTime(value) {
   const canonical = iso(value);
   if (canonical !== value && canonical.replace(".000Z", "Z") !== value)
@@ -117,6 +168,7 @@ const mappedCase=v=>{
 };
 export function normalizeWorkbenchPayload(kind,input){
   const p=obj(input);
+  if(kind===governanceKind)return governanceDraftPayload(p);
   if(kind==="lesson")return lessonPayload(p);
   if(kind==="review"){
     fields(p,["issueNumber","contractHash","baselineSha","role","verdict","note"]);
@@ -165,7 +217,14 @@ export function normalizeWorkbenchPayload(kind,input){
   }
   invalid();
 }
+// Hash the normalized representation used both on append and on ledger restore.
+export function canonicalWorkbenchPayload(kind, raw) {
+  const payload = normalizeWorkbenchPayload(kind, raw);
+  return { payload, digest: hash(payload) };
+}
+
 function keyFor(kind,p,key){
+  if(kind===governanceKind)return governanceKey(p);
   if(kind==="lesson" && (typeof key !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(key)))invalid();
   if(kind==="review")return [p.issueNumber,p.contractHash,p.baselineSha,p.role].join(":");
   if(kind==="case-map")return [p.productId,p.caseId,p.caseVersion].join(":");
@@ -174,6 +233,10 @@ function keyFor(kind,p,key){
   return text(key,120);
 }
 export const projectOf = (p) => JSON.stringify([p.id, p.repo]);
+export function testingGovernanceRecordsForProject(records, project) {
+  const scope = projectOf(project);
+  return (records ?? []).filter((r) => r.kind === governanceKind && r.project === scope);
+}
 const MAX_RECORDS = 1000,
   MAX_BYTES = 4 * 1024 * 1024;
 export function validateWorkbenchRecords(records, tasks = []) {
@@ -197,14 +260,15 @@ export function validateWorkbenchRecords(records, tasks = []) {
       "actor",
       "at",
     ]);
-    one(r.kind, recordKinds);
+    one(r.kind, persistedKinds);
     text(r.project, 500);
     text(r.key, 300);
     integer(r.version, 1, MAX_RECORDS);
     text(r.actor, 160);
     iso(r.at);
-    const p = normalizeWorkbenchPayload(r.kind, r.payload);
-    if (hash(p) !== r.digest || keyFor(r.kind, p, r.key) !== r.key) invalid();
+    const { payload: p, digest } = canonicalWorkbenchPayload(r.kind, r.payload);
+    if (digest !== r.digest || keyFor(r.kind, p, r.key) !== r.key) invalid();
+    if (r.kind === governanceKind && r.project !== governanceScope(p)) invalid();
     const id = JSON.stringify([r.project, r.kind, r.key]),
       previous = versions.get(id);
     if (r.version !== (previous?.version ?? 0) + 1) invalid();
@@ -221,6 +285,23 @@ export function validateWorkbenchRecords(records, tasks = []) {
   }
 }
 export function appendWorkbenchRecord(state, project, body, actor, at) {
+  // Ordinary imports never acquire the internal governance writer's ability.
+  return appendRecord(state, project, body, actor, at, recordKinds);
+}
+
+export function appendTestingGovernanceDraft(state, project, payload, expectedVersion, trigger, at) {
+  one(trigger, ["manual", "scan"]);
+  return appendRecord(state, project, { kind: governanceKind, payload, expectedVersion },
+    "governance:" + trigger, at, [governanceKind]);
+}
+
+export function assertWorkbenchHeadroom(state, capacity, eventLimitReached = false) {
+  if (eventLimitReached || Buffer.byteLength(JSON.stringify({ ...state, revision: state.revision + 1 })) > Math.floor(capacity * 0.85)) {
+    throw new HealingError(503, "WORKBENCH_FULL", "工作区导入会侵占任务存储预留空间，已拒绝此次记录。");
+  }
+}
+
+function appendRecord(state, project, body, actor, at, allowedKinds) {
   fields(body, [
     "kind",
     "key",
@@ -237,16 +318,19 @@ export function appendWorkbenchRecord(state, project, body, actor, at) {
       project.repo !== body.repo)
   )
     invalid();
-  const kind = one(body.kind, recordKinds),
-    payload = normalizeWorkbenchPayload(kind, body.payload),
+  const kind = one(body.kind, allowedKinds),
+    { payload, digest } = canonicalWorkbenchPayload(kind, body.payload),
     key = keyFor(kind, payload, body.key);
   const scope = projectOf(project),
     records = state.workbenchRecords ?? [];
   const previous = records.findLast(
     (r) => r.project === scope && r.kind === kind && r.key === key,
   );
-  const digest = hash(payload),
-    expected = integer(body.expectedVersion, 0, MAX_RECORDS);
+  const expected = integer(body.expectedVersion, 0, MAX_RECORDS);
+  if (kind === governanceKind) {
+    if (scope !== governanceScope(payload)) invalid();
+    if (expected > (previous?.version ?? 0)) conflict();
+  }
   const replay =
     kind === "lesson"
       ? records.find(

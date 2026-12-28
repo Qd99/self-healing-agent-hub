@@ -91,6 +91,7 @@ export function createHealingService({
   });
   const observations = createObservationBuffer();
   let observing = 0;
+  const testingGovernanceReadEnabled = () => integrationsEnv.HUB_TESTING_GOVERNANCE_ENABLED === "1";
   const loadConfig = () => loadConsoleConfiguration(root);
   const integrations = () =>
     loadHealingIntegrations({
@@ -349,6 +350,7 @@ export function createHealingService({
       integrations: copy(config.integrations.snapshot),
       ...(reportView ? { autoloopReportObservation: reportView } : {}),
       capabilities: {
+        ...(testingGovernanceReadEnabled() ? { testingGovernanceRead: true } : {}),
         importCi: writable && config.integrations.snapshot.jenkins.configured,
         verifyResult:
           writable && config.integrations.snapshot.verification.configured,
@@ -718,6 +720,7 @@ export function createHealingService({
   });
   return {
     advanced,
+    testingGovernanceReadEnabled,
     testRetention,
     reportObservation,
     traceQuality,

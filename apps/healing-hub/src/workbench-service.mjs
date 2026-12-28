@@ -1,7 +1,9 @@
 import { fail, MAX_EVENTS } from "./console-domain.mjs";
+import { readTestingGovernance } from "./testing-governance-service.mjs";
 import { syncLessonGit } from "./lesson-git.mjs";
 import {
   appendWorkbenchRecord,
+  assertWorkbenchHeadroom,
   listWorkbenchRecords,
   projectOf,
 } from "./workbench-records.mjs";
@@ -16,6 +18,10 @@ export function createWorkbenchService({
   dataDir,
 }) {
   return {
+    async testingGovernanceRead(params) {
+      const { project } = await loadConfig();
+      return readTestingGovernance((await store.read()).workbenchRecords, project, params);
+    },
     async workbenchRecords(query) {
       const config = await loadConfig();
       return listWorkbenchRecords(
@@ -82,17 +88,7 @@ export function createWorkbenchService({
               state.activity[0].projectScope = projectOf(config.project);
             // A manual import must not consume the remaining authoritative task capacity.
             const capacity = maxBytes ?? 32 * 1024 * 1024;
-            if (
-              (lesson && state.activity.length > MAX_EVENTS * 0.85) ||
-              Buffer.byteLength(
-                JSON.stringify({ ...state, revision: state.revision + 1 }),
-              ) > Math.floor(capacity * 0.85)
-            )
-              fail(
-                503,
-                "WORKBENCH_FULL",
-                "工作区导入会侵占任务存储预留空间，已拒绝此次记录。",
-              );
+            assertWorkbenchHeadroom(state, capacity, lesson && state.activity.length > MAX_EVENTS * 0.85);
           }
           return result;
         },
