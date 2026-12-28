@@ -20,6 +20,7 @@ import { renderTaskPage } from "./task-views.js";
 import { renderTracePage } from "./trace-views.js";
 import { renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
+import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
 import {
   renderActivityPage,
   renderRulesPage,
@@ -43,6 +44,9 @@ export const pages = {
   tasks: { title: "任务", icon: "ListChecks" },
   jenkins: { title: "Jenkins", icon: "Workflow" },
   requirements: {title:"需求与审批",icon:"GitPullRequestArrow"},
+  rooms: { title: "群聊", icon: "Bot" },
+  agents: { title: "Agents", icon: "Cpu" },
+  dm: { title: "私聊", icon: "Bot" },
   trace: {title:"全链路",icon:"GitBranch"},
   tests: {title:"测试",icon:"FlaskConical"},
   delivery: { title: "交付", icon: "PackageCheck" },
@@ -145,7 +149,7 @@ function renderPage(s) {
       header +
       `<div role="status" aria-label="正在读取配置" class="skeleton-block">${Array.from({ length: 4 }, () => `<div class="loading-row"><div class="loading-line"></div><div class="loading-line"></div></div>`).join("")}</div>`
     );
-  if (!s.snapshot && !["settings", "monitoring", "activity"].includes(s.view))
+  if (!s.snapshot && !["settings", "monitoring", "activity", "rooms", "agents", "dm"].includes(s.view))
     return header + connectionError(s);
   const views = {
     overview: renderStudioDashboard,
@@ -166,6 +170,9 @@ function renderPage(s) {
     activity: renderActivityPage,
     monitoring: renderMonitoringPage,
     settings: renderConnectionSettings,
+    rooms: renderRoomsPage,
+    agents: renderAgentsPage,
+    dm: renderDmPage,
   };
   const stale =
     s.error && s.snapshot
