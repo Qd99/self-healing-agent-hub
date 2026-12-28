@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { renderStudioDashboard } from "../apps/console/public/dashboard.js";
 
@@ -205,17 +206,23 @@ test("group headers and member actions escape snapshot text", () => {
   assert.doesNotMatch(side, /<img/);
 });
 
-test("the dashboard action and period select update the same reports and restore focus", async (t) => {
+async function exerciseDashboardPeriod(t, entry) {
+  const documentUrl = new URL(`../apps/console/public/${entry}`, import.meta.url);
+  const html = await readFile(documentUrl, "utf8");
+  const consoleUi = html.match(/<html\b[^>]*data-console-ui="([^"]+)"/)?.[1];
+  const script = html.match(/<script src="([^"]+)" type="module">/);
+  assert.ok(script, `Missing app module in ${entry}`);
   const listeners = new Map();
   const node = { addEventListener() {} };
   const app = { ...node, querySelectorAll: () => [] };
   const period = { focus: t.mock.fn() };
+  const style = { setProperty: t.mock.fn() };
   const globals = {
     location: { hash: "#overview", search: "" },
     Element: class {},
     window: { ...node, matchMedia: () => ({ ...node, matches: false }) },
     document: {
-      documentElement: { dataset: {} },
+      documentElement: { dataset: consoleUi ? { consoleUi } : {}, style },
       body: { classList: { toggle() {} } },
       addEventListener(name, fn, capture) {
         if (!capture) listeners.set(name, fn);
@@ -253,8 +260,11 @@ test("the dashboard action and period select update the same reports and restore
       activity: [],
     }),
   );
-  await import("../apps/console/public/app.js");
+  const moduleUrl = new URL(script[1], documentUrl);
+  moduleUrl.searchParams.set("entry", entry); // Boot a fresh app for each document.
+  await import(moduleUrl.href);
   await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(style.setProperty.mock.calls[0].arguments, ["--sidebar", "200px"]);
   assert.match(app.innerHTML, /近 7 天没有新任务/);
   const button = app.innerHTML.match(
     /<button [^>]*data-action="(dashboard-period)"[^>]*data-period="(30)"/,
@@ -293,6 +303,14 @@ test("the dashboard action and period select update the same reports and restore
   assert.equal(app.innerHTML, initial);
   // Snapshot + workspace #97 agents/runs reads for the decision line.
   assert.equal(requests.mock.callCount(), 3);
+}
+
+test("the dashboard action and period select update the same reports and restore focus", (t) => {
+  return exerciseDashboardPeriod(t, "index.html");
+});
+
+test("the V20 dashboard action and period select update the same reports and restore focus", (t) => {
+  return exerciseDashboardPeriod(t, "console-v20.html");
 });
 
 test("a refreshed dashboard restores only the group with a previously expanded task", () => {
