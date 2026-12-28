@@ -39,6 +39,18 @@ export const EVENT_TYPES = Object.freeze([
   "run.status",
   "run.progress",
   "approval.requested",
+  "room.created",
+  "room.message",
+]);
+
+export const ROOM_TYPES = Object.freeze(["project", "dm", "task"]);
+export const MESSAGE_TYPES = Object.freeze([
+  "text",
+  "dispatch",
+  "progress",
+  "approval",
+  "system",
+  "conclusion",
 ]);
 
 export const invalid = (message) =>
@@ -132,7 +144,9 @@ export function validateSuperagentState(state) {
     !Array.isArray(state.runs) ||
     state.runs.length > 5000 ||
     !(state.events === undefined || (Array.isArray(state.events) && state.events.length <= 10000)) ||
-    !(state.eventSeq === undefined || (Number.isSafeInteger(state.eventSeq) && state.eventSeq >= 0))
+    !(state.eventSeq === undefined || (Number.isSafeInteger(state.eventSeq) && state.eventSeq >= 0)) ||
+    !(state.rooms === undefined || (Array.isArray(state.rooms) && state.rooms.length <= 500)) ||
+    !(state.messages === undefined || (Array.isArray(state.messages) && state.messages.length <= 20000))
   )
     throw invalid("SuperAgent 持久状态无效。");
   for (const code of state.pairingCodes) {
@@ -188,7 +202,8 @@ export function validateSuperagentState(state) {
       !Number.isFinite(run.cost) ||
       run.cost < 0 ||
       !isDate(run.createdAt) ||
-      !isDate(run.updatedAt)
+      !isDate(run.updatedAt) ||
+      !(run.roomId === undefined || run.roomId === null || isId(run.roomId))
     )
       throw invalid("Run 记录无效。");
   }
@@ -224,3 +239,49 @@ export function publicRuntime(runtime) {
 export function publicAgent(agent) {
   return { ...agent };
 }
+
+export function validateRoomCreate(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("建房间请求无效。");
+  const type = body.type ?? "project";
+  if (!ROOM_TYPES.includes(type)) throw invalid("房间类型无效。");
+  if (!isText(body.name, 128)) throw invalid("房间名无效。");
+  const memberAgentIds = body.memberAgentIds ?? [];
+  if (!Array.isArray(memberAgentIds) || memberAgentIds.length > 50 || memberAgentIds.some((id) => !isId(id)))
+    throw invalid("房间成员无效。");
+  if (type === "dm" && memberAgentIds.length !== 1) throw invalid("私聊房间必须恰好绑定一个 Agent。");
+  const optInt = (v) => v === undefined || v === null || (Number.isSafeInteger(v) && v > 0);
+  if (!optInt(body.issueNumber) || !optInt(body.prNumber)) throw invalid("issue/PR 编号无效。");
+  return {
+    type,
+    name: body.name.trim(),
+    memberAgentIds: [...new Set(memberAgentIds)],
+    issueNumber: body.issueNumber ?? null,
+    prNumber: body.prNumber ?? null,
+  };
+}
+
+/** Mentions come from an explicit array and/or @agentId / @all in text. */
+export function parseMentions(text, mentions) {
+  const found = new Set();
+  if (mentions !== undefined) {
+    if (!Array.isArray(mentions) || mentions.length > 50) throw invalid("mentions 无效。");
+    for (const mention of mentions) {
+      if (mention !== "all" && !isId(mention)) throw invalid("mentions 无效。");
+      found.add(mention);
+    }
+  }
+  for (const match of String(text ?? "").matchAll(/@([a-z0-9][a-z0-9-]{7,63}|all)\b/g))
+    found.add(match[1]);
+  return [...found];
+}
+
+export function validateMessageCreate(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("发消息请求无效。");
+  if (!isText(body.text, 4000)) throw invalid("消息文本无效。");
+  const type = body.type ?? "text";
+  if (!MESSAGE_TYPES.includes(type)) throw invalid("消息类型无效。");
+  return { text: body.text.trim(), type, mentions: parseMentions(body.text, body.mentions) };
+}
+
+export function publicRoom(room) { return { ...room, memberAgentIds: [...room.memberAgentIds] }; }
+export function publicMessage(message) { return { ...message, mentions: [...(message.mentions ?? [])] }; }
