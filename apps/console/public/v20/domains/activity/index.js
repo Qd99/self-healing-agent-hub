@@ -39,7 +39,7 @@ export function renderAudit(snapshot, options = {}) {
   const toggle = (key, label) => `<button class="v-button" type="button" data-action="audit-scope" data-scope-key="${key}" aria-pressed="${scope === key}">${label}</button>`;
   const turn = (n, label, disabled) => `<button type="button" class="v-button" data-action="audit-page" data-page="${n}"${disabled ? " disabled" : ""}>${label}</button>`;
   const body = `<div data-activity-ledger>${activityScopeSummary(sources)}<div class="v-actions" role="group" aria-label="记录来源">${toggle("current", "当前项目")}${toggle("history", "归属未核验的历史")}</div>
-    <form class="v-inline" data-local="audit">${field("query", "搜索当前范围", options.auditQuery ?? "")}${submit("筛选")}</form>
+    <form class="v-inline" data-local="audit">${field("query", "搜索当前快照中的所选范围", options.auditQuery ?? "")}${submit("筛选")}</form>
     ${listTable(["时间", "类型", "级别", "关联类别"],items.map(({ cells }) => cells.map(value => text(value))),empty)}
     <nav class="v-pagination" aria-label="本地记录分页"><span>第 ${page} / ${pages} 页${ready ? " · 匹配 " + model.total + " 条" : ""}</span>
     <div class="v-actions">${turn(page - 1, "上一页", page === 1)}${turn(page + 1, "下一页", page === pages)}</div></nav></div>`;

@@ -129,3 +129,18 @@ test("default and compatible shell export control follows the same scoped visibl
    }
  }
 });
+
+test("the visible snapshot search label stays attached to its input and searches only the selected local scope",async t=>{
+ t.mock.method(globalThis,"FormData",function(form){return {entries:()=>Object.entries(form.fields)};});
+ const h=await mounted(t,[row(1),row(2,"bound","approve"),row(3,"history"),row(4,"foreign")]);
+ const label=()=>{
+   const form=body(h.html()).match(/<form\b[^>]*data-local="audit"[^>]*>([\s\S]*?)<\/form>/)?.[1];
+   assert.ok(form,"native audit search form is rendered");
+   const textLabel=form.match(/<label\b[^>]*>([^<]+)<input\b[^>]*name="query"[^>]*><\/label>/)?.[1]??"";
+   assert.ok(textLabel.includes("搜索当前快照")&&textLabel.includes("范围"),"visible label names both the current snapshot and the selected scope");
+ };
+ await h.filter("变更路由规则");assert.deepEqual([...pageTimes(h.html())],[1]);label();
+ await h.click({action:"audit-scope",scopeKey:"history"});await h.filter("变更路由规则");
+ assert.deepEqual([...pageTimes(h.html())],[3]);label();
+ assert.deepEqual(h.requests,["snapshot","autoloop"]);assert.doesNotMatch(body(h.html()),/FIXTURE-ACTOR|FIXTURE-MESSAGE/);
+});
