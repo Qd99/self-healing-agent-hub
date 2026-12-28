@@ -30,6 +30,7 @@ export default [
     files: [
       "apps/healing-hub/**/*.{js,mjs,cjs}",
       "apps/healing-worker/**/*.{js,mjs,cjs}",
+      "apps/agent-daemon/**/*.{js,mjs,cjs}",
       "packages/framework/**/*.mjs",
       "packages/contract/**/*.mjs",
       "apps/console/test/**/*.mjs",

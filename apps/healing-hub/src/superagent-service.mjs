@@ -5,8 +5,11 @@ import {
   assertRunTransition,
   invalid,
   publicAgent,
+  publicRun,
   publicRuntime,
   validateRegistration,
+  validateRunCreate,
+  validateRunReport,
   validateSuperagentState,
 } from "./superagent-model.mjs";
 
@@ -43,9 +46,41 @@ export function createSuperagentService({
       runtimes: [],
       agents: [],
       runs: [],
+      events: [],
+      eventSeq: 0,
     },
     validate: validateSuperagentState,
   });
+
+  const listeners = new Set();
+  const subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  // Append an event inside a transaction; seq is monotonic and persisted,
+  // so the event log is the source of truth and SSE is only a wakeup.
+  function appendEvent(state, type, payload) {
+    state.events ??= [];
+    state.eventSeq = (state.eventSeq ?? 0) + 1;
+    const event = { seq: state.eventSeq, type, at: iso(clock()), ...payload };
+    state.events.push(event);
+    if (state.events.length > 10000) state.events = state.events.slice(-10000);
+    return event;
+  }
+  async function transactWithEvents(fn) {
+    const appended = [];
+    const result = await store.transact((state) => {
+      const before = state.eventSeq ?? 0;
+      const out = fn(state, (type, payload) => appended.push(appendEvent(state, type, payload)));
+      if ((state.eventSeq ?? 0) === before) appended.length = 0;
+      return out;
+    });
+    for (const event of appended)
+      for (const listener of listeners) {
+        try { listener(event); } catch { /* a broken subscriber must not break writes */ }
+      }
+    return result;
+  }
 
   async function createPairingCode({ label = null } = {}, actor) {
     if (label !== null && (typeof label !== "string" || label.length > 128))
@@ -100,7 +135,7 @@ export function createSuperagentService({
       costTotal: 0,
       createdAt: iso(now),
     };
-    await store.transact((state) => {
+    await transactWithEvents((state, emit) => {
       const entry = state.pairingCodes.find((candidate) =>
         matchesHash(input.pairingCode, candidate.codeHash),
       );
@@ -111,6 +146,7 @@ export function createSuperagentService({
       entry.usedAt = iso(now);
       state.runtimes.push(runtime);
       state.agents.push(agent);
+      emit("runtime.registered", { runtimeId: runtime.id, agentId: agent.id, machineName: runtime.machineName });
       return { changed: true };
     });
     return {
@@ -163,7 +199,7 @@ export function createSuperagentService({
   async function revokeRuntime(runtimeId) {
     const now = clock();
     let revoked;
-    await store.transact((state) => {
+    await transactWithEvents((state, emit) => {
       const runtime = state.runtimes.find((candidate) => candidate.id === runtimeId);
       if (!runtime)
         throw new HealingError(404, "RUNTIME_NOT_FOUND", "Runtime 不存在。");
@@ -183,14 +219,112 @@ export function createSuperagentService({
             run.updatedAt = iso(now);
           }
       }
+      emit("runtime.revoked", { runtimeId });
       revoked = publicRuntime(runtime);
       return { changed: true };
     });
     return { runtime: revoked };
   }
 
+  async function createRun(body, actor) {
+    const input = validateRunCreate(body);
+    const now = clock();
+    const run = {
+      id: randomUUID(),
+      agentId: input.agentId,
+      task: input.task,
+      status: "queued",
+      cost: 0,
+      progress: null,
+      createdBy: actor ?? null,
+      createdAt: iso(now),
+      updatedAt: iso(now),
+    };
+    await transactWithEvents((state, emit) => {
+      const agent = state.agents.find((candidate) => candidate.id === input.agentId);
+      if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
+      if (agent.status === "offline")
+        throw new HealingError(409, "AGENT_OFFLINE", "Agent 离线，不能派活。");
+      state.runs.push(run);
+      emit("run.created", { runId: run.id, agentId: run.agentId, task: run.task });
+      return { changed: true };
+    });
+    return { run: publicRun(run) };
+  }
+
+  async function listRuns() {
+    const state = await store.read();
+    return { runs: state.runs.map(publicRun) };
+  }
+
+  /** Daemon pulls queued runs for its agents; queued -> dispatched. */
+  async function claimRuns(credential) {
+    const runtime = await authenticateNode(credential);
+    const claimed = [];
+    await transactWithEvents((state, emit) => {
+      const agentIds = new Set(
+        state.agents.filter((a) => a.runtimeId === runtime.id).map((a) => a.id),
+      );
+      for (const run of state.runs) {
+        if (!agentIds.has(run.agentId) || run.status !== "queued") continue;
+        run.status = assertRunTransition(run.status, "dispatched");
+        run.updatedAt = iso(clock());
+        claimed.push(publicRun(run));
+        emit("run.status", { runId: run.id, agentId: run.agentId, status: run.status });
+      }
+      return { changed: claimed.length > 0 };
+    });
+    return { runs: claimed };
+  }
+
+  /** Daemon reports progress / status for a run it owns. */
+  async function reportRun(credential, runId, body) {
+    const runtime = await authenticateNode(credential);
+    const input = validateRunReport(body ?? {});
+    let updated;
+    await transactWithEvents((state, emit) => {
+      const run = state.runs.find((candidate) => candidate.id === runId);
+      const agent = run && state.agents.find((a) => a.id === run.agentId);
+      if (!run || !agent || agent.runtimeId !== runtime.id)
+        throw new HealingError(404, "RUN_NOT_FOUND", "Run 不存在或不属于该节点。");
+      if (input.status && input.status !== run.status) {
+        run.status = assertRunTransition(run.status, input.status);
+        emit("run.status", { runId: run.id, agentId: run.agentId, status: run.status });
+        if (run.status === "waiting_approval")
+          emit("approval.requested", { runId: run.id, agentId: run.agentId });
+        agent.status = ["running", "waiting_approval"].includes(run.status)
+          ? "running"
+          : run.status === "blocked"
+            ? "blocked"
+            : "online";
+        emit("agent.status", { agentId: agent.id, status: agent.status });
+      }
+      if (input.progress !== null) {
+        run.progress = input.progress;
+        emit("run.progress", { runId: run.id, agentId: run.agentId, progress: input.progress });
+      }
+      if (input.cost !== undefined) run.cost = input.cost;
+      run.updatedAt = iso(clock());
+      updated = publicRun(run);
+      return { changed: true };
+    });
+    return { run: updated };
+  }
+
+  async function listEvents(since = 0, limit = 500) {
+    const state = await store.read();
+    const events = (state.events ?? []).filter((event) => event.seq > since);
+    return { events: events.slice(0, limit), lastSeq: state.eventSeq ?? 0 };
+  }
+
   return {
     createPairingCode,
+    createRun,
+    listRuns,
+    claimRuns,
+    reportRun,
+    listEvents,
+    subscribe,
     registerRuntime,
     authenticateNode,
     heartbeat,

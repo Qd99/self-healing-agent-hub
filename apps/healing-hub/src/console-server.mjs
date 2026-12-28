@@ -148,6 +148,19 @@ export function createConsoleServer({
         return;
       }
       if(await advancedRoutes.machine(route,request,response))return;
+      const superagentNodeReport = /^\/superagent\/node\/runs\/([a-z0-9-]{8,64})\/report$/.exec(route);
+      if (route === "/superagent/node/claim" || superagentNodeReport) {
+        requireMethod(request, "POST");
+        const body = await readBody(request);
+        json(
+          response,
+          200,
+          superagentNodeReport
+            ? await superagent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
+            : await superagent.claimRuns(body?.nodeCredential),
+        );
+        return;
+      }
       if (route === "/superagent/register" || route === "/superagent/heartbeat") {
         requireMethod(request, "POST");
         const body = await readBody(request);
@@ -237,6 +250,50 @@ export function createConsoleServer({
         auth.assertWrite(request, identity);
         request.resume();
         json(response, 200, await superagent.revokeRuntime(superagentRevoke[1]));
+        return;
+      }
+      if (route === "/superagent/runs") {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.createRun(await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.listRuns());
+        }
+        return;
+      }
+      if (route === "/superagent/events") {
+        requireMethod(request, "GET");
+        request.resume();
+        const since = Number(new URL(request.url, "http://localhost").searchParams.get("since") ?? 0) || 0;
+        json(response, 200, await superagent.listEvents(since));
+        return;
+      }
+      if (route === "/superagent/events/stream") {
+        requireMethod(request, "GET");
+        request.resume();
+        // SSE over the existing Node http server: no new dependency, and
+        // Last-Event-ID/since replay makes reconnect lossless because the
+        // persisted event log (seq) is the source of truth.
+        const params = new URL(request.url, "http://localhost").searchParams;
+        const since = Number(request.headers["last-event-id"] ?? params.get("since") ?? 0) || 0;
+        response.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-store",
+          Connection: "keep-alive",
+        });
+        const send = (event) =>
+          response.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        let lastSent = since;
+        const unsubscribe = superagent.subscribe((event) => {
+          if (event.seq > lastSent) { lastSent = event.seq; send(event); }
+        });
+        const replay = await superagent.listEvents(since, 10000);
+        for (const event of replay.events)
+          if (event.seq > lastSent) { lastSent = event.seq; send(event); }
+        const ping = setInterval(() => response.write(": ping\n\n"), 25000);
+        response.on("close", () => { clearInterval(ping); unsubscribe(); });
         return;
       }
       if (route === "/monitoring/findings") {

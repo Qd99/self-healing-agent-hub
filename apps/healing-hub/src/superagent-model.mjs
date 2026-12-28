@@ -31,6 +31,16 @@ export const RUN_TRANSITIONS = Object.freeze({
   cancelled: Object.freeze([]),
 });
 
+export const EVENT_TYPES = Object.freeze([
+  "runtime.registered",
+  "runtime.revoked",
+  "agent.status",
+  "run.created",
+  "run.status",
+  "run.progress",
+  "approval.requested",
+]);
+
 export const invalid = (message) =>
   new HealingError(400, "INVALID_SUPERAGENT", message);
 
@@ -120,7 +130,9 @@ export function validateSuperagentState(state) {
     !Array.isArray(state.agents) ||
     state.agents.length > 200 ||
     !Array.isArray(state.runs) ||
-    state.runs.length > 5000
+    state.runs.length > 5000 ||
+    !(state.events === undefined || (Array.isArray(state.events) && state.events.length <= 10000)) ||
+    !(state.eventSeq === undefined || (Number.isSafeInteger(state.eventSeq) && state.eventSeq >= 0))
   )
     throw invalid("SuperAgent 持久状态无效。");
   for (const code of state.pairingCodes) {
@@ -180,6 +192,27 @@ export function validateSuperagentState(state) {
     )
       throw invalid("Run 记录无效。");
   }
+}
+
+export function validateRunCreate(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("派活请求无效。");
+  if (!isId(body.agentId)) throw invalid("agentId 无效。");
+  if (!isText(body.task, 2000)) throw invalid("任务描述无效。");
+  return { agentId: body.agentId, task: body.task.trim() };
+}
+
+export function validateRunReport(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("进展上报无效。");
+  if (body.status !== undefined && !RUN_STATUSES.includes(body.status))
+    throw invalid("Run 状态无效。");
+  if (!isOptionalText(body.progress, 2000)) throw invalid("进展文本无效。");
+  if (body.cost !== undefined && (typeof body.cost !== "number" || !Number.isFinite(body.cost) || body.cost < 0))
+    throw invalid("成本无效。");
+  return { status: body.status, progress: body.progress ?? null, cost: body.cost };
+}
+
+export function publicRun(run) {
+  return { ...run };
 }
 
 /** Public view: never expose credential or pairing-code hashes. */
