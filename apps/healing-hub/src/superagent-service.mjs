@@ -13,6 +13,9 @@ import {
   publicRun,
   publicRuntime,
   validateMessageCreate,
+  validatePlanCreate,
+  validatePlanNodePatch,
+  publicPlan,
   validateRoomCreate,
   validateRegistration,
   validateRunCreate,
@@ -92,6 +95,7 @@ export function createSuperagentService({
       rooms: [],
       messages: [],
       modelConfigs: [],
+      plans: [],
     },
     validate: validateSuperagentState,
   });
@@ -182,7 +186,7 @@ export function createSuperagentService({
         `今日已用 ${dailySpend(state, agent.id)}，加上预估 ${estimate} 超过每日预算 ${config.budgetDaily}，拒绝派活。`);
     return config;
   }
-  function createRunInState(state, emit, { agentId, task, roomId = null, actor = null, estimatedCost = null }) {
+  function createRunInState(state, emit, { agentId, task, roomId = null, actor = null, estimatedCost = null, planId = null, nodeKey = null }) {
     const agent = state.agents.find((c) => c.id === agentId);
     if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
     if (agent.status === "offline") throw new HealingError(409, "AGENT_OFFLINE", "Agent 离线，不能派活。");
@@ -190,7 +194,7 @@ export function createSuperagentService({
     const now = clock();
     const run = { id: randomUUID(), agentId, task, roomId, status: "queued", cost: 0,
       estimatedCost, provider: config?.provider ?? null, model: config?.model ?? null,
-      progress: null, createdBy: actor, createdAt: iso(now), updatedAt: iso(now) };
+      progress: null, planId, nodeKey, createdBy: actor, createdAt: iso(now), updatedAt: iso(now) };
     state.runs.push(run);
     emit("run.created", { runId: run.id, agentId, task, roomId });
     return run;
@@ -198,6 +202,223 @@ export function createSuperagentService({
   function broadcastRun(state, emit, run, type, text) {
     if (!run.roomId) return;
     appendMessage(state, emit, { roomId: run.roomId, type, sender: "system", text, runId: run.id });
+  }
+
+
+  // Coordinator plans (HUB-SUPER-005). Assignment is scored and explained;
+  // gated nodes (merge/promote/deploy) never auto-run, they only request
+  // approval in the room. The coordinator never widens any permission.
+  function ensurePlans(state) { state.plans ??= []; }
+  function agentCapabilities(state, agent) {
+    const runtime = state.runtimes.find((r) => r.id === agent.runtimeId);
+    const caps = new Set();
+    for (const list of Object.values(runtime?.capabilities ?? {}))
+      for (const v of list) caps.add(v.toLowerCase());
+    for (const cli of runtime?.clis ?? []) caps.add(cli.name.toLowerCase());
+    return caps;
+  }
+  function scoreAgent(state, agent, node) {
+    if (agent.status === "offline") return null;
+    const config = modelConfigOf(state, agent.id);
+    if (config?.keyStatus === "revoked") return null;
+    const estimate = node.estimatedCost ?? 0;
+    if (config?.budgetPerRun !== null && config?.budgetPerRun !== undefined && estimate > config.budgetPerRun)
+      return null;
+    if (config?.budgetDaily !== null && config?.budgetDaily !== undefined &&
+        dailySpend(state, agent.id) + estimate > config.budgetDaily)
+      return null;
+    const caps = agentCapabilities(state, agent);
+    const required = node.requiredCapabilities.map((v) => v.toLowerCase());
+    const matched = required.filter((v) => caps.has(v));
+    if (required.length > 0 && matched.length < required.length) return null;
+    const capabilityScore = required.length ? 50 : 25;
+    const statusScore = agent.status === "online" ? 20 : agent.status === "running" ? 10 : 0;
+    let budgetScore = 10;
+    if (config?.budgetDaily) {
+      const remaining = Math.max(0, config.budgetDaily - dailySpend(state, agent.id));
+      budgetScore = Math.round(20 * Math.min(1, remaining / config.budgetDaily));
+    }
+    const load = state.runs.filter((r) => r.agentId === agent.id &&
+      ["queued", "dispatched", "running", "waiting_approval"].includes(r.status)).length;
+    const loadScore = Math.max(0, 10 - load * 5);
+    const score = capabilityScore + statusScore + budgetScore + loadScore;
+    const reason = `能力匹配 ${matched.length}/${required.length}、状态 ${agent.status}、预算余量分 ${budgetScore}、负载 ${load}，总分 ${score}`;
+    return { agent, score, reason };
+  }
+  function assignNode(state, node) {
+    if (node.agentId) {
+      const agent = state.agents.find((a) => a.id === node.agentId);
+      if (!agent || agent.status === "offline")
+        return { ok: false, reason: "指定 Agent 不在线" };
+      const scored = scoreAgent(state, agent, { ...node, requiredCapabilities: [] });
+      if (!scored) return { ok: false, reason: "指定 Agent 预算不足或 Key 已撤销" };
+      return { ok: true, agent, reason: `人工指定；${scored.reason}` };
+    }
+    const ranked = state.agents
+      .map((agent) => scoreAgent(state, agent, node))
+      .filter(Boolean)
+      .sort((a, b) => b.score - a.score);
+    if (!ranked.length)
+      return { ok: false, reason: "无可用 Agent（能力不匹配/离线/预算不足/Key 撤销）" };
+    return { ok: true, agent: ranked[0].agent, reason: ranked[0].reason };
+  }
+  function planSummaryText(state, plan) {
+    const lines = plan.nodes.map((node) => {
+      const run = state.runs.find((r) => r.id === node.runId);
+      const agent = state.agents.find((a) => a.id === node.agentId);
+      return `- ${node.title}：${node.status}${agent ? `（${agent.name}）` : ""}` +
+        `${run ? ` 成本 ${run.cost}` : ""}${node.result ? ` ${node.result}` : ""}`;
+    });
+    return `计划「${plan.goal}」${plan.status === "completed" ? "已完成" : "阻塞"}：\n${lines.join("\n")}`;
+  }
+  function settlePlan(state, emit, plan) {
+    const allDone = plan.nodes.every((n) => n.status === "completed");
+    const anyBlocked = plan.nodes.some((n) => ["blocked", "failed", "unassigned", "waiting_approval"].includes(n.status));
+    const anyActive = plan.nodes.some((n) => ["dispatched", "running"].includes(n.status));
+    const next = allDone ? "completed" : anyBlocked && !anyActive ? "blocked" : "active";
+    if (next !== plan.status) {
+      plan.status = next;
+      plan.updatedAt = iso(clock());
+      if (next === "completed" || next === "blocked") {
+        emit(next === "completed" ? "plan.completed" : "plan.blocked", { planId: plan.id, goal: plan.goal });
+        appendMessage(state, emit, { roomId: plan.roomId, type: "conclusion", sender: "system",
+          text: planSummaryText(state, plan) });
+      }
+    }
+  }
+  function advancePlan(state, emit, plan) {
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const node of plan.nodes) {
+        if (!["pending", "unassigned"].includes(node.status)) continue;
+        const depsDone = node.dependsOn.every((key) =>
+          plan.nodes.find((n) => n.key === key)?.status === "completed");
+        if (!depsDone) continue;
+        if (node.gated) {
+          node.status = "waiting_approval";
+          node.decisionReason = "门禁节点（合并/晋级/部署）不自动执行，等待总控审批";
+          emit("approval.requested", { planId: plan.id, nodeKey: node.key });
+          appendMessage(state, emit, { roomId: plan.roomId, type: "approval", sender: "system",
+            text: `审批请求：计划「${plan.goal}」节点「${node.title}」需总控确认后人工执行` });
+          progressed = true;
+          continue;
+        }
+        const assigned = assignNode(state, node);
+        if (!assigned.ok) {
+          if (node.status !== "unassigned" || node.decisionReason !== assigned.reason) {
+            node.status = "unassigned";
+            node.decisionReason = assigned.reason;
+            emit("plan.node", { planId: plan.id, nodeKey: node.key, status: node.status, reason: assigned.reason });
+            appendMessage(state, emit, { roomId: plan.roomId, type: "system", sender: "system",
+              text: `子任务「${node.title}」暂未指派：${assigned.reason}` });
+          }
+          continue;
+        }
+        node.agentId = assigned.agent.id;
+        node.decisionReason = assigned.reason;
+        try {
+          const run = createRunInState(state, emit, { agentId: assigned.agent.id, task: node.title,
+            roomId: plan.roomId, actor: "coordinator", estimatedCost: node.estimatedCost,
+            planId: plan.id, nodeKey: node.key });
+          node.runId = run.id;
+          node.status = "dispatched";
+          emit("plan.node", { planId: plan.id, nodeKey: node.key, status: node.status,
+            agentId: assigned.agent.id, runId: run.id, reason: assigned.reason });
+          appendMessage(state, emit, { roomId: plan.roomId, type: "dispatch", sender: "system",
+            text: `协调者派活：${node.title} -> ${assigned.agent.name}（${assigned.reason}）`, runId: run.id });
+          progressed = true;
+        } catch (error) {
+          node.status = "unassigned";
+          node.decisionReason = error.message;
+          emit("plan.node", { planId: plan.id, nodeKey: node.key, status: node.status, reason: error.message });
+        }
+      }
+    }
+    settlePlan(state, emit, plan);
+  }
+  function syncPlanFromRun(state, emit, run) {
+    if (!run.planId) return;
+    ensurePlans(state);
+    const plan = state.plans.find((p) => p.id === run.planId);
+    const node = plan?.nodes.find((n) => n.key === run.nodeKey);
+    if (!plan || !node) return;
+    const map = { running: "running", waiting_approval: "waiting_approval", blocked: "blocked",
+      completed: "completed", failed: "failed", cancelled: "blocked" };
+    if (map[run.status]) {
+      node.status = map[run.status];
+      if (run.progress) node.result = run.progress;
+      node.updatedAt = iso(clock());
+      emit("plan.node", { planId: plan.id, nodeKey: node.key, status: node.status, runId: run.id });
+    }
+    if (run.status === "completed") advancePlan(state, emit, plan);
+    else settlePlan(state, emit, plan);
+  }
+
+  async function createPlan(body, actor) {
+    const input = validatePlanCreate(body);
+    let plan;
+    await transactWithEvents((state, emit) => {
+      ensurePlans(state); ensureRooms(state);
+      for (const node of input.nodes)
+        if (node.agentId && !state.agents.some((a) => a.id === node.agentId))
+          throw new HealingError(404, "AGENT_NOT_FOUND", "指派 Agent 不存在。");
+      const room = input.roomId
+        ? state.rooms.find((r) => r.id === input.roomId)
+        : ensureDefaultRoom(state, emit);
+      if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+      const now = iso(clock());
+      plan = { id: randomUUID(), goal: input.goal, roomId: room.id, status: "active",
+        createdBy: actor ?? null, createdAt: now, updatedAt: now,
+        nodes: input.nodes.map((node) => ({ ...node, status: "pending", runId: null,
+          decisionReason: null, result: null, updatedAt: now })) };
+      state.plans.push(plan);
+      emit("plan.created", { planId: plan.id, goal: plan.goal, nodeCount: plan.nodes.length });
+      appendMessage(state, emit, { roomId: room.id, type: "dispatch", sender: "system",
+        text: `协调者创建计划「${plan.goal}」，共 ${plan.nodes.length} 个子任务` });
+      advancePlan(state, emit, plan);
+      return { changed: true };
+    });
+    return { plan: publicPlan(plan) };
+  }
+  async function listPlans() {
+    const state = await store.read();
+    return { plans: (state.plans ?? []).map(publicPlan) };
+  }
+  async function getPlan(planId) {
+    const state = await store.read();
+    const plan = (state.plans ?? []).find((p) => p.id === planId);
+    if (!plan) throw new HealingError(404, "PLAN_NOT_FOUND", "计划不存在。");
+    const done = plan.nodes.filter((n) => n.status === "completed").length;
+    return { plan: publicPlan(plan), progress: { done, total: plan.nodes.length } };
+  }
+  async function patchPlanNode(planId, nodeKey, body, actor) {
+    const input = validatePlanNodePatch(body);
+    let plan;
+    await transactWithEvents((state, emit) => {
+      ensurePlans(state);
+      plan = state.plans.find((p) => p.id === planId);
+      if (!plan) throw new HealingError(404, "PLAN_NOT_FOUND", "计划不存在。");
+      const node = plan.nodes.find((n) => n.key === nodeKey);
+      if (!node) throw new HealingError(404, "PLAN_NODE_NOT_FOUND", "计划节点不存在。");
+      if (node.status === "completed")
+        throw new HealingError(409, "PLAN_NODE_DONE", "已完成节点不能改派或重试。");
+      if (input.action === "reassign") {
+        if (!state.agents.some((a) => a.id === input.agentId))
+          throw new HealingError(404, "AGENT_NOT_FOUND", "改派 Agent 不存在。");
+        node.agentId = input.agentId;
+      }
+      node.status = "pending";
+      node.runId = null;
+      node.result = null;
+      node.decisionReason = `${input.action === "retry" ? "人工重试" : "人工改派"}（${actor ?? "user"}）`;
+      node.updatedAt = iso(clock());
+      plan.status = "active";
+      emit("plan.node", { planId: plan.id, nodeKey, status: node.status, action: input.action });
+      advancePlan(state, emit, plan);
+      return { changed: true };
+    });
+    return { plan: publicPlan(plan) };
   }
 
   async function createPairingCode({ label = null } = {}, actor) {
@@ -432,6 +653,7 @@ export function createSuperagentService({
           .reduce((sum, r) => sum + r.cost, 0);
       }
       run.updatedAt = iso(clock());
+      syncPlanFromRun(state, emit, run);
       updated = publicRun(run);
       return { changed: true };
     });
@@ -654,6 +876,10 @@ export function createSuperagentService({
     reportRun,
     listEvents,
     createRoom,
+    createPlan,
+    listPlans,
+    getPlan,
+    patchPlanNode,
     listRooms,
     listMessages,
     postMessage,
