@@ -474,9 +474,7 @@ body.nav-overlay-open {
     padding: 0 9px;
     font-size: 11px;
   }
-  .page-heading > .row .ui-button[data-action="refresh"] {
-    display: none;
-  }
+  :root[data-view="tasks"] .page-heading { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
@@ -484,6 +482,11 @@ body.nav-overlay-open {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* Keep the original snapshot refresh action reachable alongside create/import. */
+:is([data-view="overview"], [data-view="tasks"]) .page-heading > .row .btn[data-action="refresh"] {
+  display: inline-flex;
 }
 
 /* Prototype sidebar: grouped labels and a project switcher card. */

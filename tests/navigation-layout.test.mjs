@@ -214,6 +214,24 @@ if (process.env.NAV_BROWSER) {
       await afterLayout();
       assert.ok(await active.evaluate(hitTest));
     });
+    await t.test("mobile report controls and task actions remain reachable", async () => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto(`${origin}/healing/?demo=1#overview`);
+      await page.locator("#report-open").click();
+      const pause = page.locator("#report-pause");
+      await pause.click();
+      assert.equal(await pause.innerText(), "恢复刷新");
+      await pause.click();
+      assert.equal(await pause.innerText(), "暂停刷新");
+      await page.locator("#report-close").click();
+      await page.locator("#report-open").waitFor();
+      await page.locator('[data-nav="tasks"]').click();
+      for (const action of ["refresh", "ci-import-open", "new-task"]) {
+        const button = page.locator(`.page-heading [data-action="${action}"]`);
+        assert.ok(await button.isVisible(), action);
+        assert.ok(await button.evaluate(hitTest), action);
+      }
+    });
     assert.deepEqual(errors, []);
   });
 }
