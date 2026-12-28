@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { renderRequirements } from "../apps/console/public/workbench-requirements.js";
+import {
+  initialWorkbench,
+  workbenchScope,
+} from "../apps/console/public/workbench-model.js";
+import {
+  appendWorkbenchRecord,
+  listWorkbenchRecords,
+} from "../apps/healing-hub/src/workbench-records.mjs";
+
+const project = {
+  id: "fixture",
+  repo: "fixture/requirements",
+  defaultBranch: "main",
+};
+const item = {
+  number: 7,
+  kind: "issue",
+  title: "Fixture requirement",
+  body: "criteria",
+  state: "open",
+  bodyTruncated: false,
+  bodyRedacted: false,
+  contractHash: "b".repeat(64),
+  baselineSha: "a".repeat(40),
+  labels: ["CI/passed"],
+};
+const binding = {
+  projectId: project.id,
+  repo: project.repo,
+  issueNumber: item.number,
+};
+const observed = {
+  source: "github",
+  sync: { sourceInstanceId: "github:" + project.repo },
+};
+
+function workspace(row = item) {
+  const state = {
+    view: "requirements",
+    mode: "live",
+    snapshot: { project, capabilities: { approve: true } },
+  };
+  const w = {
+    ...initialWorkbench(state.view),
+    scope: workbenchScope(state),
+    selected: "7",
+    data: { ...observed, items: [row], page: 1, hasMore: false },
+    detail: { ...observed, item: row, comments: [], page: 1 },
+  };
+  return { state, w, html: () => renderRequirements(state, w) };
+}
+
+test("the issue reader distinguishes a closed issue from a merged pull and never dispatches from labels", () => {
+  const { html } = workspace({ ...item, state: "closed" });
+  const content = html();
+  assert.match(content, /需求流转/);
+  assert.match(content, /Issue 已关闭/);
+  assert.match(content, /PR 合并未核验/);
+  assert.match(content, /批准并派活/);
+  assert.doesNotMatch(content, /data-stage="approved" aria-current="step"/);
+});
+
+test("local negative decisions enforce project identity, version and immutable source binding", () => {
+  const payload = {
+    issueNumber: 7,
+    contractHash: item.contractHash,
+    baselineSha: item.baselineSha,
+    decision: "return",
+    note: "请明确验收范围",
+  };
+  const state = { workbenchRecords: [] };
+  const body = {
+    kind: "requirement-decision",
+    projectId: project.id,
+    repo: project.repo,
+    expectedVersion: 0,
+    payload,
+  };
+  const save = (request) =>
+    appendWorkbenchRecord(
+      state,
+      project,
+      request,
+      "fixture-operator",
+      "2026-01-01T00:00:00Z",
+    );
+  assert.throws(() => save({ ...body, projectId: "different" }));
+  const first = save(body);
+  assert.equal(first.value.record.version, 1);
+  assert.equal(save(body).changed, false);
+  assert.throws(() =>
+    save({ ...body, payload: { ...payload, decision: "reject" } }),
+  );
+  assert.throws(() =>
+    save({ ...body, payload: { ...payload, decision: "approve" } }),
+  );
+  const next = save({
+    ...body,
+    expectedVersion: 1,
+    payload: { ...payload, decision: "reject" },
+  });
+  assert.equal(next.value.record.version, 2);
+  assert.equal(save(body).value.record.version, 1);
+  assert.equal(state.workbenchRecords.length, 2);
+  assert.throws(() =>
+    appendWorkbenchRecord(
+      state,
+      project,
+      body,
+      "other-operator",
+      "2026-01-02T00:00:00Z",
+    ),
+  );
+  assert.equal(
+    listWorkbenchRecords(
+      state.workbenchRecords,
+      { ...project, id: "other" },
+      { kind: body.kind, issueNumber: 7 },
+    ).total,
+    0,
+  );
+});
+
+test("project-bound task threads show the real run, PR reference and independent closure states", () => {
+  const thread = {
+    id: "room-fixture",
+    name: "需求线程",
+    prNumber: 12,
+    runs: [
+      {
+        id: "run-fixture",
+        agentName: "Studio",
+        status: "running",
+        progress: "已验证部分用例",
+      },
+    ],
+  };
+  const row = {
+    ...item,
+    activity: { ...binding, threads: [thread] },
+    requirementDecision: null,
+  };
+  const { html, w } = workspace(row);
+  assert.match(html(), /data-stage="development" aria-current="step"/);
+  assert.match(html(), /实时进展日志/);
+  assert.match(html(), /aria-label="执行 Agent：Studio"/);
+  w.relatedPull = {
+    issue: 7,
+    number: 12,
+    item: {
+      kind: "pr",
+      number: 12,
+      draft: false,
+      state: "open",
+      merged: false,
+      headSha: "a".repeat(40),
+      checksState: "ready",
+      checks: [
+        { name: "Fixture CI", status: "completed", conclusion: "success" },
+      ],
+    },
+  };
+  assert.match(html(), /data-stage="pr" aria-current="step"/);
+  assert.match(html(), /Issue 开放 · PR 未合并/);
+  assert.doesNotMatch(html(), /data-stage="closed" aria-current/);
+  w.relatedPull.item.merged = true;
+  w.relatedPull.item.state = "closed";
+  assert.match(html(), /data-stage="closed" aria-current="step"/);
+  assert.match(html(), /Issue 开放 · PR 已合并/);
+  row.activity = { ...row.activity, projectId: "different" };
+  assert.doesNotMatch(html(), /Studio|run-fixture|读取 PR 与 CI/);
+});
+
+test("the authenticated HTTP routes bind decisions to current content and project, without writing upstream", async (t) => {
+  const { createRequirementHub } =
+    await import("./helpers/requirement-lifecycle.mjs");
+  const { requestApi, issue, project } = await createRequirementHub(t);
+  const read = () => requestApi("workbench/github-issue?number=7");
+  const before = (await read()).item;
+  const body = {
+    kind: "requirement-decision",
+    projectId: project.id,
+    repo: project.repo,
+    expectedVersion: 0,
+    payload: {
+      issueNumber: 7,
+      contractHash: before.contractHash,
+      baselineSha: before.baselineSha,
+      decision: "return",
+      note: "补充保留期限",
+    },
+  };
+  await assert.rejects(
+    requestApi("workbench/records", { ...body, projectId: "external" }),
+    { status: 409 },
+  );
+  assert.equal(
+    (await requestApi("workbench/records", body)).record.payload.decision,
+    "return",
+  );
+  assert.equal((await requestApi("workbench/records", body)).duplicate, true);
+  assert.equal((await read()).item.requirementDecision.version, 1);
+  issue.body = "范围已更新";
+  assert.equal((await read()).item.requirementDecision, null);
+  await assert.rejects(requestApi("workbench/records", body), { status: 409 });
+  const room = (
+    await requestApi("superagent/rooms", {
+      type: "task",
+      name: "核对日志",
+      issueNumber: 7,
+      prNumber: 12,
+    })
+  ).room;
+  assert.equal((await read()).item.activity.threads[0].id, room.id);
+  const pr = (await requestApi("workbench/github-pr?number=12")).item;
+  assert.equal(pr.merged, false);
+  assert.equal(pr.checks[0].conclusion, "success");
+  issue.state = "closed";
+  assert.equal((await read()).item.state, "closed");
+  assert.equal(pr.merged, false);
+});
+
+test("legacy, foreign, or untrusted issue bindings never supply a task room", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createSuperagentService } =
+    await import("../apps/healing-hub/src/superagent-service.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "hub-approval-scope-"));
+  const service = createSuperagentService({ dataDir });
+  t.after(async () => {
+    await service.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const input = {
+    type: "task",
+    name: "Scope fixture",
+    issueNumber: 7,
+    requirementProject: project,
+  };
+  await service.createRoom(input, "operator");
+  await service.createRoom(input, "operator", {
+    ...project,
+    id: "other-project",
+  });
+  await service.createRoom(input, "operator", {
+    ...project,
+    repo: "fixture/other",
+  });
+  const { room } = await service.createRoom(input, "operator", project);
+  const activity = await service.requirementActivity(project, [7, 8]);
+  assert.deepEqual(
+    activity.get(7).threads.map((t) => t.id),
+    [room.id],
+  );
+  assert.equal(activity.get(8).threads.length, 0);
+  assert.ok(
+    (await service.listRooms()).rooms.every(
+      (r) => !Object.hasOwn(r, "requirementProject"),
+    ),
+  );
+});

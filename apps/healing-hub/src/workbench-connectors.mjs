@@ -345,7 +345,8 @@ export function createWorkbenchConnectors({
         baselineSha,
         ...(kind === "pr"
           ? {
-              draft: x.draft === true,
+              draft: typeof x.draft === "boolean" ? x.draft : null,
+              merged: typeof x.merged === "boolean" ? x.merged : null,
               headSha: sha(x.head?.sha) ? x.head.sha.toLowerCase() : null,
               baseRef: clean(x.base?.ref, 200),
             }

@@ -17,6 +17,7 @@ import {
   uiStatus,
 } from "./workbench-view-kit.js";
 import { assessReviews, renderCoverage } from "./v20/domains/approvals/index.js";
+import { issueListMeta, renderLifecycle } from "./requirement-lifecycle.js";
 import { icon } from "./icons.js";
 import { renderDocumentMarkdown } from "./workbench-markdown.js";
 import {
@@ -155,7 +156,7 @@ function matches(row, query) {
   );
 }
 
-function renderList(w, pr, controls) {
+function renderList(w, pr, controls, project) {
   const rows = w.data?.items || [];
   const shown = rows.filter((row) => matches(row, w.query));
   const page = w.data?.page ?? w.page;
@@ -164,7 +165,7 @@ function renderList(w, pr, controls) {
       shown
         .map((row) => {
           const selected = Number(w.selected) === row.number;
-          return `<button type="button" class="rw-row" id="rw-result-${e(row.number)}" data-action="wb-select" data-id="${e(row.number)}" aria-pressed="${selected}"><span class="rw-row-number mono">#${e(row.number)}${row.headRef ? ` · ${e(row.headRef)}` : ""}</span><strong>${e(row.title)}</strong><span class="rw-row-meta">${status(row.draft ? "Draft" : row.state)}<span>${icon("MessageCircle", 13)}${e(row.comments ?? "—")}</span></span></button>`;
+          return `<button type="button" class="rw-row" id="rw-result-${e(row.number)}" data-action="wb-select" data-id="${e(row.number)}" aria-pressed="${selected}"><span class="rw-row-number mono">#${e(row.number)}${row.headRef ? ` · ${e(row.headRef)}` : ""}</span><strong>${e(row.title)}</strong><span class="rw-row-meta">${status(row.draft ? "Draft" : row.state)}${pr ? "" : issueListMeta(row, project)}<span>${icon("MessageCircle", 13)}${e(row.comments ?? "—")}</span></span></button>`;
         })
         .join("") ||
       (w.data
@@ -177,6 +178,13 @@ function renderList(w, pr, controls) {
         : empty(w.loading ? "正在读取 GitHub" : "尚未读取列表"))
     }</div>
     ${w.data ? pager(page, Boolean(w.data.hasMore && page < githubWorkspace.maxPage)) : ""}`;
+}
+
+function reviewDifferences(current) {
+  const counted = [...current.byRole.values()];
+  const verdicts = new Set(counted.map(record => record.payload.verdict));
+  const summary = verdicts.size > 1 ? "存在分歧" : counted.length === 3 ? "三岗结论一致" : "记录不足，无法核对全部结论";
+  return note(summary + (verdicts.size > 1 ? " · " + counted.map(r => label(r.payload.role) + "：" + label(r.payload.verdict)).join("；") : ""));
 }
 
 function issueReview(state, w, item) {
@@ -221,7 +229,7 @@ function issueReview(state, w, item) {
       ["仓库基线", item.baselineSha],
     ]) +
       coverage +
-      (assessment.known ? cards : "") +
+      (assessment.known ? cards + reviewDifferences(assessment.current) : "") +
       note(
         "单管理身份的角色记录不证明三位独立审查人。GitHub 标签与本地人工记录均不触发开发授权。",
       ) +
@@ -346,6 +354,11 @@ function renderReader(state, w, pr, repo) {
           "rw-original",
         )
       : "";
+  const knownReview = !pr && assessReviews({
+    detail: { state:"ready", value:w.detail }, reviewCurrent:w.reviews && {state:"ready",value:w.reviews},
+  }, {mode:"issues",number:Number(w.selected)}, state.snapshot?.project,
+    state.mode === "live" && !state.authRequired && !state.stale && !state.error && !w.loading && !w.githubReadError);
+  const lifecycle = !pr && active === "document" ? renderLifecycle(state,w,item,knownReview?.known && knownReview.current?.byRole.size > 0) : "";
   const content =
     active === "reviews"
       ? pr
@@ -358,7 +371,7 @@ function renderReader(state, w, pr, repo) {
     <h2>${e(item.title)}</h2><div class="rw-reader-meta">${e(item.author || "未知")} · ${time(item.updatedAt)}（北京时间） ${original}</div>
     ${pr ? `<div class="rw-branches"><code>${e(listItem?.headRef || "未提供")}</code>${icon("ArrowRight", 13)}<code>${e(item.baseRef || "未提供")}</code></div>` : ""}</header>
     ${tabs(sections, active, "wb-requirement-section", "阅读内容", "rw-reader-tabs")}
-    <div class="rw-reader-body" id="rw-reader-body" role="region" aria-label="阅读内容" tabindex="0" data-requirement-scroll="${e(requirementPaneKey(w, "reader", item.number, active))}">${content}</div>`;
+    <div class="rw-reader-body" id="rw-reader-body" role="region" aria-label="阅读内容" tabindex="0" data-requirement-scroll="${e(requirementPaneKey(w, "reader", item.number, active))}">${lifecycle}${content}</div>`;
 }
 
 export function renderRequirements(state, w) {
@@ -396,8 +409,8 @@ export function renderRequirements(state, w) {
         ? `<div class="wb-error"><span role="alert">${e(w.error)}${retryDetail ? " · 已保留当前列表。" : w.data ? " · 保留最近读取记录，不保证新鲜度。" : ""}</span>
             ${retryDetail ? button("重试详情", "wb-retry-github-detail", 'id="wb-retry-github-detail"') : ""}</div>`
         : "";
-  return `<section class="rw-workspace"><header class="rw-page-head"><div><h1>需求与审批</h1><p class="wb-meta">${e(repo || "未提供仓库")}</p></div>
+  return `<section class="rw-workspace" aria-label="完整需求工作区"><header class="rw-page-head"><div><h1>需求与审批</h1><p class="wb-meta">${e(repo || "未提供仓库")}</p></div>
     <div class="rw-page-actions">${sync.action}${repoLink(repo, "GitHub 仓库", "", "ui-button ui-button-default rw-repo-link")}${renderDiscussionToggle(w)}</div></header>
     <div class="rw-toolbar"><div class="rw-navigation">${tabs(workbenchTabs.requirements, w.tab, "wb-tab", "业务工作区")}${sync.status}</div>${pr ? `<div class="rw-pr-filters">${controls}</div>` : ""}</div>
-    ${sync.panel}${warnings}<div class="rw-surface"${w.detail && w.discussionOpen ? ' data-discussion-open="true"' : ""}><aside class="rw-rail" aria-label="记录列表">${renderList(w, pr, controls)}</aside><article class="rw-reader" aria-label="阅读区">${renderReader(state, w, pr, repo)}</article>${renderDiscussion(state, w)}</div></section>`;
+    ${sync.panel}${warnings}<div class="rw-surface"${w.detail && w.discussionOpen ? ' data-discussion-open="true"' : ""}><aside class="rw-rail" aria-label="记录列表">${renderList(w, pr, controls, state.snapshot?.project)}</aside><article class="rw-reader" aria-label="阅读区">${renderReader(state, w, pr, repo)}</article>${renderDiscussion(state, w)}</div></section>`;
 }

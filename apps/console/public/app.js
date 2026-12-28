@@ -156,6 +156,7 @@ const jenkinsController = createJenkinsWorkspaceController({
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
 const workbenchController = createWorkbenchController({
+  go,
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
@@ -543,6 +544,7 @@ function selectApproval(id, nodeId) {
   }
   const flow = getApprovalFlow(item);
   if (state.approvalTaskId !== id) state.approvalComment = "";
+  state.approvalScope = "tasks";
   state.approvalTaskId = id;
   state.approvalNodeId = nodeId || flow.currentNodeId || "";
   state.approvalTab = "flow";
@@ -818,6 +820,10 @@ document.addEventListener("click", (event) => {
   if (taskController.handleClick(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
+  if (button?.dataset.action === "approval-scope" && state.view === "approvals") {
+    state.approvalScope = button.dataset.value === "requirements" ? "requirements" : "tasks";
+    refreshWorkspace(); return;
+  }
   if (collabController.handleClick(event, button)) return;
   if (workspace97Controller.handleClick(event, button)) return;
   if (rnd98Controller.handleClick(event, button)) return;

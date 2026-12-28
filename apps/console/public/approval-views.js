@@ -1,3 +1,5 @@
+import { initialWorkbench, workbenchScope } from "./workbench-model.js";
+import { renderRequirements } from "./workbench-requirements.js";
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
 import { getApprovalFlow } from "./approvals.js";
@@ -313,6 +315,19 @@ function renderNodeInspector(entry, flow, state) {
 }
 
 export function renderApprovalPage(state) {
+  const issues = state.approvalScope === "requirements";
+  const chooser = `<div class="rw-decisions rw-approval-switch" role="group" aria-label="审批对象">
+    <button type="button" class="ui-button" data-action="approval-scope" data-value="tasks" aria-pressed="${!issues}">任务审批</button>
+    <button type="button" class="ui-button" data-action="approval-scope" data-value="requirements" aria-pressed="${issues}">需求审批</button></div>`;
+  if (issues) {
+    const w = state.workbench?.view === "requirements" && state.workbench.scope === workbenchScope(state)
+      ? state.workbench : initialWorkbench("requirements");
+    return chooser + renderRequirements(state,w);
+  }
+  return chooser + renderTaskApprovals(state);
+}
+
+function renderTaskApprovals(state) {
   const entries = approvalEntries(state);
   const annotated = entries.map((entry) => ({
     entry,

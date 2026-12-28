@@ -312,7 +312,9 @@ export function createConsoleServer({
       if (route === "/superagent/rooms") {
         if (request.method === "POST") {
           auth.assertWrite(request, identity);
-          json(response, 201, await superagent.createRoom(await readBody(request), identity.actor));
+          const body = await readBody(request);
+          const project = body.type === "task" ? (await service.snapshot()).project : null;
+          json(response, 201, await superagent.createRoom(body, identity.actor, project));
         } else {
           requireMethod(request, "GET");
           request.resume();
@@ -479,8 +481,11 @@ export function createConsoleServer({
         auth.assertWrite(request,identity);
         const body=await readBody(request);
         let binding;
-        if(body.kind==="review"){
+        if(["review", "requirement-decision"].includes(body.kind)){
           const snapshot=await service.snapshot();
+          if (body.kind === "requirement-decision" && (!snapshot.capabilities.approve ||
+              body.projectId !== snapshot.project.id || body.repo !== snapshot.project.repo))
+            throw new ConsoleError(409, "WORKBENCH_REVIEW_STALE", "项目或可用权限已变化，请刷新。");
           const current=await workbench.issue(snapshot,body.payload?.issueNumber);
           if(current.item.state!=="open"||current.item.bodyTruncated||current.item.bodyRedacted) throw new ConsoleError(409,"WORKBENCH_REVIEW_STALE","已关闭或未完整读取的需求不能追加当前评审。");
           binding={projectId:snapshot.project.id,repo:snapshot.project.repo,issueNumber:current.item.number,contractHash:current.item.contractHash,baselineSha:current.item.baselineSha};
@@ -493,7 +498,30 @@ export function createConsoleServer({
         requireMethod(request,"GET");
         request.resume();
         const params=new URL(request.url,"http://localhost").searchParams;
-        json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        const snapshot = await service.snapshot();
+        const kind = workspaceRead[1];
+        const data = await workbench.read(kind, snapshot, params);
+        if (kind === "github-issues" || kind === "github-issue") {
+          if (kind === "github-issues") data.items = data.items.map(item => ({ ...item }));
+          const items = kind === "github-issues" ? data.items : [data.item];
+          try {
+            const activity = await superagent.requirementActivity(snapshot.project, items.map(item => item.number));
+            for (const item of items) {
+              item.activity = activity.get(item.number);
+              if (kind === "github-issues") for (const thread of item.activity.threads)
+                thread.runs = thread.runs.map(({ agentName, status }) => ({ agentName, status }));
+            }
+          } catch {
+            for (const item of items) item.activity = null;
+          }
+          if (kind === "github-issue") {
+            const item = data.item;
+            const records = await service.workbenchRecords({kind:"requirement-decision",issueNumber:item.number,
+              contractHash:item.contractHash,baselineSha:item.baselineSha,pageSize:1},snapshot.project);
+            item.requirementDecision = records.items[0] ?? null;
+          }
+        }
+        json(response,200,data);
         return;
       }
       if(route==="/workbench/autoloop"){

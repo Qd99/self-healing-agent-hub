@@ -290,6 +290,7 @@ export function renderRequirements97(s) {
   const ws = s.workspace97 || {};
   const convertItem = items.find((i) => i.number === ws.convertNumber);
   return `<div class="ws97-page">
+    ${renderRequirements(s, w)}
     ${approvalEntry(s)}
     <section class="ws97-card" aria-label="需求拆解">
       <div class="ws97-card-head"><h2>需求（按优先级）</h2>
@@ -333,7 +334,5 @@ export function renderRequirements97(s) {
     </section>
     ${mobileBar([["新建需求", "ws97-requirement-new"],
       ["任务", "navigate", 'data-view="tasks"'], ["概览", "navigate", 'data-view="overview"']])}
-    <details class="ws97-details"><summary>完整需求工作区（GitHub Issue/PR、评审、编辑发布，旧视图）</summary>
-      ${renderRequirements(s, w)}</details>
   </div>`;
 }

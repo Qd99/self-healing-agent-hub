@@ -23,6 +23,7 @@ const url=v=>{let u;try{u=new URL(text(v,1500));}catch{invalid();}if(u.protocol!
 const result=v=>one(v,["pass","fail","skip","error","timeout","cancelled","unknown"]);
 export const recordKinds = [
   "review",
+  "requirement-decision",
   "case-map",
   "test-plan",
   "test-run",
@@ -170,6 +171,11 @@ export function normalizeWorkbenchPayload(kind,input){
   const p=obj(input);
   if(kind===governanceKind)return governanceDraftPayload(p);
   if(kind==="lesson")return lessonPayload(p);
+  if (kind === "requirement-decision") {
+    fields(p, ["issueNumber", "contractHash", "baselineSha", "decision", "note"]);
+    return { issueNumber: integer(p.issueNumber, 1, 1e9), contractHash: hex(p.contractHash, 64),
+      baselineSha: hex(p.baselineSha, 40), decision: one(p.decision, ["reject", "return"]), note: text(p.note, 500) };
+  }
   if(kind==="review"){
     fields(p,["issueNumber","contractHash","baselineSha","role","verdict","note"]);
     return {issueNumber:integer(p.issueNumber,1,1e9),contractHash:hex(p.contractHash,64),baselineSha:hex(p.baselineSha,40),role:one(p.role,["product","development","testing"]),verdict:one(p.verdict,["pass","changes-required","blocked"]),note:text(p.note,4000)};
@@ -226,6 +232,7 @@ export function canonicalWorkbenchPayload(kind, raw) {
 function keyFor(kind,p,key){
   if(kind===governanceKind)return governanceKey(p);
   if(kind==="lesson" && (typeof key !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(key)))invalid();
+  if(kind==="requirement-decision")return [p.issueNumber,p.contractHash,p.baselineSha].join(":");
   if(kind==="review")return [p.issueNumber,p.contractHash,p.baselineSha,p.role].join(":");
   if(kind==="case-map")return [p.productId,p.caseId,p.caseVersion].join(":");
   if(kind==="test-run")return p.runId;
@@ -308,10 +315,10 @@ function appendRecord(state, project, body, actor, at, allowedKinds) {
     "expectedVersion",
     "payload",
     "requestId",
-    ...(body.kind === "lesson" ? ["projectId", "repo"] : []),
+    ...(["lesson", "requirement-decision"].includes(body.kind) ? ["projectId", "repo"] : []),
   ]);
   if (
-    body.kind === "lesson" &&
+    ["lesson", "requirement-decision"].includes(body.kind) &&
     (!project.id ||
       !project.repo ||
       project.id !== body.projectId ||
@@ -332,7 +339,7 @@ function appendRecord(state, project, body, actor, at, allowedKinds) {
     if (expected > (previous?.version ?? 0)) conflict();
   }
   const replay =
-    kind === "lesson"
+    ["lesson", "requirement-decision"].includes(kind)
       ? records.find(
           (r) =>
             r.project === scope &&
@@ -341,7 +348,7 @@ function appendRecord(state, project, body, actor, at, allowedKinds) {
             r.version === expected + 1,
         )
       : previous;
-  if (replay?.digest === digest)
+  if (replay?.digest === digest && (kind !== "requirement-decision" || replay.actor === actor))
     return { changed: false, value: { record: replay, duplicate: true } };
   if (expected !== (previous?.version ?? 0)) conflict();
   if (kind === "lesson")

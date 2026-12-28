@@ -525,3 +525,20 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.rw-life { display:grid; gap:10px; color:var(--ink); font-size:13px; margin-bottom:14px; }
+.rw-life ol { display:flex; flex-wrap:wrap; list-style:none; gap:4px; margin:0; padding:0; }
+.rw-life li { padding:3px 8px; border:1px solid var(--line); border-radius:6px; color:var(--muted); }
+.rw-life li[aria-current="step"] { background:var(--nav-active); border-color:var(--accent); color:var(--ink); font-weight:600; }
+.rw-life section,.rw-run { min-width:0; border:1px solid var(--line); border-radius:10px; padding:10px; background:var(--surface); overflow-wrap:anywhere; }
+.rw-life h3,.rw-life p { margin:3px 0 6px; }
+.rw-life h3 { font-size:13.5px; }
+.rw-life summary { cursor:pointer; color:var(--muted); }
+.rw-decisions,.rw-issue-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.rw-owner { display:inline-grid; place-items:center; min-width:20px; height:20px; border-radius:50%; background:var(--nav-active); }
+.rw-approval-switch { margin:0 0 12px; }
+.rw-approval-switch [aria-pressed="true"] { background:var(--nav-active); }
+@media(max-width:600px) {
+  .rw-life .ui-button,.rw-approval-switch .ui-button { min-height:44px; }
+  .rw-life ol { gap:3px; }
+}

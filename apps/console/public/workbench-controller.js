@@ -2,6 +2,7 @@
 import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,isAdvanced,requirementSections } from "./workbench-model.js";
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
+import { boundActivity, decisionBinding } from "./requirement-lifecycle-model.js";
 import { checkFindings, repairBlock, repairReceipt } from "./monitoring-findings.js";
 
 function checkMonitoringResult(tab, query, data) {
@@ -30,7 +31,7 @@ function checkMonitoringResult(tab, query, data) {
   }
 }
 
-export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,now=Date.now}){
+export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,go,now=Date.now}){
   let generation=0,request;
   const projectKey=()=>workbenchScope(state);
   const usable=()=>state.mode==="live"&&Boolean(state.snapshot)&&!state.authRequired;
@@ -40,22 +41,26 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     request=undefined;
     state.workbench=null;
   }
+  const readView = () => state.view === "approvals" && state.approvalScope === "requirements" ? "requirements" : state.view;
   function ensure(){
-    if(!isWorkbench(state.view)){if(state.workbench)reset();return null;}
+    const view = readView();
+    if(!isWorkbench(view)){if(state.workbench)reset();return null;}
     const scope = projectKey();
-    if(state.workbench?.view!==state.view||state.workbench?.scope!==scope){
+    if(state.workbench?.view!==view||state.workbench?.scope!==scope){
       reset();
-      state.workbench={...initialWorkbench(state.view),scope};
+      state.workbench={...initialWorkbench(view),scope};
     }
     return state.workbench;
   }
-  const isCurrent=(w,g)=>state.workbench===w&&generation===g&&w.scope===projectKey()&&state.view===w.view&&usable();
+  const isCurrent=(w,g)=>state.workbench===w&&generation===g&&w.scope===projectKey()&&readView()===w.view&&usable();
   const freshReview=()=>({role:"product",verdict:"changes-required",note:""});
   function assertGithubSource(data) {
     if (data.sync && data.sync.sourceInstanceId !== `github:${state.snapshot.project.repo}`)
       throw Object.assign(new Error("GitHub 来源与当前项目不一致，请刷新后核对。"), { code: "GITHUB_SOURCE_CHANGED" });
   }
   function clearSelection(w){
+    w.relatedPull = null;
+    w.decisionDraft = null;
     w.closedFindingGroups = null;
     w.openFindingHistory = null;
     w.findingDraft = null;
@@ -83,6 +88,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     const w=ensure();
     if(!w||!usable())return;
     if (state.pendingAction && !(state.pendingAction === "finding-repair" && w.view === "metrics" && !w.findingDraft)) return;
+    if (!force && w.decisionDraft) return;
     if (!force && w.findingDraft && currentRepairDraft(w)) return;
     if (!force && w.view === "requirements" && w.githubPaused) return;
     const taskTrace = w.view === "trace" && w.tab === "trace";
@@ -161,6 +167,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           // Never apply an opinion drafted for the previous contract to a new one.
           if(w.reviewDraft.note)w.error="需求版本已变化，原意见未自动提交，请重新阅读。";
           w.reviewDraft=freshReview();
+          w.decisionDraft=null;w.relatedPull=null;
           w.reviews=null;
         }
         w.detail=detail;
@@ -246,7 +253,27 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       w.page=index>=0?Math.floor(index/12)+1:1;render();
     }
   }
-  const dirty=w=>Boolean(w.draft||w.reviewDraft.note||w.issueEditing&&w.editorBody!==(w.issueDraft?.body??w.detail?.item?.body));
+  const dirty=w=>Boolean(w.decisionDraft||w.draft||w.reviewDraft.note||w.issueEditing&&w.editorBody!==(w.issueDraft?.body??w.detail?.item?.body));
+  async function readRelatedPull(w, item, number) {
+    if (!Number.isSafeInteger(number) || number < 1) return;
+    const result = {issue:item.number,number,loading:true};
+    const same = () => state.workbench === w && readView() === w.view && w.scope === projectKey() &&
+      w.relatedPull === result && w.detail?.item.number === item.number && usable() &&
+      boundActivity(w.detail.item,state.snapshot.project)?.threads.some(t=>t.prNumber === number);
+    w.relatedPull = result; render();
+    try {
+      const data = await api.readWorkbench("github-pr",{number,page:1});
+      if (!same()) return;
+      if (data.source !== "github" || data.sync?.sourceInstanceId !== "github:" + state.snapshot.project.repo ||
+          data.item?.number !== number || data.item.kind !== "pr") throw Error("PR 来源与当前项目不一致。");
+      result.item = data.item;
+      result.observedAt = data.sync.observedAt;
+    } catch (error) {
+      if (!same()) return;
+      if (error.status === 401) { requireAuthentication(error); return; }
+      result.error = error.message || "PR 读取失败";
+    } finally { if (same()) { result.loading=false; render(); } }
+  }
   function handleClick(event,button){
     const action=button?.dataset?.action;
     if(action==="adv-open-workflow"&&state.view==="trace"){const w=ensure();w.tab="advanced-trace";w.advancedWorkflow=button.dataset.id;w.advancedAfter=0;w.advancedUntil=null;w.data=null;void sync(true);return true;}
@@ -254,7 +281,24 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(!action?.startsWith("wb-")||action==="wb-open-trace")return false;
     const w=ensure();if(!w||button.disabled)return true;
     event.preventDefault?.();
-    if(action==="wb-refresh"){
+    if (action === "wb-decision-open") {
+      const binding = decisionBinding(state,w);
+      if (binding && ["return","reject"].includes(button.dataset.value)) {
+        w.decisionDraft = { key:JSON.stringify(binding), action:button.dataset.value, note:"" };
+        render();
+      }
+    } else if (action === "wb-decision-cancel") {
+      w.decisionDraft = null; render();
+    } else if (action === "wb-thread-log" || action === "wb-related-pr") {
+      const item = w.detail?.item, thread = boundActivity(item,state.snapshot?.project)?.threads.find(t =>
+        action === "wb-thread-log" ? t.id === button.dataset.id : t.prNumber === Number(button.dataset.id));
+      if (usable() && !state.stale && !w.githubReadError && Number(w.selected) === item?.number && thread) {
+        if (action === "wb-thread-log" && state.collab) {
+          state.collab.selectedRoom = thread.id;
+          go("rooms");
+        } else if (action === "wb-related-pr") void readRelatedPull(w,item,thread.prNumber);
+      }
+    } else if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
     }else if(action==="wb-finding-repair" && w.tab==="findings"){
       const row = w.data?.items.find(item => item.id === button.dataset.id);
@@ -359,7 +403,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     }else if(action==="wb-detail-page"){
       w.detailPage=Math.max(1,Number(button.dataset.page)||1);render();
     }else if(action==="wb-cancel"){
-      w.draft=null;w.reviewDraft=freshReview();w.error="";render();
+      w.draft=null;w.decisionDraft=null;w.reviewDraft=freshReview();w.error="";render();
     }else if(action==="wb-new"&&recordTabs.has(w.tab)&&usable()){
       if(!dirty(w))w.draft={key:"",expectedVersion:0,text:""};
       w.error="";render();
@@ -397,6 +441,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleInput(event){
     const w=ensure();if(!w)return false;
     const id=event.target?.id,value=event.target?.value;
+    if (id === "wb-decision-note" && w.decisionDraft) { w.decisionDraft.note=String(value || "").slice(0,500); return true; }
     if (id === "wb-finding-build" && w.findingDraft) {
       w.findingDraft.buildNumber = value;
       const confirm = event.target.form?.elements.confirm;
@@ -449,18 +494,21 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   async function save(w,body){
     if(!usable()||state.pendingAction||state.snapshot.storage?.status==="read-only")return;
+    const origin = w.decisionDraft;
+    const sameDecision = () => body.kind !== "requirement-decision" || w.decisionDraft === origin;
     const result=await runMutation("workbench-save",()=>api.saveWorkbenchRecord(body),{
       onSuccess(){return false;},
       onError(error){
-        if (state.workbench !== w || w.scope !== projectKey()) return;
+        if (state.workbench !== w || w.scope !== projectKey() || !sameDecision()) return;
+        if (body.kind === "requirement-decision") w.decisionDraft = null;
         if (body.kind === "review" && ["GITHUB_FORBIDDEN", "GITHUB_NOT_VISIBLE", "GITHUB_RATE_LIMITED", "WORKBENCH_UNCONFIGURED", "WORKBENCH_NOT_FOUND", "UPSTREAM_UNAVAILABLE", "UPSTREAM_FORMAT"].includes(error.code))
           flagGithubReadError(w, error, "detail");
         w.error=error.message;
       },
     });
-    if(result&&state.workbench===w&&usable()){
+    if(result&&state.workbench===w&&usable()&&sameDecision()){
       const selected=w.selected;
-      w.draft=null;w.reviewDraft=freshReview();w.error="";
+      w.draft=null;w.decisionDraft=null;w.reviewDraft=freshReview();w.error="";
       w.selected=w.view==="requirements"?selected:result.record?recordIdentity(result.record):selected;
       await sync(true);
     }
@@ -516,6 +564,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   }
   function handleSubmit(event){
     const w=ensure(),id=event.target?.id;
+    if (id === "wb-decision-form") {
+      event.preventDefault();
+      const b = w && decisionBinding(state,w), d = w?.decisionDraft;
+      if (!b || !d || JSON.stringify(b) !== d.key || !["return","reject"].includes(d.action) || !d.note.trim()) return true;
+      const {projectId,repo,expectedVersion,...version} = b;
+      void save(w,{kind:"requirement-decision",projectId,repo,expectedVersion,
+        payload:{...version,decision:d.action,note:d.note.trim()}});
+      return true;
+    }
     if (id === "wb-finding-form") {
       event.preventDefault();
       void repairFinding(w, event.target);

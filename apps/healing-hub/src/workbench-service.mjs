@@ -22,8 +22,10 @@ export function createWorkbenchService({
       const { project } = await loadConfig();
       return readTestingGovernance((await store.read()).workbenchRecords, project, params);
     },
-    async workbenchRecords(query) {
+    async workbenchRecords(query, expectedProject) {
       const config = await loadConfig();
+      if (expectedProject && projectOf(expectedProject) !== projectOf(config.project))
+        fail(409, "GITHUB_SOURCE_CHANGED", "项目已变化，请重新读取当前需求。");
       return listWorkbenchRecords(
         (await store.read()).workbenchRecords,
         config.project,
@@ -36,7 +38,7 @@ export function createWorkbenchService({
         actor,
         (state, config, identity, time) => {
           if (
-            body.kind === "review" &&
+            ["review", "requirement-decision"].includes(body.kind) &&
             (!binding ||
               binding.projectId !== config.project.id ||
               binding.repo !== config.project.repo ||
