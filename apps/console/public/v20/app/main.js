@@ -254,7 +254,7 @@ export function mountConsole({
       case "knowledge":
         return renderKnowledge(ws);
       case "radar":
-        return renderRadar(ws);
+        return renderRadar(ws, advancedPage(route.record));
       case "settings":
         return renderSettings(s, ws, {
           ...context,

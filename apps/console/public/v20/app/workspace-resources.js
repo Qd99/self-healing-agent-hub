@@ -187,16 +187,26 @@ export function createWorkspaceLoader({
         onChange();
       }
       function load(spec, dependency) {
+        let queryWorkflow, requestedRecordPage;
         void Promise.resolve()
           .then(() => {
             if (signal.aborted) return null;
             const query = typeof spec.query === "function" ? spec.query(dependency) : spec.query;
+            if (spec.key === "trace" && spec.action === "traceRead" && typeof query?.workflow === "string")
+              queryWorkflow = query.workflow;
+            if (spec.key === "radar" && spec.action === "recordsRead" && query?.kind === "radar" &&
+                Number.isSafeInteger(query.page) && query.page > 0)
+              requestedRecordPage = query.page;
             return query === null ? null : api.readExisting(spec.action, { query, signal });
           })
           .then(
             (data) => {
               if (signal.aborted) return;
-              settle(spec, data === null ? { state: "missing" } : { state: "ready", value: data });
+              settle(spec, data === null ? { state: "missing" } : {
+                state: "ready", value: data,
+                ...(queryWorkflow ? { queryWorkflow } : {}),
+                ...(requestedRecordPage ? { requestedRecordPage } : {}),
+              });
             },
             (error) => {
               if (signal.aborted) return;

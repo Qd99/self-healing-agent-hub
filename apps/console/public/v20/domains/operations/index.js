@@ -116,6 +116,34 @@ function renderReportObservation(view) {
   );
 }
 
+function recordedUtcMs(value) {
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) return NaN;
+  const iso = new Date(ms).toISOString();
+  return value === iso || value === iso.replace(".000Z", "Z") ? ms : NaN;
+}
+
+function sampleTime(value) {
+  return Number.isFinite(recordedUtcMs(value)) ? when(value) : "未提供";
+}
+
+function sampleWorkers(workers) {
+  if (!Array.isArray(workers)) return "本次 Worker 资源记录未提供";
+  if (!workers.length) return "该次未采到 Worker 资源";
+  // Same units and bounds as stored worker-resource observations; zero is a reading, not absence.
+  const reading = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e15 ? text(v) : "未提供";
+  const visible = workers.slice(0, 50);
+  const caption = visible.length === workers.length ? `${visible.length} 条资源观察`
+    : `显示前 ${visible.length} 条资源观察，共 ${workers.length} 条`;
+  return `<details><summary>${caption}</summary>${listTable(
+    ["Worker", "观察时间", "进程 RSS（字节）", "进程累计 CPU（毫秒）"],
+    Array.from(visible, w => [
+      text(typeof w?.agent === "string" && w.agent.trim() ? w.agent : null),
+      sampleTime(w?.at), reading(w?.rssBytes), reading(w?.cpuMs),
+    ]),
+  )}</details>`;
+}
+
 export function renderWorkers(s, r, views = {}) {
   return (
     panel(
@@ -152,13 +180,8 @@ export function renderWorkers(s, r, views = {}) {
       "已采集样本",
       sourceContent(r.samples, (data) =>
         listTable(
-          ["采样时间", "来源", "指标", "值"],
-          data.items.map((row) => [
-            when(row.at || row.observedAt),
-            text(row.source),
-            text(row.name || row.metric),
-            text(row.value),
-          ]),
+          ["Hub 采样时间", "Worker 资源观察"],
+          data.items.map((row) => [sampleTime(row?.at), sampleWorkers(row?.workers)]),
           "尚无执行器采集样本",
         ),
       ) +
@@ -210,6 +233,59 @@ export function renderAudit(s, { taskHref, auditQuery = "", autoloop, views = {}
 }
 export { projectScope, retainDeliveryExpansion } from "./delivery-model.js";
 export { renderDelivery } from "./delivery-views.js";
+const recordedFailures = new Map([
+  ["BASELINE_NOT_REPRODUCED", "基线检查未复现原失败"],
+  ["MODEL_NO_CANDIDATE", "未产生候选改动"],
+  ["BASE_MOVED", "原基线分支已变化"],
+]);
+
+function healingStatus(entry) {
+  const state = entry.status?.status;
+  if (state !== "failed") return text(state);
+  const result = entry.result;
+  const hasFields = (value, keys) => value !== null && typeof value === "object" &&
+    !Array.isArray(value) && keys.every((key) => Object.hasOwn(value, key));
+  const code = hasFields(entry, ["task", "result"]) && hasFields(entry.task, ["id"]) &&
+    typeof entry.task.id === "string" && entry.task.id.trim().length > 0 &&
+    hasFields(result, ["taskId", "success", "action", "error"]) && result.taskId === entry.task.id &&
+    result.success === false && result.action === "failed" && hasFields(result.error, ["code"])
+    ? result.error.code : null;
+  const reason = recordedFailures.has(code) ? `${recordedFailures.get(code)}（${code}）` : "未提供可识别的原因";
+  return `${text(state)}<small>记录原因：${e(reason)}</small>`;
+}
+
+function sourceObservationMs(value) {
+  if (typeof value !== "string" || (value.length !== 20 && value.length !== 24))
+    return NaN;
+  return recordedUtcMs(value);
+}
+
+function sourceDeliveries({ task, triggerEvent: event }) {
+  const payload = task.payload;
+  const context = payload?.context;
+  const source = context?.source;
+  if (task.type !== "ci-failure" || source?.kind !== "jenkins" || context.retryOf !== undefined)
+    return "";
+
+  // Only the original import owns a delivery receipt. Retry tasks share the source.
+  const present = (value) => typeof value === "string" && value.trim() !== "";
+  const digest = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  if (
+    context.retryCount !== 0 || source.result !== "FAILURE" ||
+    ![source.sourceId, source.generation, source.jobName, source.buildUrl, source.repo, source.branch].every(present) ||
+    !Number.isSafeInteger(source.buildNumber) || source.buildNumber < 1 ||
+    source.repo !== payload.repo || source.branch !== payload.branch ||
+    source.buildUrl !== context.ciJobUrl || source.commitSha !== context.commitSha ||
+    typeof source.commitSha !== "string" || !/^[0-9a-f]{40}$/.test(source.commitSha) ||
+    !digest(source.eventId) || !digest(event?.fingerprint) ||
+    !Number.isSafeInteger(event.count) || event.count < 1 ||
+    event.firstSeenAt !== source.observedAt ||
+    !(sourceObservationMs(event.lastSeenAt) >= sourceObservationMs(event.firstSeenAt))
+  ) return "<small>来源投递记录未提供</small>";
+
+  return `<details><summary>本来源已记录${event.count}次投递（含首次）</summary><small>首次观测：${when(event.firstSeenAt)} · 最近观测：${when(event.lastSeenAt)}</small></details>`;
+}
+
 export function renderHealing(s, { taskHref, autoloop, views = {} } = {}) {
   const rows = s.tasks;
   return (
@@ -220,9 +296,9 @@ export function renderHealing(s, { taskHref, autoloop, views = {} } = {}) {
         rows
           .slice(0, 100)
           .map((x) => [
-            taskLink(x, taskHref),
+            taskLink(x, taskHref) + sourceDeliveries(x),
             text(x.task.type),
-            text(x.status.status),
+            healingStatus(x),
             text(x.reconciliation?.status, "无核对记录"),
           ]),
         "当前项目没有修复任务",
