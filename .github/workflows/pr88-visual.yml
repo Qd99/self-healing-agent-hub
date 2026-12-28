@@ -1,0 +1,88 @@
+name: "Isolated Chromium | PR 88 candidate"
+
+on:
+  push:
+    branches: [task/qa-chromium-pr88-09a42d6b]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    # An isolated QA branch creation is the sole trigger. No PR, retry or later push.
+    if: github.repository == 'Qd99/self-healing-agent-hub' && github.event.created && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CANDIDATE: 09a42d6ba38ab4b3f32b78de65ae974a0f5c2cfc
+      EXPECTED_TREE: bf3ffc8f3a5f7dc189cc8718cc2d1c7d4e0dd7f4
+      BEFORE: ac7768f91d95f1299d69196d91a862ed87139a0c
+      IMAGE: mcr.microsoft.com/playwright@sha256:d8e0bdf35da90942fc8f97a65fa7f1969200ccd916ec0fd78780d80d9b81e07b
+      IMAGE_CONFIG: sha256:9d1b88008ea6cad2fc7790cd34759b194285bf136a428503d1304cc0654c4527
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Bind the read-only fixtures and QA code to their exact commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/task/qa-chromium-pr88-09a42d6b
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^')" = "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^{tree}")" = "$EXPECTED_TREE"
+          test "$(git rev-parse "$CANDIDATE^")" = "$BEFORE"
+          diff <(printf '%s\n' '.github/workflows/pr88-visual.yml' 'tests/visual-hub/chromium.mjs') <(git diff --name-only "$CANDIDATE" HEAD)
+          stage="$RUNNER_TEMP/hub-visual"
+          mkdir -p "$stage"/{candidate,baseline,driver,evidence}
+          git archive "$CANDIDATE" package.json apps/console/public apps/healing-hub/src packages/contract/src packages/framework/src tests/helpers/v20-hub.mjs configs/healing-config.example.json configs/healing-rules.example.json | tar -xf - -C "$stage/candidate"
+          git archive "$BEFORE" apps/console/public | tar -xf - -C "$stage/baseline"
+          cp tests/visual-hub/chromium.mjs "$stage/visual.mjs"
+          node --check "$stage/visual.mjs"
+      - name: Prepare pinned official browser, driver and standard browser sandbox profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/hub-visual"
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 -o driver.tgz https://registry.npmjs.org/playwright-core/-/playwright-core-1.55.1.tgz
+          echo 'c72c3e3aa2edff846e8fb643613515c6daec9d4bd90a1c1807768039fcf085c9  driver.tgz' | sha256sum -c -
+          tar -xzf driver.tgz -C driver
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 -o browser-seccomp.json https://raw.githubusercontent.com/microsoft/playwright/ae51df7a35888f663553ab4e9c45d6cb6335397f/utils/docker/seccomp_profile.json
+          echo 'cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849  browser-seccomp.json' | sha256sum -c -
+          docker pull --platform linux/amd64 "$IMAGE"
+          test "$(docker image inspect "$IMAGE" --format '{{.Id}}')" = "$IMAGE_CONFIG"
+          test "$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+          tar -czf input.tar.gz candidate baseline driver visual.mjs
+          chmod 0644 input.tar.gz
+      - name: Exercise 168 synthetic route combinations and both old workbenches offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/hub-visual"
+          box=$(docker create --platform linux/amd64 --pull never --network none --user pwuser --init \
+            --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$PWD/browser-seccomp.json" \
+            --pids-limit 512 --memory 3g --cpus 2 --shm-size 512m \
+            --env HOME=/home/pwuser --env QA_OUTPUT=/tmp/qa-evidence --entrypoint /bin/sh "$IMAGE" \
+            -ec 'umask 077; mkdir /tmp/qa-input; cd /tmp/qa-input; tar --no-same-owner -xzf /tmp/qa-input.tgz; exec node visual.mjs')
+          trap 'docker rm -f "$box" >/dev/null' EXIT
+          test "$(docker inspect "$box" --format '{{.HostConfig.NetworkMode}}/{{.Config.User}}/{{.HostConfig.Privileged}}')" = none/pwuser/false
+          test "$(docker inspect "$box" --format '{{len .Mounts}}')" = 0
+          docker cp input.tar.gz "$box:/tmp/qa-input.tgz"
+          docker start "$box" >/dev/null
+          exit_code=$(docker wait "$box")
+          docker logs "$box"
+          docker cp "$box:/tmp/qa-evidence/." evidence/
+          test "$exit_code" = 0
+          node -e "const r=require('./evidence/result.json');if(r.decision!=='PASS'||r.sha!==process.env.CANDIDATE||r.tree!==process.env.EXPECTED_TREE||r.matrix.length!==168||r.matrix.some(i=>i.pass!==true)||r.legacyComparisons.length!==8||r.legacyComparisons.some(i=>!i.equal)||r.failures.length)process.exit(1);console.log('168/168 browser routes; 8/8 legacy before/after sets; Chromium',r.browser)"
+      - name: Retain synthetic screenshots and verdict for independent inspection
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chromium-09a42d6b
+          path: |
+            ${{ runner.temp }}/hub-visual/evidence/*.png
+            ${{ runner.temp }}/hub-visual/evidence/result.json
+          if-no-files-found: warn
+          retention-days: 3
+          compression-level: 0
