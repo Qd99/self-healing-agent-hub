@@ -109,6 +109,8 @@ function harness(fetch, { realTasks = false } = {}) {
     createApiClient: () => createApiClient({ fetch }),
     createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
+    createCollabController: () => ({ ...controller(), sync() {} }),
+    createWorkspace97Controller: () => ({ ...controller(), sync: async () => {} }),
     createMonitoringController: controller,
     createCiController,
     createJenkinsWorkspaceController,
