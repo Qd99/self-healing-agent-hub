@@ -183,3 +183,39 @@ test("an optional empty history adds no deployment proof and permits an otherwis
   fixture.workspace.observation.history = [];
   assert.match(renderBound(fixture), /已激活/);
 });
+
+test("each linked Run, PR and CI opens its own local object, with an independent stage status and return path", () => {
+  const fixture = boundDelivery();
+  const row = fixture.data.tasks[0];
+  const proposalHash = "d".repeat(64), policyHash = "3".repeat(64);
+  row.proposal = { ...row.proposal, version: 2, id: "proposal-a", contentHash: proposalHash,
+    candidate: { ...row.proposal.candidate, version: 2 } };
+  row.deliveryBinding = { ...row.deliveryBinding, policyHash };
+  row.verification = { schemaVersion: 1, provider: "github", status: "passed", checkedAt: at,
+    target: { repo: project.repo, prNumber: 10, headCommitSha: head, baseCommitSha: old,
+      expectedTreeSha: "c".repeat(40), proposalId: row.proposal.id, proposalHash, policyHash },
+    checks: { pullRequest: "pass", commit: "pass", files: "pass", ci: "pass" },
+    statuses: [{ context: "fixture/check", state: "success", updatedAt: at, id: 771 }] };
+  const html = renderBound(fixture);
+  for (const [kind, detail] of [["run", "widget/main"], ["pr", "team/widget #10"], ["ci", "fixture/check"]]) {
+    assert.match(html, new RegExp('data-delivery-entry="' + kind + '"[^>]*popovertarget="delivery-' + kind + '"'));
+    const fragment = html.split('id="delivery-' + kind + '"')[1]?.split("</section>")[0];
+    assert.ok(fragment?.includes(detail));
+    assert.ok(fragment.includes('id="back-delivery-' + kind + '"'));
+    assert.doesNotMatch(fragment, /href="https?:|data-command=/);
+  }
+  row.verification.target = { ...row.verification.target, headCommitSha: old };
+  const ci = renderBound(fixture).split('id="delivery-ci"')[1].split("</section>")[0];
+  assert.match(ci, /回执已过期/); assert.doesNotMatch(ci, /fixture\/check/);
+});
+test("unlinked records keep labeled disabled controls and other-repo PRs cannot navigate", () => {
+  const html = renderDelivery({ ...snapshot, tasks: [] }, { taskHref: () => "#tasks" });
+  for (const kind of ["run", "pr", "ci"]) assert.match(html, new RegExp('data-delivery-entry="' + kind + '"[^>]*disabled'));
+  const fixture = boundDelivery();
+  fixture.data.tasks[0].task = { ...task.task, payload: { repo: "other/widget" } };
+  assert.match(renderBound(fixture), /data-delivery-entry="pr"[^>]*disabled/);
+  fixture.data.tasks[0].task = { ...task.task, payload: { repo: project.repo } };
+  fixture.workspace.jenkins.parameters.metadata.commitSha = old;
+  const run = renderBound(fixture).split('id="delivery-run"')[1].split("</section>")[0];
+  assert.match(run, /其他版本构建/);
+});

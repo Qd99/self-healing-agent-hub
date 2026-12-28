@@ -18,6 +18,8 @@
 | `HUB_ARGOCD_BINDINGS` | JSON 数组。每个元素绑定 `projectId`、`repo`、`environment`、`application`、`applicationNamespace`、`argoProject`、`sourceRepo`、`destinationNamespace`，并在 `destinationName`、`destinationServer` 中选一个 |
 | 绑定中的 `receiptFile`（可选） | 受信发布系统以只读卷提供的单个回执文件绝对路径。生产者负责原子替换及写权限隔离，Hub 仅读取。浏览器无法指定文件路径 |
 
+桌面和 375px 卡片均提供 Run、PR 和 CI 的本地详情入口。每个详情标出所读对象、关联依据及状态；缺少对应来源时保留缺项。
+
 Hub 使用 `GET /api/v1/applications/{application}`，固定 `appNamespace` 与 `project`。匹配源仓、应用、控制器命名空间和目标后，仅投影目标命名空间资源和同源历史。多源应用需要独立版本映射，当前保守处理。回滚草稿只展示历史修订，真实同步、晋级和回滚需要独立的授权执行接口。
 
 ## 证据身份

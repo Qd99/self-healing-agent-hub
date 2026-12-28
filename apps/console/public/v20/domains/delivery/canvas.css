@@ -146,3 +146,20 @@
 @media (prefers-reduced-motion: reduce) {
   .delivery-canvas *, .delivery-canvas *::after { transition: none; animation: none; }
 }
+.dc-node-link {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%;
+  border: 0; padding: 0; background: transparent; color: inherit;
+  font: inherit; font-weight: inherit; text-align: left;
+}
+.dc-node-link:disabled { opacity: 1; color: var(--dc-muted); }
+.dc-node-link:not(:disabled)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.dc-node:has(.dc-node-link:not(:disabled)):hover { background: var(--dc-hover); border-color: var(--dc-accent); }
+.dc-node:has(.dc-node-link:focus-visible) { outline: 2px solid var(--dc-accent); outline-offset: 2px; }
+.dc-node-link:focus-visible { outline: 0; }
+.dc-detail-actions { display: flex; justify-content: flex-end; padding: 10px 0; background: var(--dc-paper); }
+@media (max-width: 520px) {
+  .dc-popover:popover-open { display: flex; flex-direction: column; }
+  .dc-popover > * { flex: none; }
+  .dc-detail-actions { position: sticky; bottom: -20px; margin-top: auto; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .dc-detail-actions .dc-button { width: 100%; }
+}

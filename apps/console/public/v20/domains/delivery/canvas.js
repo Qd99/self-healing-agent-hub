@@ -1,4 +1,5 @@
 import { e, formatTime, icon } from "../../shared/view.js";
+import { facts as values, linkedRecords } from "./linked-records.js";
 import { text } from "../../shared/workspace.js";
 import { deliveryLabels } from "../../shared/delivery-model.js";
 import { buildEvidence, draftTargets, reconciliationFreshness, releaseEvidence, revisionEvidence, scopedObservation } from "./environment-model.js";
@@ -12,8 +13,6 @@ const messages = {
 const readMessage = (state) => messages[state] || (state === "ready" ? "已读取" : "尚未读取");
 const shortSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/i.test(value)
   ? value.slice(0, 12) : "未提供";
-const values = (pairs) => `<dl class="dc-facts">${pairs.map(([k, v]) =>
-  `<div><dt>${e(k)}</dt><dd>${text(v)}</dd></div>`).join("")}</dl>`;
 function selector(key, label, options, selected, fallback) {
   return `<label class="dc-field"><span>${e(label)}</span><select id="delivery-${key}" data-delivery-${key} ${options.length ? "" : "disabled"}>
     ${options.length ? options.map(([value, title]) =>
@@ -23,28 +22,30 @@ function selector(key, label, options, selected, fallback) {
 function popover(id, title, body) {
   return `<section id="${id}" class="dc-popover" popover="auto" role="dialog" aria-labelledby="${id}-title">
     <header><h2 id="${id}-title">${e(title)}</h2><button type="button" id="close-${id}" popovertarget="${id}" popovertargetaction="hide"
-      class="dc-button" aria-label="关闭${e(title)}">${icon("X", 16)} 关闭</button></header>${body}</section>`;
+      class="dc-button" aria-label="关闭${e(title)}">${icon("X", 16)} 关闭</button></header>${body}
+    <footer class="dc-detail-actions"><button type="button" class="dc-button" id="back-${id}" popovertarget="${id}"
+      popovertargetaction="hide">返回交付画布</button></footer></section>`;
 }
 const openProof = (id, label) =>
   `<button type="button" id="open-${id}" class="dc-button" popovertarget="${id}">${e(label)} ${icon("ArrowUpRight", 13)}</button>`;
 
-function pipeline(row, revision, app, jenkins, proof) {
+function pipeline(row, revision, app, proof, links) {
   const ciState = row?.ci.state;
   const nodes = [
-    ["GitPullRequest", "候选提交", row?.target.prNumber ? "PR #" + row.target.prNumber : "尚无 PR",
-      shortSha(row?.target.headCommitSha), row ? "info" : ""],
-    ["ShieldCheck", "CI 核验", deliveryLabels[ciState] || "未核验", "GitHub",
-      ({ passed: "ok", failed: "warn", mismatch: "warn", stale: "warn", pending: "info" })[ciState] || ""],
-    ["Workflow", "构建", jenkins.build ? proof.relation : readMessage(jenkins.state),
-      jenkins.build ? "#" + jenkins.build.number + " · " + (jenkins.build.building ? "运行中" : jenkins.build.result || "结果未知") : "Jenkins", proof.matchesCandidate ? "info" : ""],
+    ["GitPullRequest", "PR · 候选", links.pr.summary, shortSha(row?.target.headCommitSha), links.pr.body ? "info" : "", "pr"],
+    ["ShieldCheck", "CI · 核验", links.ci.summary, links.ci.target,
+      ({ passed: "ok", failed: "warn", mismatch: "warn", stale: "warn", pending: "info" })[ciState] || "", "ci"],
+    ["Workflow", "Run · 执行", links.run.summary, links.run.target, proof.matchesCandidate ? "info" : "", "run"],
     ["Box", "制品", proof.artifactLabel, "SHA-256", proof.artifact ? "ok" : ""],
     ["Network", "环境同步", revision.label, app ? app.environment : "Argo CD",
       revision.label === "采样时同步且健康" ? "ok" : ["other", "stale"].includes(revision.state) ? "warn" : ""],
     ["CircleDot", "激活", proof.activationLabel, "目标环境", proof.activation ? "ok" : ""],
   ];
-  return `<ol class="dc-pipeline" aria-label="交付证据流水线">${nodes.map(([glyph, label, value, note, tone]) =>
+  return `<ol class="dc-pipeline" aria-label="交付证据流水线">${nodes.map(([glyph, label, value, note, tone, kind]) =>
     `<li class="dc-node" data-tone="${tone}"${label === "环境同步" ? ` data-delivery-revision-state="${revision.state}"` : ""}>
-      <span class="dc-node-icon">${icon(glyph, 17)}</span><strong>${label}</strong>
+      <span class="dc-node-icon">${icon(glyph, 17)}</span><strong>${kind ?
+        `<button type="button" id="open-delivery-${kind}" data-delivery-entry="${kind}" class="dc-node-link"
+          ${links[kind].body ? `popovertarget="delivery-${kind}"` : "disabled"}>${label} ${links[kind].body ? icon("ChevronRight", 12) : ""}</button>` : label}</strong>
       <span class="dc-node-state">${e(value)}</span><code>${e(note)}</code></li>`).join("")}</ol>`;
 }
 
@@ -124,6 +125,7 @@ export function renderDeliveryCanvas(snapshot, rows, workspace = {}) {
     row?.target.headCommitSha, workspace.environment, app?.revision, jenkins.sourceFingerprint,
     jenkins.build?.number, jenkins.build?.timestampMs, jenkins.stage?.id];
   const state = workspace.state || "idle";
+  const links = linkedRecords(snapshot, row, jenkins, proof);
   return `<section class="delivery-canvas" data-delivery-context="${e(JSON.stringify(context))}" aria-labelledby="delivery-canvas-title">
     <header class="dc-toolbar"><div class="dc-title">${icon("Workflow", 20)}<h2 id="delivery-canvas-title">交付流水线</h2></div>
     <div class="dc-controls">${selector("candidate", "候选任务", rows.map(({ entry }) => [entry.task.id, entry.title]),
@@ -134,7 +136,8 @@ export function renderDeliveryCanvas(snapshot, rows, workspace = {}) {
     <div class="dc-surface" aria-label="交付证据画布"><header class="dc-context"><div>
       <span>${icon("GitBranch", 14)} ${text(snapshot.project?.repo, "仓库未配置")}</span>
       <h3>${text(row?.entry.title, "暂无候选任务")}</h3></div>${openProof("delivery-proof", "证据详情")}</header>
-    ${pipeline(row, revision, app, jenkins, proof)}
+    ${pipeline(row, revision, app, proof, links)}
     <div class="dc-observations">${topology(app, state, revision)}${terminal(jenkins, proof)}</div></div>
+    ${Object.entries(links).map(([key, record]) => record.body ? popover("delivery-" + key, record.title, record.body) : "").join("")}
     ${evidenceDetail(row, proof, jenkins, app, revision)}${rollbackDetail(app)}</section>`;
 }
