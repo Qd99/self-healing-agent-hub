@@ -1,5 +1,6 @@
 import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "./console-route.js";
 import { paintConsoleWithPanel } from "./grafana-frame.js";
+import { expandedWidth, railWidth } from "./navigation.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
@@ -58,9 +59,9 @@ const readSidebar = () => {
 const readSidebarWidth = () => {
   try {
     const width = Number(localStorage.getItem("heal-sidebar-width"));
-    return width >= 160 && width <= 360 ? width : 200;
+    return width >= 160 && width <= 360 ? width : null;
   } catch {
-    return 200;
+    return null;
   }
 };
 // Chat focus (#113): rooms/dm auto-collapse the main nav to an icon rail;
@@ -276,16 +277,7 @@ function render() {
   document.documentElement.dataset.reportScreen = String(state.reportScreen);
   if (!chatFocusView()) state.navExpandedInChat = false;
   const navCollapsed = sidebarEffectivelyCollapsed() && !mobileViewport.matches;
-  document.documentElement.dataset.sidebar = navCollapsed
-    ? "collapsed"
-    : "expanded";
-  if (mobileViewport.matches)
-    document.documentElement.style.removeProperty("--sidebar");
-  else
-    document.documentElement.style.setProperty(
-      "--sidebar",
-      navCollapsed ? "64px" : `${state.sidebarWidth}px`,
-    );
+  applySidebarLayout(navCollapsed, state.sidebarWidth);
   state.consoleUpdated = api.consoleUpdated;
   const expandedBuildTasks = state.view === "overview"
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
@@ -597,6 +589,11 @@ function saveLinkedRoute() {
   filterHistory.save(state.workbench);
 }
 
+function scrollToPageStart() {
+  if (mobileViewport.matches) app.scrollTop = 0;
+  else window.scrollTo({ top: 0 });
+}
+
 function go(view) {
   if (!pages[view]) return;
   closeDetail();
@@ -609,7 +606,7 @@ function go(view) {
   setView(view);
   restoreLinkedRoute(parseConsoleRoute("#" + view, pages));
   refreshWorkspace();
-  window.scrollTo({ top: 0 });
+  scrollToPageStart();
   document.querySelector("#main-content")?.focus({ preventScroll: true });
 }
 function selectApproval(id, nodeId) {
@@ -641,7 +638,7 @@ window.addEventListener("hashchange", () => {
   closeDetail();
   closeCreate();
   refreshWorkspace();
-  window.scrollTo({ top: 0 });
+  scrollToPageStart();
 });
 
 function verifySnapshot(s) {
@@ -889,7 +886,7 @@ document.addEventListener("click", (event) => {
     document.querySelector("#main-content")?.focus();
     return;
   }
-  const navLink = event.target.closest('.sidebar a[href^="#"]');
+  const navLink = event.target.closest(':is(.sidebar, .mobile-groups, .mobile-head) a[href^="#"]');
   if (navLink) {
     event.preventDefault();
     const view = parseConsoleRoute(navLink.getAttribute("href"), pages).view;
@@ -961,6 +958,10 @@ document.addEventListener("click", (event) => {
     document
       .querySelector('[data-action="sidebar-toggle"]')
       ?.focus({ preventScroll: true });
+  } else if (action === "nav-report") {
+    if (!state.snapshot || state.authRequired) return;
+    if (state.view !== "overview") go("overview");
+    workspace97Controller.toggleReport();
   } else if (action === "theme") {
     state.theme = theme === "dark" ? "dark" : "light";
     try {
@@ -1572,8 +1573,8 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.target.id === "sidebar-resize" && !mobileViewport.matches) {
-    const width = sidebarEffectivelyCollapsed() ? 64 : state.sidebarWidth;
-    const steps = { Home: 64, End: 360, ArrowLeft: width <= 160 ? 64 : width - 16,
+    const width = sidebarEffectivelyCollapsed() ? railWidth : state.sidebarWidth ?? expandedWidth;
+    const steps = { Home: railWidth, End: 360, ArrowLeft: width <= 160 ? railWidth : width - 16,
       ArrowRight: Math.max(160, width + 16) };
     if (Object.hasOwn(steps, event.key)) {
       event.preventDefault();
@@ -1613,7 +1614,7 @@ document.addEventListener("keydown", (event) => {
         first?.focus();
       }
     }
-    if (event.ctrlKey || event.metaKey) return;
+    return;
   }
   if (taskController.handleKeydown(event)) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -1623,11 +1624,6 @@ document.addEventListener("keydown", (event) => {
     requestAnimationFrame(() =>
       document.querySelector("#task-search")?.focus(),
     );
-  }
-  if (event.key === "Escape" && state.mobileNav) {
-    state.mobileNav = false;
-    render();
-    document.querySelector(".mobile-menu")?.focus();
   }
   const tabSelector =
     '[role="tab"], [data-action="overview-tab"], [data-action="trace-tab"]';
@@ -1665,6 +1661,19 @@ for (const dialog of [detailDialog, createDialog, bulkDialog])
     )
       dialog.close();
   });
+function applySidebarLayout(collapsed, width) {
+  const root = document.documentElement;
+  root.dataset.sidebar = collapsed ? "collapsed" : "expanded";
+  if (mobileViewport.matches) {
+    root.style.removeProperty("--sidebar");
+    root.style.removeProperty("--nav-width");
+    return;
+  }
+  // Preserve the shared ui.css sizing contract for legacy consumers.
+  root.style.setProperty("--sidebar", collapsed ? "64px" : `${width ?? 200}px`);
+  root.style.setProperty("--nav-width", `${collapsed ? railWidth : width ?? expandedWidth}px`);
+}
+
 function setSidebarCollapsed(collapsed) {
   state.sidebarCollapsed = collapsed;
   if (chatFocusView()) state.navExpandedInChat = !collapsed;
@@ -1684,7 +1693,8 @@ function setSidebarWidth(width) {
   setSidebarCollapsed(width < 132);
   if (!state.sidebarCollapsed) state.sidebarWidth = Math.min(360, Math.max(160, width));
   try {
-    localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
+    if (state.sidebarWidth != null)
+      localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
   } catch {}
   render();
 }
@@ -1696,7 +1706,7 @@ document.addEventListener("pointerdown", (event) => {
   if (!handle || mobileViewport.matches || event.button !== 0 || event.isPrimary === false) return;
   event.preventDefault();
   const startX = event.clientX;
-  const startWidth = sidebarEffectivelyCollapsed() ? 64 : state.sidebarWidth;
+  const startWidth = event.target.closest(".sidebar")?.offsetWidth ?? startX;
   const pointer = event.pointerId;
   let moved = false;
   document.body.classList.add("sidebar-resizing");
@@ -1705,8 +1715,7 @@ document.addEventListener("pointerdown", (event) => {
     const width = Math.round(startWidth + e.clientX - startX);
     if (Math.abs(e.clientX - startX) > 3) moved = true;
     if (!moved) return;
-    document.documentElement.dataset.sidebar = width < 132 ? "collapsed" : "expanded";
-    document.documentElement.style.setProperty("--sidebar", `${width < 132 ? 64 : Math.min(360, Math.max(160, width))}px`);
+    applySidebarLayout(width < 132, Math.min(360, Math.max(160, width)));
   };
   const up = (e) => {
     if (e.pointerId !== pointer) return;

@@ -3,7 +3,7 @@ import { renderRequirements } from "./workbench-requirements.js";
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
 import { getApprovalFlow } from "./approvals.js";
-import { uiButton, uiEmpty, uiStatus } from "./ui.js";
+import { uiButton, uiEmpty, uiSearch, uiStatus } from "./ui.js";
 
 const nodeIcons = {
   plan: "ScanSearch",
@@ -182,10 +182,13 @@ export function renderFlowCanvas(entry, options = {}) {
   </section>`;
 }
 
-function renderRequest(entry, selected) {
-  const flow = getApprovalFlow(entry);
+function renderRequest({ entry, flow }, selected, filter) {
   const status = safeStatus(flow.status);
-  const pending = flow.status === "pending";
+  const submission = flow.history.findLast(
+    (item) =>
+      item.round === flow.round &&
+      ["submitted", "resubmitted"].includes(item.decision),
+  );
   const executionStatus = flow.nodes.find(
     (node) => node.id === "execute",
   )?.status;
@@ -198,7 +201,17 @@ function renderRequest(entry, selected) {
         : flow.status === "cancelled"
           ? "已取消，流程停止"
           : "流程信息未接入");
-  return `<button type="button" class="af-request ${selected ? "is-selected" : ""}" ${taskAction("select-approval", entry.task.id)} aria-pressed="${selected}"><span class="af-request-top"><span class="af-request-symbol ${pending ? "amber" : status === "approved" ? "teal" : status === "rejected" ? "red" : "slate"}">${icon(pending ? "GitPullRequestArrow" : status === "approved" ? "CheckCheck" : status === "rejected" ? "X" : "Workflow", 17)}</span><span class="mono">${e(entry.task.id)}</span>${pending ? '<i class="af-request-dot" aria-label="待审批"></i>' : ""}</span><strong>${e(entry.title)}</strong><span class="af-request-stage">${icon(pending ? "UserRoundCheck" : statusIcons[status], 12)}${e(current)}</span><span class="af-request-footer"><span>${filesOf(entry).length} 个文件</span><span>第 ${e(flow.round)} 轮</span></span></button>`;
+  return `<button type="button" class="af-request ${selected ? "is-selected" : ""}"
+    ${taskAction("select-approval", entry.task.id)} aria-pressed="${selected}"
+    data-status="${status}"${filter === "pending" && status !== "pending" ? " hidden" : ""}>
+    <span class="af-subject"><span class="mono">${e(entry.task.id)}</span><strong>${e(entry.title)}</strong></span>
+    <span class="af-applicant" data-label="发起人">${e(submission?.actor || "未提供")}</span>
+    <span data-label="范围">${filesOf(entry).length} 个文件 · 第 ${e(flow.round)} 轮</span>
+    <span class="af-request-stage">${e(current)}</span>
+    <span data-label="发起时间">${submission?.at ? timeOf(submission.at) : "未提供"}</span>
+    ${stateBadge(status, status === "pending" ? "待处理" : undefined)}
+    <span class="af-open">详情${icon("ArrowRight", 13)}</span>
+  </button>`;
 }
 
 function renderHistory(flow) {
@@ -316,15 +329,132 @@ function renderNodeInspector(entry, flow, state) {
 
 export function renderApprovalPage(state) {
   const issues = state.approvalScope === "requirements";
-  const chooser = `<div class="rw-decisions rw-approval-switch" role="group" aria-label="审批对象">
-    <button type="button" class="ui-button" data-action="approval-scope" data-value="tasks" aria-pressed="${!issues}">任务审批</button>
-    <button type="button" class="ui-button" data-action="approval-scope" data-value="requirements" aria-pressed="${issues}">需求审批</button></div>`;
-  if (issues) {
-    const w = state.workbench?.view === "requirements" && state.workbench.scope === workbenchScope(state)
-      ? state.workbench : initialWorkbench("requirements");
-    return chooser + renderRequirements(state,w);
-  }
-  return chooser + renderTaskApprovals(state);
+  const w = !issues
+    ? null
+    : state.workbench?.view === "requirements" &&
+        state.workbench.scope === workbenchScope(state)
+      ? state.workbench
+      : initialWorkbench("requirements");
+  const search =
+    w?.tab === "github-issues"
+      ? uiSearch({
+          id: "wb-search",
+          value: w.query,
+          label: "搜索本页本人待办",
+          placeholder: "搜索本页需求 / ID…",
+        })
+      : "";
+  const hint =
+    search && w.query.trim()
+      ? '<span class="af-hint">只筛选本页列表，批量拒绝仍需从本页逐项勾选。清空搜索可恢复原选择。</span>'
+      : "";
+  const chooser = `<div class="rw-decisions rw-approval-switch">
+    <div class="af-switch" role="group" aria-label="审批对象">
+      <button type="button" class="ui-button" data-action="approval-scope" data-value="tasks" aria-pressed="${!issues}">任务审批</button>
+      <button type="button" class="ui-button" data-action="approval-scope" data-value="requirements" aria-pressed="${issues}">需求审批</button>
+    </div>${search}${hint}</div>`;
+  return (
+    chooser +
+    (issues ? renderRequirements(state, w) : renderTaskApprovals(state))
+  );
+}
+
+// The shell replaces the whole page on refresh. Carry local display choices
+// only into an immediate replacement in the same project and session.
+if (typeof customElements !== "undefined") {
+  customElements.define(
+    "heal-approval-queue",
+    class extends HTMLElement {
+      connectedCallback() {
+        this.search = this.querySelector("#af-search");
+        this.detail = this.parentElement.querySelector(".af-review");
+        this.filters = this.querySelector(".af-request-filter");
+        this.search.oninput = () => this.apply();
+        this.onclick = (event) => {
+          const button = event.target.closest("button");
+          if (!button) return;
+          if (button.dataset.layout) this.setLayout(button.dataset.layout);
+          if (button.dataset.filter) {
+            if (button.closest(".af-list-empty")) this.search.value = "";
+            this.apply(button.dataset.filter);
+          }
+          if (button.matches(".af-request")) this.openDetail = true;
+        };
+        this.apply();
+      }
+
+      disconnectedCallback() {
+        const next = this.ownerDocument.querySelector("heal-approval-queue");
+        if (!next || this.dataset.scope !== next.dataset.scope) return;
+        queueMicrotask(() => {
+          if (!next.isConnected) return;
+          const selected = this.querySelector(".is-selected");
+          const current = next.querySelector(".is-selected");
+          const changed =
+            selected.dataset.id === current.dataset.id &&
+            selected.dataset.status !== current.dataset.status;
+          const previous = this.filters.querySelector('[aria-pressed="true"]')
+            .dataset.filter;
+          const refine =
+            !changed && ["approved", "rejected"].includes(previous);
+          next.search.value = this.search.value;
+          next.setLayout(this.dataset.layout || "list");
+          next.apply(refine ? previous : undefined);
+          if (changed && current.hidden && !selected.hidden) {
+            next.search.value = "";
+            next.apply("all");
+          }
+          if (this.openDetail) next.detail.scrollIntoView({ block: "start" });
+        });
+      }
+
+      setLayout(layout) {
+        this.dataset.layout = layout;
+        for (const button of this.querySelectorAll("button[data-layout]"))
+          button.setAttribute(
+            "aria-pressed",
+            String(button.dataset.layout === layout),
+          );
+      }
+
+      apply(
+        filter = this.filters.querySelector('[aria-pressed="true"]').dataset
+          .filter,
+      ) {
+        const query = this.search.value.trim().toLowerCase();
+        let visible = 0;
+        let selected = false;
+        for (const row of this.querySelectorAll(".af-request")) {
+          row.hidden =
+            (filter !== "all" && filter !== row.dataset.status) ||
+            (query !== "" &&
+              !row
+                .querySelector(".af-subject")
+                .textContent.toLowerCase()
+                .includes(query) &&
+              !row
+                .querySelector(".af-applicant")
+                .textContent.toLowerCase()
+                .includes(query));
+          if (row.hidden) continue;
+          visible++;
+          if (row.classList.contains("is-selected")) selected = true;
+        }
+        for (const button of this.filters.children)
+          button.setAttribute(
+            "aria-pressed",
+            String(button.dataset.filter === filter),
+          );
+        const empty = this.querySelector(".af-list-empty");
+        empty.hidden = visible > 0;
+        empty.firstElementChild.textContent =
+          !query && filter === "pending"
+            ? "待办已清空，已处理的请求仍保留在全部记录中。"
+            : "没有匹配的审批请求";
+        this.detail.hidden = !selected;
+      }
+    },
+  );
 }
 
 function renderTaskApprovals(state) {
@@ -341,46 +471,65 @@ function renderTaskApprovals(state) {
       .length,
   };
   const filter = state.approvalFilter === "all" ? "all" : "pending";
-  const filtered = annotated.filter(
-    (item) => filter === "all" || item.flow.status === "pending",
-  );
   const selected =
     annotated.find((item) => item.entry.task.id === state.approvalTaskId) ||
-    filtered[0] ||
+    annotated.find(
+      (item) => filter === "all" || item.flow.status === "pending",
+    ) ||
     annotated[0];
   const tab = ["flow", "diff", "history"].includes(state.approvalTab)
     ? state.approvalTab
     : "flow";
-  const stats = `<div class="af-overview" aria-label="审批概况">${[
-    ["pending", "Clock3", "等待审批", "当前需要你的决定"],
-    [
-      "approved",
-      "CheckCheck",
-      "已授权",
-      state.mode === "live" ? "已完成两级审批" : "等待执行器处理",
-    ],
-    ["rejected", "RotateCcw", "已拒绝", "保留记录，可重新提交"],
-  ]
-    .map(
-      ([key, symbol, title, caption]) =>
-        `<div class="ui-card af-stat af-stat-${key}"><span class="af-stat-icon">${icon(symbol, 19)}</span><div><span>${title}</span><strong>${counts[key]}</strong></div><p>${caption}</p></div>`,
-    )
-    .join("")}</div>`;
+  const filters = [
+    ["all", "全部记录", entries.length],
+    ["pending", "待处理", counts.pending],
+    ["approved", "已授权", counts.approved],
+    ["rejected", "已拒绝", counts.rejected],
+  ];
+  const toolbar = `<div class="af-toolbar">
+    ${uiSearch({ id: "af-search", label: "搜索审批事项、编号或发起人", placeholder: "搜索审批事项 / 发起人…" })}
+    <div class="af-request-filter" role="group" aria-label="审批请求筛选">
+      ${filters
+        .map(
+          ([id, label, count]) => `<button type="button" data-filter="${id}"
+        ${["all", "pending"].includes(id) ? action("approval-filter") : ""}
+        aria-pressed="${id === filter}">${label} <span>${count}</span></button>`,
+        )
+        .join("")}
+    </div>
+    <div class="af-switch" role="group" aria-label="审批列表布局">
+      <button type="button" data-layout="list" aria-pressed="true">列表</button>
+      <button type="button" data-layout="cards" aria-pressed="false">卡片</button>
+    </div>
+  </div>`;
   if (!entries.length)
-    return (
-      stats +
-      uiEmpty({
-        icon: "GitPullRequestArrow",
-        title: "当前没有审批请求",
-        description:
-          state.mode === "demo"
-            ? "需要人工确认的候选方案会出现在这里。"
-            : "审批服务尚未接入。连接后可查看真实请求、流程节点与决策记录。",
-        className: "af-empty af-empty-page",
-      })
-    );
+    return uiEmpty({
+      icon: "GitPullRequestArrow",
+      title: "当前没有审批请求",
+      description:
+        state.mode === "demo"
+          ? "需要人工确认的候选方案会出现在这里。"
+          : "审批服务尚未接入。连接后可查看真实请求、流程节点与决策记录。",
+      className: "af-empty af-empty-page",
+    });
   const { entry, flow } = selected;
-  return `${stats}<div class="af-workspace"><aside class="ui-card af-requests" aria-label="审批请求"><div class="af-requests-heading"><h2>${icon("GitPullRequestArrow", 16)}审批请求</h2><span>${entries.length}</span></div><div class="af-request-filter" role="group" aria-label="审批请求筛选"><button type="button" ${action("approval-filter", 'data-filter="pending"')} aria-pressed="${filter === "pending"}">待处理 <span>${counts.pending}</span></button><button type="button" ${action("approval-filter", 'data-filter="all"')} aria-pressed="${filter === "all"}">全部记录</button></div><div class="af-request-list">${filtered.length ? filtered.map((item) => renderRequest(item.entry, item.entry.task.id === entry.task.id)).join("") : uiEmpty({ icon: "CheckCheck", title: "待办已清空", description: "已处理的请求仍保留在全部记录中。", className: "af-list-empty", action: uiButton({ label: "查看全部记录", icon: "ArrowRight", action: "approval-filter", attrs: 'data-filter="all"', variant: "ghost", className: "af-text-button" }) })}</div><div class="af-requests-foot">${icon("ShieldCheck", 15)}<span>每次决定都有迹可循</span></div></aside><section class="ui-card af-review"><header class="af-review-heading"><div class="af-review-eyebrow"><span class="af-task-label">${icon("GitPullRequestArrow", 13)}${e(entry.task.id)}</span>${stateBadge(flow.status, flow.status === "pending" ? "等待人工审批" : undefined)}<span class="af-review-round">第 ${e(flow.round)} 轮</span></div><h2>${e(entry.title)}</h2><div class="af-review-meta"><span>${icon("Bot", 14)}${entry.engineId === "complex" ? "ZCode Workflow" : "Direct AI"}</span><span>${icon("FileDiff", 14)}${filesOf(entry).length} 个文件</span><span>${icon("UserRoundCheck", 14)}2 个人工关卡</span><span>${icon("LockKeyhole", 13)}${state.mode === "demo" ? "演示工作区" : state.snapshot?.capabilities.approve ? "服务端审批" : "只读审批"}</span></div></header><div class="ui-tabs af-review-tabs" role="tablist" aria-label="审批内容">${[
+  const queue = `<heal-approval-queue data-scope="${e(workbenchScope(state))}">
+    ${toolbar}
+    <section class="af-requests" aria-label="审批请求">
+      <div class="af-columns" aria-hidden="true">
+        <span>审批事项</span><span>发起人</span><span>范围 / 轮次</span>
+        <span>当前阶段</span><span>发起时间（北京）</span><span>状态</span><span></span>
+      </div>
+      <div class="af-request-list" role="group" aria-label="审批事项">
+        ${annotated.map((item) => renderRequest(item, item === selected, filter)).join("")}
+      </div>
+      <div class="af-list-empty" role="status" hidden>
+        <span>没有匹配的审批请求</span>
+        ${uiButton({ label: "查看全部记录", action: "approval-filter", attrs: 'data-filter="all"', variant: "ghost" })}
+      </div>
+    </section>
+  </heal-approval-queue>`;
+  return `<div class="af-workspace">${queue}<section class="ui-card af-review"><header class="af-review-heading"><div class="af-review-eyebrow"><span class="af-task-label">${icon("GitPullRequestArrow", 13)}${e(entry.task.id)}</span>${stateBadge(flow.status, flow.status === "pending" ? "等待人工审批" : undefined)}<span class="af-review-round">第 ${e(flow.round)} 轮</span></div><h2>${e(entry.title)}</h2><div class="af-review-meta"><span>${icon("Bot", 14)}${entry.engineId === "complex" ? "ZCode Workflow" : "Direct AI"}</span><span>${icon("FileDiff", 14)}${filesOf(entry).length} 个文件</span><span>${icon("UserRoundCheck", 14)}2 个人工关卡</span><span>${icon("LockKeyhole", 13)}${state.mode === "demo" ? "演示工作区" : state.snapshot?.capabilities.approve ? "服务端审批" : "只读审批"}</span></div></header><div class="ui-tabs af-review-tabs" role="tablist" aria-label="审批内容">${[
     ["flow", "Workflow", "审批流程"],
     ["diff", "FileDiff", "候选变更"],
     ["history", "History", "审批记录"],

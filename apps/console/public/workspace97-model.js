@@ -1,7 +1,9 @@
 // Pure helpers for the minimalist workspace (HUB-UI-07-A / #97).
 // Everything derives from the existing snapshot and agent/run summaries.
 import { getDashboardAnalytics } from "./analytics-model.js";
+import { filterTasks } from "./model.js";
 import { projectTasks } from "./task-model.js";
+import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { getApprovalFlow } from "./approvals.js";
 
 // refreshWorkspace renders before sync. Keep ownership out of the view data and DOM.
@@ -42,10 +44,16 @@ export const displayStatus = (item) =>
 const tasksOf = (snapshot) => (Array.isArray(snapshot?.tasks) ? snapshot.tasks : []);
 const measured = (v) => Number.isFinite(v) && v >= 0;
 const taskCost = (item) => item.result?.cost ?? item.cost;
-function summedCost(rows, select) {
+function costReadings(rows, select) {
   const values = rows.map(select).filter(measured);
-  if (!values.length) return "未采集";
-  return `${values.reduce((sum, n) => sum + n, 0).toLocaleString("zh-CN", { maximumFractionDigits: 6 })}（已上报 ${values.length}/${rows.length}）`;
+  const amount = values.length
+    ? values.reduce((sum, n) => sum + n, 0).toLocaleString("zh-CN", { maximumFractionDigits: 6 })
+    : "未采集";
+  return { amount, reported: values.length, total: rows.length };
+}
+function summedCost(rows, select) {
+  const { amount, reported, total } = costReadings(rows, select);
+  return reported ? `${amount}（已上报 ${reported}/${total}）` : amount;
 }
 
 export const reportedTaskCost = tasks => summedCost(tasks, taskCost);
@@ -58,9 +66,7 @@ export const blockedReason = (item) =>
     : item?.status?.message || "阻塞";
 
 export function blockedList(snapshot) {
-  return tasksOf(snapshot).filter(
-    (t) => t.status?.status === "failed" || t.reconciliation?.status === "required",
-  );
+  return tasksOf(snapshot).filter(isBlocked);
 }
 
 export function pendingApprovals(snapshot) {
@@ -114,7 +120,7 @@ export function costSummary(snapshot, collab) {
     blockedRuns: collab?.loaded ? runs.filter(run => run.status === "blocked").length : null,
     waitingRuns: collab?.loaded ? runs.filter(run => run.status === "waiting_approval").length : null,
     online: collab?.loaded
-      ? agents.filter((a) => a.status !== "offline").length
+      ? agents.filter(a => ["online", "running", "blocked"].includes(a.status)).length
       : (snapshot?.engines || []).filter((x) => ["idle", "running"].includes(x.status)).length,
     onlineKnown: Boolean(collab?.loaded),
   };
@@ -123,9 +129,12 @@ export function costSummary(snapshot, collab) {
 export function decisionSummary(snapshot, collab) {
   const rings = sixRings(snapshot);
   const cost = costSummary(snapshot, collab);
+  const approvals = pendingApprovals(snapshot);
+  const blockers = blockedList(snapshot);
   return {
-    pending: pendingApprovals(snapshot).length,
-    blocked: blockedList(snapshot).length,
+    approvals, blockers,
+    pending: approvals.length,
+    blocked: blockers.length,
     online: cost.online,
     onlineKnown: cost.onlineKnown,
     completeness: Math.round(rings.reduce((s, r) => s + r.score, 0) / rings.length),
@@ -186,19 +195,58 @@ export function initialWorkspace97State() {
     newOpen: false, approvalTaskId: "", summary: null, loading: false };
 }
 
+const timestamp = value => typeof value === "string" ? Date.parse(value) : NaN;
+function workerSummary(tasks, end) {
+  let starts = 0, terminals = 0, errors = 0, tokens = 0, reports = 0;
+  const durations = [];
+  for (const { observation } of tasks) {
+    if (!Array.isArray(observation?.events) ||
+        (observation.source != null && observation.source !== "worker-observation")) continue;
+    for (const event of observation.events) {
+      const at = timestamp(event?.observedAt);
+      if (!Number.isFinite(at) || at > end) continue;
+      if (event.stage === "model-usage" && event.state === "observed") {
+        const total = event.usage?.total;
+        if (Number.isSafeInteger(total) && total >= 0) {
+          tokens += total;
+          reports++;
+        }
+      }
+      if (event.stage !== "model") continue;
+      if (event.state === "start") starts++;
+      if (event.state !== "returned" && event.state !== "error") continue;
+      terminals++;
+      if (event.state === "error") errors++;
+      const ms = event.durationMs;
+      if (Number.isSafeInteger(ms) && ms >= 0 && ms <= 86400000) durations.push(ms);
+    }
+  }
+  durations.sort((a, b) => a - b);
+  return { starts, terminals, errors, tokens, reports, valid: durations.length,
+    p95: durations[Math.ceil(durations.length * 0.95) - 1] };
+}
+
 /** All task report breakdowns use the same project and Shanghai creation dates. */
 export function overviewStats(snapshot, collab, now = Date.now(), period = 7) {
-  const report = getDashboardAnalytics(projectTasks(snapshot), { days: period, now });
+  const tasks = filterTasks(projectTasks(snapshot), { days: 0, now });
+  const scoped = { ...snapshot, tasks, activity: visibleActivity(snapshot) };
+  const report = getDashboardAnalytics(tasks, { days: period, now });
   const failureGroups = new Map();
-  for (const item of report.tasks.filter(isBlocked)) {
-    const label = item.reconciliation?.status === "required" ? "待核对"
-      : item.task.type || item.result?.error?.code || "其他失败";
+  for (const item of report.tasks) {
+    if (item.status?.status !== "failed") continue;
+    const label = item.result?.error?.code || item.task.type || "其他失败";
     failureGroups.set(label, (failureGroups.get(label) || 0) + 1);
   }
   const taskCosts = report.tasks.filter(item => measured(taskCost(item)))
     .map(item => ({ label: item.title || item.task.id, cost: taskCost(item) }));
   const rank = rows => rows.sort((a, b) => b.cost - a.cost).slice(0, 6);
+  const captured = timestamp(snapshot.generatedAt);
   return {
+    worker: workerSummary(report.tasks, Number.isFinite(captured) ? Math.min(captured, now) : now),
+    decision: decisionSummary(scoped, collab),
+    today: costReadings(filterTasks(report.tasks, { days: 1, now }), taskCost),
+    queue: priorityQueue(scoped),
+    activity: recentActivity(scoped, 10),
     days: report.daily.map(day => ({
       ...day, key: day.date,
       successRate: day.completed + day.failed ? Math.round(100 * day.completed / (day.completed + day.failed)) : null,
@@ -209,7 +257,7 @@ export function overviewStats(snapshot, collab, now = Date.now(), period = 7) {
     statusCounts: Object.fromEntries(report.statuses.filter(row => row.count).map(row => [row.id, row.count])),
     failures: [...failureGroups].map(([label, count]) => ({ label, count }))
       .sort((a, b) => b.count - a.count).slice(0, 6),
-    failureTotal: [...failureGroups.values()].reduce((a, b) => a + b, 0),
+    failureTotal: report.metrics.failed,
     periodCosts: rank(taskCosts),
     costCount: taskCosts.length,
     // Agent totals have no per-period attribution. Keep a separate cumulative ranking.
