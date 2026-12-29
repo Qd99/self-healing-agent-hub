@@ -2,6 +2,8 @@ import {
   bindWorkspace, currentWorkspace, initialWorkspace97State, liveWorkspace, workspaceSummary,
 } from "./workspace97-model.js";
 import { workbenchScope } from "./workbench-model.js";
+import { taskTypes } from "./v20/api/contract.generated.js";
+import { createTaskIssueReader, matchesIssueSource, validIssueNumber } from "./task-issue.js";
 
 // Each reset replaces the local state, even when the next login opens the same project.
 export function createWorkspaceContext({ state, render, requireAuthentication }, name, initial, source) {
@@ -46,10 +48,12 @@ export function createWorkspace97Controller(options) {
     state.approvalComment = "";
     state.approvalError = "";
   }
-  const { reset, get, isCurrent, watch } = createWorkspaceContext(options, "workspace97", () => {
+  const context = createWorkspaceContext(options, "workspace97", () => {
     clearApproval();
     return initialWorkspace97State();
-  });
+  }, s => s.snapshot?.auth?.actor);
+  const { reset, get, isCurrent, watch } = context;
+  const syncIssues = createTaskIssueReader(options, context);
 
   async function sync() {
     const ws = get();
@@ -100,13 +104,18 @@ export function createWorkspace97Controller(options) {
     if (state.reportScreen && requestedFullscreen && !document.fullscreenElement) toggleReport();
   }
 
-  function createTask(ws, title, priority) {
+  function createTask(ws, title, data, issueBinding) {
     if (state.mode !== "live") { toast("演示模式请用「发起巡检」创建模拟任务"); return; }
-    if (!isCurrent(ws)) return;
+    if (!isCurrent(ws) || !state.snapshot.capabilities?.trigger || state.pendingAction) return;
+    const type = data.get("type");
+    if (typeof type !== "string" || !Object.hasOwn(taskTypes, type)) {
+      toast("请选择任务类型", "error");
+      return;
+    }
+    const priority = String(data.get("priority") || "medium");
     const branch = state.snapshot.project.defaultBranch;
     void runMutation("trigger", () => api.triggerTask({
-      title: title.slice(0, 160), type: "architecture-violation",
-      priority, branch,
+      title: title.slice(0, 160), type, priority, branch, ...(issueBinding && { issueBinding }),
     }), {
       isCurrent: () => isCurrent(ws),
       onSuccess() {
@@ -158,24 +167,27 @@ export function createWorkspace97Controller(options) {
       event.preventDefault();
       const number = Number(form.dataset.number);
       const w = state.workbench;
-      if (!isCurrent(ws) || ws.convertNumber !== number || w?.view !== "requirements" ||
+      if (!isCurrent(ws) || ws.convertNumber !== number || state.view !== "requirements" || w?.view !== state.view ||
           w.scope !== workbenchScope(state) || w.tab !== "github-issues") return true;
       const item = w.data?.items?.find((i) => i.number === number);
-      if (!item) { toast("需求已不在当前页，请刷新后重试", "error"); return true; }
-      createTask(ws, `需求 #${number}：${item.title}`,
-        String(new FormData(form).get("priority") || "medium"));
+      const { id: projectId, repo } = state.snapshot.project;
+      if (!item || !validIssueNumber(number) || !matchesIssueSource(w.data, repo)) {
+        toast("需求已不在当前页，请刷新后重试", "error");
+        return true;
+      }
+      createTask(ws, `需求 #${number}：${item.title}`, new FormData(form), { projectId, repo, number });
       return true;
     }
     if (form.id === "ws97-new-form") {
       event.preventDefault();
-      if (!ws.newOpen) return true;
+      if (!ws.newOpen || state.view !== "requirements") return true;
       const data = new FormData(form);
       const title = String(data.get("title") || "").trim();
-      if (title) createTask(ws, title, String(data.get("priority") || "medium"));
+      if (title) createTask(ws, title, data);
       return true;
     }
     return false;
   }
 
-  return { reset, sync, handleClick, handleSubmit, toggleReport, closeReport, onFullscreenChange };
+  return { reset, sync, syncIssues, handleClick, handleSubmit, toggleReport, closeReport, onFullscreenChange };
 }

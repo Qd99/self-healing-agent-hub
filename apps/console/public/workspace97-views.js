@@ -1,9 +1,11 @@
 // Minimalist workspace views (HUB-UI-07-A / #97): decision line first,
 // secondary detail in drawers/<details>. Reuses existing controllers/actions.
 import { escapeHtml as e, formatDuration } from "./model.js";
+import { renderTaskEvidence } from "./task-feedback.js";
 import { icon } from "./icons.js";
 import { getApprovalFlow } from "./approvals.js";
 import { renderTaskLayouts, renderTaskPage } from "./task-views.js";
+import { taskTypes } from "./v20/api/contract.generated.js";
 import { renderStudioDashboard, reportTrend } from "./dashboard.js";
 import { renderRequirements } from "./workbench-requirements.js";
 import { initialWorkbench, workbenchScope } from "./workbench-model.js";
@@ -29,6 +31,10 @@ const mobileBar = (items) => `<nav class="ws97-mobilebar" aria-label="主操作"
 const taskBtn = (item, label) =>
   `<button type="button" class="ws97-row-main" data-action="ws97-task-open" data-id="${e(item.task.id)}">${label}</button>`;
 
+const taskCostCoverage = today => today.reported
+  ? `已上报 ${today.reported}/${today.total} 项`
+  : today.total ? "暂无费用上报" : "今日暂无新任务";
+
 function decisionLine({ decision: d, today }) {
   const cell = (label, value, view, alert, hint = "") =>
     `<button type="button" class="ws97-decision ${alert ? "is-alert" : ""}" ${hint ? `title="${e(hint)}"` : ""} data-action="navigate" data-view="${view}">
@@ -39,7 +45,7 @@ function decisionLine({ decision: d, today }) {
     ${cell(d.onlineKnown ? "Agent 在线" : "引擎可用", d.online, "agents")}
     ${cell("预算告警", "未采集", "agents")}
     ${cell("六环完整度", `${d.completeness}%`, "overview")}
-    ${cell("今日新任务费用", today.amount, "metrics", false, `已上报 ${today.reported}/${today.total} · 沿用来源单位`)}
+    ${cell("今日新任务费用", today.amount, "metrics", false, `${taskCostCoverage(today)} · 沿用来源单位`)}
   </section>`;
 }
 
@@ -83,7 +89,7 @@ function activityPanel(activity) {
 function budgetPanel({ decision: { cost }, costRanking, today }) {
   return `<section class="ws97-card ws97-budget" aria-label="成本预算">
     <h2>成本预算 ${navBtn("指标页 →", "metrics")}</h2>
-    <p>今日新任务费用 ${e(today.amount)} · 已上报 ${today.reported}/${today.total} 项</p>
+    <p>今日新任务费用 ${e(today.amount)} · ${taskCostCoverage(today)}</p>
     <p>Agent 累计 ${e(cost.agentCost)} · Run ${e(cost.runCost)} · 任务 ${e(cost.taskCost)}</p>
     <p class="ws97-hint">${cost.blockedRuns === null ? "Run 状态未读取" : `Run 阻塞 ${cost.blockedRuns} · 待审批 ${cost.waitingRuns}`}</p>
     <p class="ws97-hint">预算告警、按模型计费未采集。预算上限在 Agents 页按 Agent 配置。</p>
@@ -91,7 +97,7 @@ function budgetPanel({ decision: { cost }, costRanking, today }) {
     ${costRanking.length ? costRanking.map(row => `<div class="ws97-ring"><span title="${e(row.label)}">${e(row.label)}</span>
       <span class="ws97-bar"><i style="width:${costRanking[0].cost ? row.cost / costRanking[0].cost * 100 : 0}%"></i></span><b>${e(row.cost)}</b></div>`).join("")
       : empty("未采集")}
-    <p class="ws97-hint">Agent 自报累计值，不按所选任务周期拆分。各项费用沿用来源单位。</p>
+    <p class="ws97-hint">Agent 账面累计值，不按所选任务周期拆分。各项费用沿用来源单位。</p>
   </section>`;
 }
 
@@ -147,10 +153,10 @@ export function overviewReports(s, st = overviewStats(s.snapshot, workspaceSumma
   const agents = displayedAgents.get(s.snapshot);
   const refresh = paused ? "已暂停" : s.mode === "live" ? "自动刷新 · 15 秒轮询" : "演示快照";
   const metrics = [
-    ["待审批", d.pending, "当前可审批节点"],
+    ["待审批", d.pending, "待审批任务数"],
     ["阻塞", d.blocked, "失败或待核对"],
     agents == null ? ["引擎可用", d.online, "空闲或运行中"] : ["Agent 在线", agents, "协作摘要"],
-    ["今日新任务费用", today.amount, `已上报 ${today.reported}/${today.total} 项`],
+    ["今日新任务费用", today.amount, taskCostCoverage(today)],
     ["任务成功率", st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`, `完成 ${week.completed} · 失败 ${week.failed}`],
     ["六环完整度", `${d.completeness}%`, "快照信号估算"],
   ];
@@ -192,10 +198,6 @@ export function renderOverview97(state) {
 }
 
 function evidenceChain(item) {
-  const checks = [
-    ...(item.evidence?.checksPass || item.result?.evidence?.checksPass || []).map((c) => [c, true]),
-    ...(item.evidence?.checksFail || item.result?.evidence?.checksFail || []).map((c) => [c, false]),
-  ];
   const changes = item.result?.changes || {};
   const repo = item.task.payload?.repo || "";
   const link = (label, path, ok) => ok && repo
@@ -206,8 +208,7 @@ function evidenceChain(item) {
     link("Commit", `commit/${changes.commit}`, typeof changes.commit === "string"),
   ].filter(Boolean).join(" · ");
   return `<h3>证据链</h3>
-    ${checks.length ? checks.map(([c, ok]) => `<p class="ws97-check ${ok ? "is-ok" : "is-bad"}">${icon(ok ? "Check" : "X", 13)}<code>${e(c)}</code></p>`).join("")
-      : `<p class="ws97-hint">暂无检查证据</p>`}
+    ${renderTaskEvidence(item)}
     <h3>关联 PR / Issue</h3><p>${links || '<span class="ws97-hint">未关联</span>'}</p>
     <h3>成本</h3><p>${item.result?.cost != null || item.cost != null
       ? e(String(item.result?.cost ?? item.cost)) : '<span class="ws97-hint">快照未提供单任务成本</span>'}</p>`;
@@ -295,6 +296,11 @@ export function renderRequirements97(s) {
   const tree = requirementTree(items, w.detail?.item);
   const ws = currentWorkspace(s, "workspace97") || {};
   const convertItem = items.find((i) => i.number === ws.convertNumber);
+  const taskTypeField = `<label>任务类型<select name="type" required>
+    <option value="" disabled selected>请选择任务类型</option>
+    ${Object.entries(taskTypes).map(([value, label]) =>
+      `<option value="${e(value)}">${e(label)}</option>`).join("")}
+  </select></label>`;
   return `<div class="ws97-page">
     ${approvalEntry(s)}
     <section class="ws97-card" aria-label="需求拆解">
@@ -320,17 +326,19 @@ export function renderRequirements97(s) {
         : empty("本页暂无需求", "完整工作区可翻页/切换 open-closed")}
       ${convertItem ? `<form id="ws97-convert-form" class="ws97-convert" data-number="${e(convertItem.number)}">
         <p>确认把需求 #${e(convertItem.number)}「${e(convertItem.title)}」转成 Hub 任务？</p>
+        ${taskTypeField}
         <label>优先级<select name="priority">
           ${["low", "medium", "high", "urgent"].map((p) =>
             `<option value="${p}" ${ws.convertPriority === p ? "selected" : ""}>${priorityLabel(p)}</option>`).join("")}
         </select></label>
         <div class="ws97-row-actions">
           <button type="button" class="btn" data-action="ws97-requirement-convert-cancel">取消</button>
-          <button type="submit" class="btn btn-primary" ${s.pendingAction ? "disabled" : ""}>确认转任务</button>
+          <button type="submit" class="btn btn-primary" ${s.snapshot.capabilities?.trigger && !s.pendingAction ? "" : "disabled"}>确认转任务</button>
         </div></form>` : ""}
       ${ws.newOpen ? `<form id="ws97-new-form" class="ws97-convert">
         <p class="ws97-hint">新建需求先落为 Hub 任务（GitHub Issue 需在完整工作区编辑/发布，控制台无直接建 Issue 接口）。</p>
         <label>标题<input name="title" required maxlength="160" autocomplete="off"></label>
+        ${taskTypeField}
         <label>优先级<select name="priority">
           ${["low", "medium", "high", "urgent"].map((p) => `<option value="${p}">${priorityLabel(p)}</option>`).join("")}
         </select></label>

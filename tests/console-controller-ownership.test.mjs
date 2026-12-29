@@ -350,9 +350,9 @@ test("workspace97: conversion keeps task type, priority, branch and title and ig
   state.workbench = { view: "requirements", scope: workbenchScope(state), tab: "github-issues",
     data: { items: [{ number: 23, title: "synthetic" }] } };
   click("ws97-requirement-convert", "23");
-  submit("ws97-convert-form", { number: "23" }, { priority: "high" });
+  submit("ws97-convert-form", { number: "23" }, { type: "architecture-violation", priority: "high" });
   assert.deepEqual(payload, { title: "需求 #23：synthetic", type: "architecture-violation",
-    priority: "high", branch: "dev" });
+    priority: "high", branch: "dev", issueBinding: { projectId: "A", repo: "org/A", number: 23 } });
   controller.reset();
   click("ws97-requirement-new");
   assert.equal(hooks.isCurrent(), false);
@@ -439,7 +439,7 @@ test("workspace97: stale issue form cannot use the next project's default branch
     data: { items: [{ number: 23, title: "old" }] } };
   click("ws97-requirement-convert", "23");
   state.snapshot = snapshot("B");
-  submit("ws97-convert-form", { number: "23" });
+  submit("ws97-convert-form", { number: "23" }, { type: "doc-outdated" });
   assert.deepEqual(calls, []);
 });
 
@@ -597,7 +597,7 @@ test("workspace97: a current new task preserves the title limit, priority and su
     runMutation(key, request, callbacks) { request(); callbacks.onSuccess(); },
   });
   click("ws97-requirement-new");
-  submit("ws97-new-form", {}, { title: "   " + "x".repeat(161), priority: "urgent" });
+  submit("ws97-new-form", {}, { title: "   " + "x".repeat(161), type: "architecture-violation", priority: "urgent" });
   assert.deepEqual(payload, { title: "x".repeat(160), type: "architecture-violation",
     priority: "urgent", branch: "dev" });
   assert.equal(state.workspace97.newOpen, false);

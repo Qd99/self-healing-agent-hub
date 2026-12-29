@@ -168,3 +168,14 @@ test("pausing holds the displayed Agent count for that snapshot only, including 
     assert.ok(pause(s.snapshot).includes("<dt>引擎可用</dt>"));
   }
 });
+
+test("empty task costs and default ledger balances do not imply cost reports", () => {
+  const s = state([task("missing", "skipped")]);
+  for (const reportScreen of [false, true]) {
+    const html = renderShell({ ...s, reportScreen });
+    assert.ok(html.includes("今日新任务费用"));
+    assert.ok(html.includes("暂无费用上报"));
+    assert.doesNotMatch(html, /已上报 0\/|Agent 自报累计值/);
+  }
+  assert.match(renderShell(s), /Agent 账面累计值/);
+});

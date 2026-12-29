@@ -491,6 +491,7 @@ export interface ConsoleTriggerRequest {
   priority: Priority;
   branch?: string;
   description?: string;
+  issueBinding?: { projectId: string; repo: string; number: number };
   requestId?: string;
 }
 

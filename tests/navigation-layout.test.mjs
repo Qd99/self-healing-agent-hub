@@ -235,6 +235,30 @@ if (process.env.NAV_BROWSER) {
         assert.ok(await button.evaluate(hitTest), action);
       }
     });
+    await t.test("mobile filter selection stays visible after the view is rebuilt", async (filters) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      for (const [view, selector] of [
+        ["trace", ".r98-chips button"],
+        ["activity", "[data-action=ops99-action-kind]"],
+        ["knowledge", ".k100-chips [data-action=kr100-stage]"],
+        ["radar", "[data-action=kr100-decision-filter]"],
+      ]) {
+        await filters.test(view, async () => {
+          await page.goto(`${origin}/healing/?demo=1${publicHash(view)}`);
+          const choices = page.locator(selector);
+          for (const selected of [choices.last(), choices.first()]) {
+            await selected.click();
+            await afterLayout();
+            assert.equal(await selected.getAttribute("aria-pressed"), "true");
+            assert.ok(await selected.evaluate(button => {
+              const item = button.getBoundingClientRect();
+              const bar = button.parentElement.getBoundingClientRect();
+              return item.left >= bar.left - 1 && item.right <= bar.right + 1;
+            }), "the selected filter must be inside the horizontal list");
+          }
+        });
+      }
+    });
     assert.deepEqual(errors, []);
   });
 }

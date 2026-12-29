@@ -1,4 +1,9 @@
-import { idempotent, previousRequest } from "./console-requests.mjs";
+import {
+  idempotent,
+  previousRequest,
+  retryReplayKey,
+  triggerIssueNumber,
+} from "./console-requests.mjs";
 import { createAdvancedStore } from "./advanced-store.mjs";
 import { createTraceQuality } from "./trace-quality.mjs";
 import { createWorkbenchService } from "./workbench-service.mjs";
@@ -393,7 +398,7 @@ export function createHealingService({
       tasks: state.tasks.map((entry) => {
         const observation = observations.read(entry.task.id);
         return {
-          ...publicTask(entry),
+          ...publicTask(entry, scope),
           ...(observation.events.length ? { observation } : {}),
         };
       }),
@@ -520,15 +525,21 @@ export function createHealingService({
     const priority = member(input.priority, PRIORITIES);
     const description = text(input.description ?? title, 10000, true);
     const branch = branchName(input.branch ?? config.project.defaultBranch);
-    const retryCount = retryOf
-      ? retryOf.task.payload.context.retryCount + 1
-      : 0;
+    const parent = retryOf?.task.payload;
+    const source = parent?.context.source ?? trustedSource;
+    const issueNumber = parent
+      ? parent.context.issueNumber
+      : triggerIssueNumber(input, config.project);
+    if (
+      parent &&
+      issueNumber !== undefined &&
+      retryOf.projectScope !== projectOf(config.project)
+    )
+      conflict("关联的 Issue 不属于当前项目，无法重试。");
+    const retryCount = parent ? parent.context.retryCount + 1 : 0;
     integer(retryCount, 10000);
     const rule = route(config, state, type, retryCount);
-    if (
-      retryOf?.task.payload.context.source &&
-      rule.processor.action !== "create-pr"
-    )
+    if (parent?.context.source && rule.processor.action !== "create-pr")
       fail(422, "INVALID_ROUTE", "Jenkins 修复重试需要 create-pr 路由。");
     const id = randomUUID();
     const entry = {
@@ -538,27 +549,19 @@ export function createHealingService({
         type,
         priority,
         payload: {
-          repo:
-            retryOf?.task.payload.repo ??
-            trustedSource?.repo ??
-            config.project.repo,
+          repo: parent?.repo ?? trustedSource?.repo ?? config.project.repo,
           branch,
           files: [],
           errorDetails: { message: description },
           context: {
             retryCount,
+            ...(issueNumber !== undefined && { issueNumber }),
             ...(retryOf ? { retryOf: retryOf.task.id } : {}),
-            ...((retryOf?.task.payload.context.source ?? trustedSource)
+            ...(source
               ? {
-                  source: copy(
-                    retryOf?.task.payload.context.source ?? trustedSource,
-                  ),
-                  commitSha: (
-                    retryOf?.task.payload.context.source ?? trustedSource
-                  ).commitSha,
-                  ciJobUrl: (
-                    retryOf?.task.payload.context.source ?? trustedSource
-                  ).buildUrl,
+                  source: copy(source),
+                  commitSha: source.commitSha,
+                  ciJobUrl: source.buildUrl,
                 }
               : {}),
           },
@@ -622,6 +625,7 @@ export function createHealingService({
         ? "只读报告已核验，不可重派或撤回。"
         : "只读报告的外部运行结果尚无可信接管或撤回路径，请人工核对。");
     if (action === "retry") {
+      if (Object.hasOwn(body, "issueBinding")) invalid();
       if (!["failed", "cancelled"].includes(entry.status.status))
         conflict("只有失败或已取消的任务可以重试。");
       if (
@@ -859,7 +863,8 @@ export function createHealingService({
             changed: true,
             value: { message: "任务已创建。", taskId: entry.task.id },
           };
-        }, reportDispatch.replayKey(state, config.project, body, identity)),
+        }, reportDispatch.replayKey(state, config.project, body, identity) ??
+          (body?.issueBinding !== undefined ? projectOf(config.project) : undefined)),
       );
       if (!ticket) return result;
       const ack = await reportDispatch.send(ticket, async () => projectOf((await loadConfig()).project));
@@ -878,7 +883,7 @@ export function createHealingService({
         idempotent(state, `${action}:${id}`, body, identity, () => ({
           changed: true,
           value: actionOn(state, config, id, action, body, identity, time),
-        })),
+        }), retryReplayKey(state, config.project, action, [{ id }])),
       );
     },
     reconcile(id, body, actor) {
@@ -950,8 +955,10 @@ export function createHealingService({
     bulk(body, actor) {
       object(body);
       member(body.type, new Set(["cancel", "retry"]));
+      if (body.type === "retry" && Object.hasOwn(body, "issueBinding")) invalid();
       const items = list(body.items, 100, (item) => {
         object(item);
+        if (body.type === "retry" && Object.hasOwn(item, "issueBinding")) invalid();
         return { id: text(item.id, 100), revision: integer(item.revision) };
       });
       if (
@@ -1004,7 +1011,7 @@ export function createHealingService({
               report,
             },
           };
-        }),
+        }, retryReplayKey(state, config.project, body.type, items)),
       );
     },
     decide(id, body, actor) {
