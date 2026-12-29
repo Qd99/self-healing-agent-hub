@@ -77,6 +77,41 @@ test("group Thinking discloses only a stored public progress message", () => {
   assert.match(renderRoomsPage(c), /data-progress="step">\s*<summary/);
   c.collab.openProgress.add("step");
   assert.match(renderRoomsPage(c), /data-progress="step" open>[^]*?Thinking[^]*?测试 &lt;ok&gt;/);
+  assert.match(renderRoomsPage(c), /class="collab-page collab-chat"/);
+  assert.match(renderRoomsPage(c), /role="region" aria-label="群聊消息" tabindex="0"/);
+  c.collab.rooms[0].type = "dm";
+  assert.doesNotMatch(renderDmPage(c), /<details|Thinking/);
+  assert.match(renderDmPage(c), /测试 &lt;ok&gt;/);
+});
+
+test("thread redraw follows the bottom, preserves reading position and drops progress on reset", () => {
+  const state = { mode: "live", view: "rooms" };
+  const ctrl = createCollabController({ state });
+  state.collab.selectedRoom = "g";
+  const step = { dataset: { progress: "step" }, open: true };
+  let thread;
+  const app = { querySelector: (selector) => selector === ".collab-messages" ? thread : null };
+  const redraw = (room, height) => {
+    state.collab.selectedRoom = room;
+    const restore = ctrl.preserveThread(app);
+    thread = { dataset: { room }, clientHeight: 200, scrollTop: 0, scrollHeight: height,
+      querySelectorAll: () => room === "g" ? [step] : [] };
+    restore();
+    return thread.scrollTop;
+  };
+  assert.equal(redraw("g", 900), 900);
+  thread.scrollTop = 699;
+  assert.equal(redraw("g", 1200), 1200);
+  assert.ok(state.collab.openProgress.has("step"));
+  step.open = false;
+  thread.scrollTop = 130;
+  assert.equal(redraw("g", 1500), 130);
+  assert.ok(!state.collab.openProgress.has("step"));
+  step.open = true;
+  assert.equal(redraw("h", 1100), 1100);
+  assert.ok(state.collab.openProgress.has("step"));
+  ctrl.reset();
+  assert.equal(state.collab.openProgress.size, 0);
 });
 
 test("a named event during a read catches up, and replay never duplicates messages or drafts", async (t) => {
@@ -180,6 +215,7 @@ test("an IME keeps its input node through live refresh and flushes the final tex
   const state = { mode: "live", view: "rooms" };
   const render = t.mock.fn();
   const ctrl = createCollabController({ state, render });
+  state.collab.rooms = [{ id: "test-room", type: "project" }];
   state.collab.selectedRoom = "test-room";
   const target = { id: "collab-draft", isConnected: true, form: { dataset: { room: "test-room" } }, value: "ce" };
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -204,6 +240,7 @@ test("a confirmed send releases the composer while room history is still refresh
   });
   const room = { id: "test-room", type: "project" };
   const other = { id: "other-room", type: "project" };
+  const agents = ["first-agent", "next-agent"].map((id) => ({ id, status: "online" }));
   const state = { view: "rooms", mode: "live" };
   let confirmPost;
   let finishRead;
@@ -211,7 +248,7 @@ test("a confirmed send releases the composer while room history is still refresh
   const api = {
     superagentPostMessage: () => new Promise((resolve) => { confirmPost = resolve; }),
     superagentRooms: async () => ({ rooms: [room, other] }),
-    superagentAgents: async () => ({ agents: [] }),
+    superagentAgents: async () => ({ agents }),
     superagentRuns: async () => ({ runs: [] }),
     superagentMessages: () => waiting,
   };
@@ -223,6 +260,11 @@ test("a confirmed send releases the composer while room history is still refresh
   const submit = () => ctrl.handleSubmit({ target: form, preventDefault() {} });
   const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+  submit();
+  assert.equal(confirmPost, undefined, "a form outside the current room cannot send");
+  c.rooms = [room, other];
+  c.selectedRoom = room.id;
+  c.agents = agents;
   submit();
   assert.equal(c.busy, "send");
   assert.equal(c.drafts.get(room.id), "第一条");

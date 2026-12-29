@@ -4,6 +4,7 @@
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderTracePage } from "./trace-views.js";
 import { currentTracePipeline } from "./trace-pipelines.js";
+import { currentWorkspace } from "./workspace97-model.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { renderDeliveryPage } from "./delivery-views.js";
 import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
@@ -16,7 +17,7 @@ import {
   traceSpans, visibleSpans,
 } from "./rnd98-model.js";
 
-const rnd = (s) => s.rnd98 || initialRnd98State();
+const rnd = (s) => currentWorkspace(s, "rnd98") || initialRnd98State();
 const empty = (title) => `<p class="r98-empty">${e(title)}</p>`;
 const more = (label, body) =>
   `<details class="r98-more"><summary>${e(label)}</summary>${body}</details>`;
@@ -123,7 +124,7 @@ function caseDrawer(row) {
 export function renderTests98(s) {
   const r = rnd(s);
   const jobs = (r.jobs?.items || []).filter((j) => ["test", "red-green"].includes(j.kind));
-  const job = r.job;
+  const job = r.job?.id === r.jobId && !["loading", "error"].includes(r.jobState) ? r.job : null;
   const summary = testSummary(job);
   const groups = failureGroups(job);
   const rows = jobResults(job).filter((row) =>
@@ -158,6 +159,7 @@ export function renderTests98(s) {
             确认按原配置重跑（${e(job.profile)}）</label>
           <button type="submit" class="r98-primary" ${s.mode === "demo" || s.pendingAction ? "disabled" : ""}>重跑</button>
         </form>`
+      : r.jobState === "error" ? empty(`执行记录 ${r.jobId} 读取失败：${r.jobError}`)
       : empty(r.jobState === "loading" ? "正在读取…" : "选择一条执行查看结果")}
     </section>
     ${selectedCase ? caseDrawer(selectedCase) : ""}
