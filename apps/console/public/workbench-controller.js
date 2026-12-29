@@ -8,7 +8,14 @@ function checkMonitoringResult(tab, query, data) {
   const invalid = () => { throw new Error("监控响应与当前查询不符或格式错误。"); };
   if (query.namespace && data.namespace !== query.namespace) invalid();
   if (tab === "metrics") {
-    const unit = { cpu: "cores", memory: "bytes", restarts: "count" }[query.metric];
+    const templates = data.templates ?? [];
+    if (!Array.isArray(templates) || templates.length > 24 || templates.some(q => !q ||
+        typeof q.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(q.id) || typeof q.label !== "string" ||
+        !["cores","bytes","count","ms","perSecond","seconds","ratio"].includes(q.unit))) invalid();
+    const defaults = { cpu: "cores", memory: "bytes", restarts: "count" };
+    const unit = Object.hasOwn(defaults, query.metric) ? defaults[query.metric] :
+      templates.find(q => q.id === query.metric)?.unit;
+    if (!unit) invalid();
     if (data.metric !== query.metric || data.range !== query.range || data.unit !== unit ||
         !Number.isFinite(data.start) || !Number.isFinite(data.end) || data.start >= data.end ||
         !Array.isArray(data.points) || data.points.length > 241) invalid();
@@ -22,8 +29,17 @@ function checkMonitoringResult(tab, query, data) {
     }
     return;
   }
+  if (tab === "panels") {
+    const uid = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,40}$/.test(value);
+    if (data.dashboard?.uid !== query.dashboard || !uid(query.dashboard) ||
+        !Array.isArray(data.dashboards) || !data.dashboards.every(uid) || !data.dashboards.includes(query.dashboard) ||
+        !Array.isArray(data.panels) || data.panels.some(p => !Number.isSafeInteger(p?.id) || p.id <= 0 ||
+          typeof p.title !== "string" || typeof p.canEmbed !== "boolean") ||
+        !Array.isArray(data.datasources) || data.datasources.some(d => !uid(d?.uid) || !["prometheus","alertmanager","loki"].includes(d.type))) invalid();
+    return;
+  }
   if (!Array.isArray(data.items) || data.items.some(row => !row || typeof row !== "object")) invalid();
-  if (tab === "alerts") {
+  if (tab === "alerts" || tab === "alert-rules") {
     if (data.items.some(row => row.namespace !== query.namespace)) invalid();
   } else if (data.page !== query.page || data.items.some(row => !Number.isFinite(Date.parse(row.at)))) {
     invalid();
@@ -56,6 +72,8 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       throw Object.assign(new Error("GitHub 来源与当前项目不一致，请刷新后核对。"), { code: "GITHUB_SOURCE_CHANGED" });
   }
   function clearSelection(w){
+    w.embedPanelId = null;
+    w.panelId = null;
     w.closedFindingGroups = null;
     w.openFindingHistory = null;
     w.findingDraft = null;
@@ -190,10 +208,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           w.data = data;
           return;
         }
-        const params = w.tab === "alerts" ? { namespace } : { namespace, metric: w.metric, range: w.range };
+        const params = { namespace };
+        if (w.tab === "metrics") Object.assign(params, { metric: w.metric, range: w.range });
+        if (w.tab === "panels") params.dashboard = w.dashboardUid || state.snapshot.monitoring.grafana.dashboardUid;
         const data = await read(w.tab, params);
         if (!isCurrent(w,g)) return;
         checkMonitoringResult(w.tab, params, data);
+        if (w.tab === "panels" && !data.panels.some(p => p.id === w.embedPanelId && p.canEmbed))
+          w.embedPanelId = null;
+        if (w.tab === "metrics") w.metricTemplates = data.templates || [];
         if (w.tab === "metrics" && w.sampleIndex !== null) {
           const at = w.data?.points?.[w.sampleIndex]?.[0];
           const index = data.points.findIndex(point => point[0] === at);
@@ -220,6 +243,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
       if (w.view === "metrics") {
+        w.embedPanelId = null;
         w.data = null;
         w.sampleIndex = null;
         if (error.code === "ADVANCED_DISABLED") {
@@ -256,6 +280,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     event.preventDefault?.();
     if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
+    }else if(action==="wb-panel-embed" && w.tab==="panels"){
+      const id = Number(button.dataset.id);
+      if (usable() && w.data?.panels.some(p => p.id === id && p.canEmbed))
+        w.embedPanelId = w.embedPanelId === id ? null : id;
+      render();
     }else if(action==="wb-finding-repair" && w.tab==="findings"){
       const row = w.data?.items.find(item => item.id === button.dataset.id);
       if (repairBlock(state, w, row)) return true;
@@ -430,7 +459,16 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(id==="wb-github-state"){if(dirty(w)){render();return true;}w.githubState=value;reload(w);return true;}
     if(id==="wb-namespace"){
       if (w.tab === "findings" && !state.snapshot?.monitoring?.namespaces?.includes(value)) return true;
-      w.namespace=value;reload(w);return true;
+      if (w.metricTemplates?.some(q => q.id === w.metric)) w.metric = "cpu";
+      w.metricTemplates=[];w.dashboardUid=null;w.namespace=value;reload(w);return true;
+    }
+    if(id==="wb-dashboard" && w.tab==="panels") {
+      if (!w.data?.dashboards.includes(value)) return true;
+      w.dashboardUid=value;reload(w);return true;
+    }
+    if(id==="wb-panel" && w.tab==="panels") {
+      if (!w.data?.panels.some(p => p.id === Number(value))) return true;
+      w.panelId=Number(value);w.embedPanelId=null;render();return true;
     }
     if(id==="wb-metric"){w.metric=value;reload(w);return true;}
     if(id==="wb-range"){w.range=value;reload(w);return true;}

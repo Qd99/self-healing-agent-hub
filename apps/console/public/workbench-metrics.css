@@ -192,3 +192,9 @@
     flex: 1 1 125px;
   }
 }
+
+.wm-frame { width: 100%; height: clamp(260px, 45vh, 480px); margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.wm-source { display: flex; align-items: baseline; gap: 12px; overflow-wrap: anywhere; }
+.wm-source span, .wm-rule small { color: var(--muted); font-size: 12.5px; }
+.wm-rule { display: grid; gap: 4px; margin-block: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.wm-rule code { overflow-wrap: anywhere; white-space: pre-wrap; }

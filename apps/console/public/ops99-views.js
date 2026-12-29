@@ -89,6 +89,7 @@ export function renderMetrics99(s) {
        <p class="ui-section-note">成本为 Run 自报 cost 按创建日汇总；无 Run 的日子为 0，不插值。单位与预算配置一致。</p>`
     : empty("该范围内暂无 Run 成本", "Agent 执行并上报 cost 后显示。");
   return `<div class="o99-page">
+    ${card("完整性能监控", "Activity", renderWorkbenchPage(s))}
     ${kpis([
       ["范围成本", money(series.total), `近 ${o.rangeDays} 天 · ${series.runCount} 个 Run`],
       ["Agent", String(o.agents.length), `${o.agents.filter((a) => a.status !== "offline").length} 个在线`],
@@ -103,7 +104,6 @@ export function renderMetrics99(s) {
       ? ranking.map((row, i) => `<div class="o99-rowline o99-rank"><span>${i + 1}. ${e(row.name)}</span>
           <small>${row.runs} 个 Run</small><strong>${money(row.cost)}</strong></div>`).join("")
       : empty("暂无排行数据")))}
-    ${more("完整性能监控（旧视图：指标 / 实时告警 / 告警接入 / 服务性能 / 告警历史）", renderWorkbenchPage(s))}
     ${mobileBar([["刷新", "refresh"], ["自愈", "navigate", 'data-view="healing"'], ["执行器", "navigate", 'data-view="engines"']])}
   </div>`;
 }

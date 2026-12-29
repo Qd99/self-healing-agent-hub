@@ -51,6 +51,8 @@ export async function createV20Hub(t, options = {}) {
     integrationsEnv: options.integrationsEnv ?? {},
     integrationsConfig: options.integrationsConfig ?? {},
     integrationsFetch: options.integrationsFetch,
+    grafanaAllowedOrigins: options.grafanaAllowedOrigins,
+    grafanaFetch: options.grafanaFetch,
     secureCookies: options.secureCookies ?? false,
   });
   server.listen(0, "127.0.0.1");

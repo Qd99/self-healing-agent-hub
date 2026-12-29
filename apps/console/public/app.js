@@ -1,3 +1,4 @@
+import { paintConsoleWithPanel } from "./grafana-frame.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
@@ -193,6 +194,7 @@ function fitFlowCanvas(canvas) {
   space.style.setProperty("--af-fit", String(fit));
 }
 
+let panelOwner = null;
 function render() {
   if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
@@ -252,7 +254,11 @@ function render() {
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
     : null;
   const restoreThread = chatFocusView() && collabController.preserveThread(app);
-  app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  const nextPanelOwner = state.view === "metrics" && !state.authRequired && state.workbench?.embedPanelId
+    ? state.workbench : null;
+  const html = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  paintConsoleWithPanel(app, html, nextPanelOwner !== null && nextPanelOwner === panelOwner);
+  panelOwner = nextPanelOwner;
   if (restoreThread) restoreThread();
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;

@@ -166,9 +166,15 @@ Prometheus 自动生成 `up`，成功抓取为 1，失败为 0。它表示目标
 
 ## 外部打开与嵌入
 
-当前集成在用户操作后打开 Grafana 外部页面，使用 `noopener noreferrer`，不在后台加载 iframe，也不传递浏览器 API token。Grafana 登录沿用用户在目标站点的正常登录流程。
+指标页按项目已配置的 dashboard UID 与 Prometheus UID 读取元数据。服务端使用既有来源白名单和凭据引用。浏览器可在 Grafana 中打开所选面板，沿用浏览器自己的登录会话。
 
-本版本不提供 iframe 嵌入。嵌入能力还取决于目标 Grafana 的认证、实例配置、Cookie 和浏览器框架策略；需要嵌入时另行核对目标环境的官方说明。[Share dashboards and panels](https://grafana.com/docs/grafana/latest/visualizations/dashboards/share-dashboards-panels/)
+`HUB_GRAFANA_CATALOG_JSON` 是可选的服务端 JSON 数组。每个条目必须与当前快照的 `projectId`、`repo`、`baseUrl`、`orgId`（未配置则为空）、`primaryDashboardUid`、`datasourceUid` 和 `namespace` 全部匹配。该条目可声明下列读取范围。
+
+- `dashboards` 是 `{uid, embedPanelIds: number[]}` 的列表。页面只读取明确绑定的仪表盘，嵌入需单独列出面板 ID。启用嵌入前，管理员须确认该面板对所绑定项目和命名空间可见，以及 Grafana 端的访问控制、Cookie 和框架策略。变量只负责选择视图。用户显式点击后才创建跨来源 iframe；若上游要求登录或拒绝框架，可用始终可见的外部打开链接。服务端鉴权头不会交给浏览器。
+- `datasources` 是 `{uid, type}` 的附加列表，支持 Prometheus、Alertmanager、Loki 的元数据身份核对。PromQL 和规则读取只使用项目已配置的主 Prometheus 数据源。无额外绑定时，只发现当前仪表盘与主数据源，面板仅支持外部打开。
+- `queries` 可选，每项含 `id`、`label`、`series`、`operation` 和 `unit`。序列名称使用 Prometheus 指标标识符，操作仅支持 `sum`、`avg`、`max` 和固定五分钟 `rate` 的求和，单位支持 `cores`、`bytes`、`count`、`ms`、`seconds`、`perSecond`、`ratio`。服务器构造带精确命名空间选择器的聚合；浏览器选择模板和时间窗。直连模式的扩展模板另需绑定 `directOrigin` 到实际已配置的 Prometheus 来源。
+
+**只读接口。** `GET /api/healing/workbench/panels?namespace=…&dashboard=…` 返回已授权仪表盘标识、已选仪表盘标题、面板 ID/标题/类型/嵌入许可和已验证的数据源。 `GET /api/healing/workbench/alert-rules?namespace=…` 按规则组投影显式带该命名空间静态标签的定义，包含名称、表达式、持续时间及求值健康度。当前触发实例仍通过 `workbench/alerts` 读取；两种结果分别呈现。上游网关认证和 Grafana 授权需要在受信部署中配置。上游拒绝读取时页面显示读取失败，Hub 会话保持独立。
 
 ## 网关快照与模块接口
 
