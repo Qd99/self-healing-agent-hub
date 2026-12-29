@@ -49,7 +49,12 @@ def publish(candidate,decision,dry=False):
         deployment=kube("deployment","hub-packages")
         meta=deployment.get("spec",{}).get("template",{}).get("metadata",{}).get("annotations",{})
         volumes=deployment.get("spec",{}).get("template",{}).get("spec",{}).get("volumes",[])
-        if (meta.get("hub.release/bundle")==values["bundle"] and meta.get("hub.release/chart")==values["chartHash"]
+        status=deployment.get("status",{})
+        generation=deployment.get("metadata",{}).get("generation")
+        replicas=deployment.get("spec",{}).get("replicas",1)
+        ready=(generation and status.get("observedGeneration")==generation and replicas>0 and
+               all(status.get(key)==replicas for key in ("updatedReplicas","readyReplicas","availableReplicas","replicas")))
+        if (ready and meta.get("hub.release/bundle")==values["bundle"] and meta.get("hub.release/chart")==values["chartHash"]
             and any(v.get("name")=="runtime" and v.get("image",{}).get("reference")==reference for v in volumes)):
             return
     with tempfile.NamedTemporaryFile(mode="w") as f:
@@ -57,10 +62,10 @@ def publish(candidate,decision,dry=False):
         f.flush()
         cmd=[str(ROOT/"helm"),"upgrade","--install",NAME,str(ROOT/"chart"),"-n","argocd",
              "-f",f.name,"--skip-crds","--history-max","4",
-             "--wait","--timeout","4m"]
+             "--wait","--atomic","--timeout","4m"]
         if dry: cmd.extend(["--dry-run=server","--hide-secret"])
         proc=subprocess.run(cmd,
-                            capture_output=True,timeout=265)
+                            capture_output=True,timeout=530)
         if proc.returncode:
             raise RuntimeError("Helm failed: "+proc.stderr.decode(errors="replace")[:230])
         if dry:

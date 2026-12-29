@@ -51,7 +51,7 @@ class ImageDelivery(unittest.TestCase):
         _,chart=channel.chart(self.d)
         old={"hub.release/bundle":self.c["sha256"],"hub.release/chart":hashlib.sha256(chart).hexdigest()}
         pod={"metadata":{"annotations":old}}
-        channel.kube.return_value={"spec":{"template":pod}}
+        channel.kube.return_value={"metadata":{"generation":4},"spec":{"replicas":1,"template":pod},"status":{"observedGeneration":4,"availableReplicas":1,"readyReplicas":1,"updatedReplicas":1,"replicas":1}}
         channel.publish(self.c,self.d)
         self.assertEqual(channel.subprocess.run.call_count,1)
         pod["spec"]={"volumes":[{"name":"runtime","image":{"reference":"127.0.0.1:30500/healing-hub/runtime@"+self.digest}}]}
@@ -69,3 +69,27 @@ class ImageDelivery(unittest.TestCase):
         self.assertNotIn("runtime.tgz:",manifest)
         self.assertIn("127.0.0.1:30500/healing-hub/runtime@",manifest)
         self.assertIn("/runtime/runtime.tgz",manifest)
+
+    def test_reconcile_does_not_accept_a_failed_rollout(self):
+        _,chart=channel.chart(self.d)
+        pod={"metadata":{"annotations":{"hub.release/bundle":self.c["sha256"],"hub.release/chart":hashlib.sha256(chart).hexdigest()}},
+             "spec":{"volumes":[{"name":"runtime","image":{"reference":"127.0.0.1:30500/healing-hub/runtime@"+self.digest}}]}}
+        status={"observedGeneration":3,"availableReplicas":0,"readyReplicas":0,"updatedReplicas":1,"replicas":2}
+        channel.kube.return_value={"metadata":{"generation":4},"spec":{"replicas":1,"template":pod},"status":status}
+        channel.publish(self.c,self.d)
+        self.assertEqual(channel.subprocess.run.call_count,1)
+        status.update(availableReplicas=1,readyReplicas=1,replicas=1)
+        channel.publish(self.c,self.d)
+        self.assertEqual(channel.subprocess.run.call_count,2)
+        status.update(observedGeneration=4)
+        channel.publish(self.c,self.d)
+        self.assertEqual(channel.subprocess.run.call_count,2)
+
+    def test_timeout_requires_atomic_rollback(self):
+        channel.subprocess.run.side_effect=None
+        channel.subprocess.run.return_value=channel.subprocess.CompletedProcess([],1,stderr=b"timed out")
+        with self.assertRaisesRegex(RuntimeError, "Helm failed"):
+            channel.publish(self.c,self.d)
+        args=channel.subprocess.run.call_args
+        self.assertIn("--atomic",args.args[0])
+        self.assertGreater(args.kwargs["timeout"],480)
