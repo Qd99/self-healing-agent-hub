@@ -11,6 +11,18 @@ export const NAV_GROUPS = Object.freeze([
   ["其他", ["knowledge", "radar"]],
 ]);
 
+export const expandedWidth = 204;
+export const railWidth = 58;
+
+export function renderMobileGroups(s, pages) {
+  const links = NAV_GROUPS.map(([label, ids]) => {
+    const first = ids[0];
+    const current = ids.includes(s.view) ? ' aria-current="location"' : "";
+    return `<a href="${consoleHref({ view: first })}"${current}>${icon(pages[first].icon, 19)}${e(label)}</a>`;
+  });
+  return `<nav class="mobile-groups" aria-label="模块导航">${links.join("")}</nav>`;
+}
+
 // The shell replaces the list on each render, including when the drawer opens.
 if (typeof customElements !== "undefined") {
   customElements.define(
@@ -74,14 +86,37 @@ export function renderSidebar(s, pages) {
     <button class="project-switch" type="button" aria-label="${projectLabel}" title="${projectLabel}"><span class="project-avatar">${e(initial)}</span><span class="project-copy"><b>${e(project)}</b><small>工作空间</small></span>${icon("ChevronDown", 15)}</button>
     <heal-nav-scroll class="sidebar-scroll">${groups}</heal-nav-scroll>
     <div class="sidebar-bottom"><nav class="nav-list sidebar-utilities" aria-label="设置">${navItem("settings")}</nav><div class="sidebar-tools"><button class="ui-icon-button icon-button sidebar-theme" data-action="theme" data-theme="${s.theme === "dark" ? "light" : "dark"}" aria-label="切换${s.theme === "dark" ? "浅色" : "深色"}主题" title="切换${s.theme === "dark" ? "浅色" : "深色"}主题">${icon(s.theme === "dark" ? "Moon" : "Sun", 17)}</button><button class="sidebar-collapse ui-icon-button icon-button" data-action="sidebar-toggle" aria-label="${collapsed ? "展开" : "收起"}侧边栏" aria-expanded="${!collapsed}" aria-controls="primary-navigation" title="${collapsed ? "展开" : "收起"}侧边栏">${icon(collapsed ? "PanelLeftOpen" : "PanelLeftClose", 17)}</button></div></div>
-    <div class="sidebar-resize" id="sidebar-resize" data-sidebar-resize role="separator" tabindex="0" aria-controls="primary-navigation" aria-valuemin="64" aria-valuemax="360" aria-valuenow="${collapsed ? 64 : s.sidebarWidth || 200}" aria-orientation="vertical" aria-label="拖拽调整侧边栏宽度" title="拖拽或按左右方向键调整宽度，Home 收起，End 展开"></div>
-  </aside><div class="sidebar-backdrop ${s.mobileNav ? "open" : ""}" data-action="close-nav" aria-hidden="true"></div>`;
+    <div class="sidebar-resize" id="sidebar-resize" data-sidebar-resize role="separator" tabindex="0" aria-controls="primary-navigation" aria-valuemin="${railWidth}" aria-valuemax="360" aria-valuenow="${collapsed ? railWidth : s.sidebarWidth ?? expandedWidth}" aria-orientation="vertical" aria-label="拖拽调整侧边栏宽度" title="拖拽或按左右方向键调整宽度，Home 收起，End 展开"></div>
+    ${s.mobileNav ? renderMobileGroups(s, pages) : ""}
+  </aside>`;
 }
 
-export function renderTopbar(s, pages) {
+export function renderTopbar(s, pages, actions = "") {
   const project =
     s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
   const managementGroup = { monitoring: "运维", settings: "设置", rules: "设置", safety: "设置" };
   const group = NAV_GROUPS.find(([, ids]) => ids.includes(s.view))?.[0] || managementGroup[s.view];
-  return `<header class="topbar"><div class="row grow"><button class="ui-icon-button icon-button mobile-menu" data-action="open-nav" aria-label="打开导航" aria-expanded="${s.mobileNav}" aria-controls="primary-navigation">${icon("Menu", 19)}</button><nav class="breadcrumb" aria-label="面包屑"><a class="project-name truncate" href="#overview" title="${e(project)}">${e(project)}</a><span aria-hidden="true">/</span>${group ? `<span>${e(group)}</span><span aria-hidden="true">/</span>` : ""}<span class="breadcrumb-current" aria-current="page">${e(pages[s.view].title)}</span></nav></div>${isV20(s) ? `<a class="v20-legacy-link" href="./index.html${s.mode === "demo" ? "?demo=1" : ""}${e(consoleHref(s))}" title="返回旧版界面">旧版界面 ${icon("ArrowUpRight", 13)}</a>` : ""}</header>`;
+  const branch = !s.authRequired && s.snapshot?.project?.defaultBranch;
+  const title = e(pages[s.view].title);
+  return `<div class="mobile-head">
+    <a href="#overview" aria-label="heal 工作台">${icon("Layers", 21)}heal<span class="brand-dot">.</span></a>
+    <button type="button" class="mobile-menu" data-action="open-nav" aria-haspopup="dialog" aria-expanded="${Boolean(s.mobileNav)}" aria-controls="primary-navigation">${icon("Menu", 17)}全部模块</button>
+  </div>
+  <header class="topbar page-heading">
+    <div class="page-identity">
+      <nav class="breadcrumb" aria-label="面包屑">
+        <a class="project-name truncate" href="#overview" title="${e(project)}">${e(project)}</a><span aria-hidden="true">/</span>
+        ${group ? `<span>${e(group)}</span><span aria-hidden="true">/</span>` : ""}
+        <span class="breadcrumb-current" aria-current="page">${title}</span>
+      </nav>
+      <h1>${title}</h1>
+      ${branch ? `<div class="branch-name truncate">默认分支 · ${e(branch)}</div>` : ""}
+    </div>
+    <div class="row page-heading-actions">
+      <button type="button" class="btn" data-action="nav-report" aria-label="打开概览大屏"${s.snapshot && !s.authRequired ? "" : " disabled"}>${icon("Maximize2", 15)}大屏</button>
+      ${actions}
+      <a class="topbar-settings" href="#settings" aria-label="连接设置" title="连接设置">${icon("Settings2", 17)}</a>
+      ${isV20(s) ? `<a class="v20-legacy-link" href="./index.html${s.mode === "demo" ? "?demo=1" : ""}${e(consoleHref(s))}" title="返回旧版界面">旧版界面 ${icon("ArrowUpRight", 13)}</a>` : ""}
+    </div>
+  </header>`;
 }

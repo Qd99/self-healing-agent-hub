@@ -14,7 +14,7 @@ import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { consoleHref, linkedView } from "./console-route.js";
-import { renderSidebar, renderTopbar } from "./navigation.js";
+import { renderMobileGroups, renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
 import { overviewReports, renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
@@ -42,19 +42,19 @@ export const pages = {
   overview: { title: "概览", icon: "LayoutDashboard" },
   tasks: { title: "任务", icon: "ListChecks" },
   jenkins: { title: "Jenkins", icon: "Workflow" },
-  requirements: {title:"需求",icon:"GitPullRequestArrow"},
-  rooms: { title: "群聊", icon: "Bot" },
-  agents: { title: "Agents", icon: "Cpu" },
-  dm: { title: "私聊", icon: "Bot" },
+  requirements: { title: "需求", icon: "ListTodo" },
+  rooms: { title: "群聊", icon: "MessageSquare" },
+  agents: { title: "Agents", icon: "Bot" },
+  dm: { title: "私聊", icon: "Send" },
   trace: {title:"链路追踪",icon:"GitBranch"},
-  "ai-evaluations": { title: "AI评测集", icon: "FlaskConical" },
-  "ai-metrics": { title: "AI指标", icon: "Activity" },
+  "ai-evaluations": { title: "AI评测集", icon: "Sparkles" },
+  "ai-metrics": { title: "AI指标", icon: "ChartNoAxesCombined" },
   tests: {title:"测试",icon:"FlaskConical"},
   delivery: { title: "交付", icon: "PackageCheck" },
   metrics: {title:"指标",icon:"Activity"},
   healing: { title: "自愈", icon: "ShieldCheck" },
-  knowledge: {title:"知识库",icon:"BookOpen"},
-  radar: {title:"技术雷达",icon:"Radar"},
+  knowledge: { title: "知识库", icon: "Database" },
+  radar: { title: "技术雷达", icon: "Orbit" },
   engines: { title: "引擎", icon: "Cpu" },
   activity: { title: "活动", icon: "History" },
   settings: { title: "连接设置", icon: "Settings2" },
@@ -136,7 +136,12 @@ export function renderShell(s) {
     storage?.status === "read-only"
       ? `<div class="detail-callout storage-warning" role="status"><strong>存储只读${storage.reason ? ` · ${e(storage.reason)}` : ""}</strong><p>${e(storage.message || "当前无法写入，可以继续查看和导出记录。")}</p></div>`
       : "";
-  return `${renderSidebar(s, pages)}<div class="shell">${renderTopbar(s, pages)}<main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s)}</main></div>`;
+  const report = s.reportScreen && s.view === "overview" && s.snapshot && !s.authRequired;
+  return `${renderSidebar(s, pages)}<div class="shell">
+    ${report ? "" : renderTopbar(s, pages, pageActions(s))}
+    <main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s, report)}</main>
+    ${report || s.mobileNav ? "" : renderMobileGroups(s, pages)}
+  </div>`;
 }
 
 function relatedPages(s) {
@@ -150,25 +155,50 @@ function relatedPages(s) {
   return `<nav class="ui-tabs" aria-label="关联页面">${links.join("")}</nav>`;
 }
 
-function renderPage(s) {
-  const activityCount = s.view === "activity" && s.snapshot
-    ? filterActivities(visibleActivity(s.snapshot), s.activityFilters).length
-    : 0;
-  if (s.reportScreen && s.view === "overview" && s.snapshot && !s.authRequired)
+function pageActions(s) {
+  if (s.view === "activity") {
+    const count = s.snapshot
+      ? filterActivities(visibleActivity(s.snapshot), s.activityFilters).length
+      : 0;
+    return uiButton({ label: "导出记录", icon: "Download", action: "administration-export", disabled: !count });
+  }
+  if (s.view === "approvals" && s.snapshot)
+    return uiStatus({
+      label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批",
+      icon: "LockKeyhole", tone: "neutral",
+    });
+  if (!["overview", "tasks"].includes(s.view)) return "";
+  const refresh = uiButton({
+    label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing,
+    className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新",
+  });
+  const importCI = s.view === "tasks" ? uiButton({
+    label: "导入 CI", icon: "Download", action: "ci-import-open",
+    disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired,
+    title: s.snapshot?.integrations?.jenkins?.configured ? "导入 Jenkins 失败构建" : "查看 CI 来源接入状态",
+  }) : "";
+  const create = uiButton({
+    label: "发起巡检", icon: "Plus", action: "new-task", variant: "primary",
+    disabled: !s.snapshot?.capabilities.trigger || Boolean(s.pendingAction) || s.authRequired,
+    title: !s.snapshot?.capabilities.trigger ? "当前服务未开放创建任务" : "",
+  });
+  return (s.view === "overview" ? periodSelect(s.days) : "") + refresh + importCI + create;
+}
+
+function renderPage(s, report) {
+  if (report)
     return `<section class="ws97-page report-screen" aria-labelledby="report-title"><header class="page-heading">
         <h1 id="report-title">概览大屏</h1><div class="row">${periodSelect(s.days)}
         <button type="button" id="report-pause" data-action="ws97-report-pause" class="btn">${s.pausedReport ? "恢复刷新" : "暂停刷新"}</button>
         <button type="button" id="report-close" data-action="ws97-report-screen" class="btn">退出大屏</button></div>
       </header>${s.error ? `<p role="status">刷新失败，显示最近快照：${e(s.error)}</p>` : ""}${overviewReports(s.pausedReport ? { ...s.pausedReport, days: s.days } : s)}</section>`;
-  const header = `<div class="page-heading"><h1>${pages[s.view].title}</h1><div class="row page-heading-actions">${s.view === "overview" ? periodSelect(s.days) : ""}${["overview", "tasks"].includes(s.view) ? `${uiButton({ label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing, className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新" })}${s.view === "tasks" ? uiButton({ label: "导入 CI", icon: "Download", action: "ci-import-open", disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired, title: s.snapshot?.integrations?.jenkins?.configured ? "导入 Jenkins 失败构建" : "查看 CI 来源接入状态" }) : ""}${uiButton({ label: "发起巡检", icon: "Plus", action: "new-task", variant: "primary", disabled: !s.snapshot?.capabilities.trigger || Boolean(s.pendingAction) || s.authRequired, title: !s.snapshot?.capabilities.trigger ? "当前服务未开放创建任务" : "" })}` : s.view === "activity" ? uiButton({ label: "导出记录", icon: "Download", action: "administration-export", disabled: !activityCount }) : s.view === "approvals" && s.snapshot ? uiStatus({ label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批", icon: "LockKeyhole", tone: "neutral" }) : ""}</div></div>`;
-  if (s.authRequired) return header + renderSessionForm(s);
+  if (s.authRequired) return renderSessionForm(s);
   if (s.loading && s.view !== "settings")
     return (
-      header +
       `<div role="status" aria-label="正在读取配置" class="skeleton-block">${Array.from({ length: 4 }, () => `<div class="loading-row"><div class="loading-line"></div><div class="loading-line"></div></div>`).join("")}</div>`
     );
   if (!s.snapshot && !["settings", "monitoring", "activity", "rooms", "agents", "dm"].includes(s.view))
-    return header + connectionError(s);
+    return connectionError(s);
   const views = {
     overview: renderOverview97,
     approvals: renderApprovalPage,
@@ -198,7 +228,7 @@ function renderPage(s) {
     s.error && s.snapshot
       ? `<p class="ui-section-note" role="status">${icon("CircleAlert", 14)}${e(s.error)} 当前显示最近一次读取的数据。</p>`
       : "";
-  return (["trace", "requirements"].includes(s.view) ? "" : header) + relatedPages(s) + stale + views[s.view](s);
+  return relatedPages(s) + stale + views[s.view](s);
 }
 function connectionError() {
   return `<section class="ui-card connection-unavailable">${uiEmpty({

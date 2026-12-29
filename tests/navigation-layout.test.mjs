@@ -87,7 +87,7 @@ if (process.env.NAV_BROWSER) {
       const result = await side.evaluate(measure);
       t.diagnostic(`${width}x${height} ${view} ${JSON.stringify(result)}`);
       assert.deepEqual(result.errors, []);
-      assert.equal(result.width, collapsed ? 64 : width <= 650 ? 224 : 200);
+      assert.equal(result.width, collapsed ? 58 : width <= 650 ? width : 204);
       for (const id of routes) {
         const item = side.locator(`[data-nav="${id}"]`);
         await item.focus();
@@ -133,7 +133,7 @@ if (process.env.NAV_BROWSER) {
       const tip = await last.locator(".nav-tooltip").boundingBox();
       const row = await last.boundingBox();
       t.diagnostic(JSON.stringify({ tip, row }));
-      assert.ok(tip && tip.x >= 64 && tip.y >= 0 && tip.y + tip.height <= 480);
+      assert.ok(tip && tip.x >= 58 && tip.y >= 0 && tip.y + tip.height <= 480);
       assert.equal(tip.y + tip.height / 2, row.y + row.height / 2);
     });
     await t.test("shrinking the rail keeps the active route visible", async () => {
@@ -166,10 +166,12 @@ if (process.env.NAV_BROWSER) {
       await check(390, 640, false, "radar");
       for (const view of routes) {
         await side.locator(`[data-nav="${view}"]`).click();
-        await page.locator(".sidebar:not(.mobile-open)").waitFor();
+        await page.locator(".sidebar:not(.mobile-open)").waitFor({ state: "attached" });
         assert.equal(await side.getAttribute("aria-modal"), null);
         assert.equal(await open.getAttribute("aria-expanded"), "false");
-        assert.equal((await side.boundingBox()).width, 48);
+        assert.equal(await side.boundingBox(), null);
+        assert.equal((await page.locator(".shell").boundingBox()).x, 0);
+        assert.equal((await page.locator(".mobile-groups").boundingBox()).height, 66);
         assert.equal(new URL(page.url()).hash, publicHash(view));
         await open.click();
         await afterLayout();
@@ -225,6 +227,7 @@ if (process.env.NAV_BROWSER) {
       assert.equal(await pause.innerText(), "暂停刷新");
       await page.locator("#report-close").click();
       await page.locator("#report-open").waitFor();
+      await open.click();
       await page.locator('[data-nav="tasks"]').click();
       for (const action of ["refresh", "ci-import-open", "new-task"]) {
         const button = page.locator(`.page-heading [data-action="${action}"]`);
@@ -252,7 +255,8 @@ function measure(side) {
   const scroll = get(".sidebar-scroll");
   const frame = rect(scroll);
   const width = rect(side).width;
-  const collapsed = width === 64;
+  const collapsed = width === 58;
+  const mobile = side.classList.contains("mobile-open");
   const range = side.ownerDocument.createRange();
   range.selectNodeContents(get(".brand-copy").firstChild);
   const textTop = range.getBoundingClientRect().top;
@@ -273,7 +277,7 @@ function measure(side) {
   const settings = rect(items.at(-1)).top;
   const iconX = center(rect(get(".nav-item svg")));
   if (collapsed && iconX !== width / 2) errors.push("rail center");
-  if (center(rect(get(".sidebar-theme"))) !== iconX)
+  if (!mobile && center(rect(get(".sidebar-theme"))) !== iconX)
     errors.push("theme alignment");
   if (collapsed && center(rect(get(".project-avatar"))) !== iconX)
     errors.push("avatar");
@@ -282,6 +286,11 @@ function measure(side) {
     const row = rect(item);
     if (icon.y + icon.height / 2 !== row.y + row.height / 2)
       errors.push("icon alignment");
+    if (mobile && item.dataset.nav === "settings") {
+      if (!hitTestHeader(item) || center(icon) !== center(row))
+        errors.push("settings alignment");
+      continue;
+    }
     const label = rect(item.querySelector(".nav-copy"));
     if (
       center(icon) !== iconX ||
@@ -302,23 +311,47 @@ function measure(side) {
     style(current).backgroundColor === "rgba(0, 0, 0, 0)"
   )
     errors.push("active background");
-  if (
-    rect(get(".project-switch")).bottom > frame.top ||
-    rect(get(".brand")).bottom > rect(get(".project-switch")).top ||
-    rect(items.at(-1)).bottom > rect(get(".sidebar-tools")).top
-  )
-    errors.push("overlap");
-  if (
-    frame.bottom > settings ||
-    rect(get(".sidebar-tools")).bottom > rect(side).bottom
-  )
-    errors.push("footer overlap");
-  if (
-    settings - frame.bottom < 6 ||
-    rect(side).bottom - rect(get(".sidebar-tools")).bottom < 6
-  )
-    errors.push("footer spacing");
-  if (rect(side).height >= 768 && width !== 224 && last > frame.bottom)
+  function hitTestHeader(node) {
+    const r = rect(node);
+    return r.top >= 0 && r.bottom <= frame.top && r.width >= 44 && r.height >= 44 &&
+      node.contains(node.ownerDocument.elementFromPoint(center(r), r.y + r.height / 2));
+  }
+  if (mobile) {
+    const controls = [get(".brand a"), get(".project-switch"), items.at(-1), get(".sidebar-theme"), get(".sidebar-close")];
+    for (const [index, control] of controls.entries()) {
+      const r = rect(control);
+      if (r.bottom > frame.top || (index && r.left < rect(controls[index - 1]).right))
+        errors.push("header overlap");
+    }
+    if (!hitTestHeader(get(".sidebar-theme")) || !hitTestHeader(get(".sidebar-close")))
+      errors.push("header controls");
+    const footer = rect(get(".mobile-groups"));
+    if (frame.x || frame.width !== width || frame.top !== 52 || frame.bottom !== footer.top ||
+        footer.height !== 66 || footer.bottom !== rect(side).bottom)
+      errors.push("menu bounds");
+    const tabs = [...get(".mobile-groups").children];
+    if (tabs.length !== 5 || tabs.some((tab) => rect(tab).height < 44 ||
+        rect(tab).top - footer.top < 6 || footer.bottom - rect(tab).bottom < 6))
+      errors.push("footer spacing");
+  } else {
+    if (
+      rect(get(".project-switch")).bottom > frame.top ||
+      rect(get(".brand")).bottom > rect(get(".project-switch")).top ||
+      rect(items.at(-1)).bottom > rect(get(".sidebar-tools")).top
+    )
+      errors.push("overlap");
+    if (
+      frame.bottom > settings ||
+      rect(get(".sidebar-tools")).bottom > rect(side).bottom
+    )
+      errors.push("footer overlap");
+    if (
+      settings - frame.bottom < 6 ||
+      rect(side).bottom - rect(get(".sidebar-tools")).bottom < 6
+    )
+      errors.push("footer spacing");
+  }
+  if (rect(side).height >= 768 && !mobile && last > frame.bottom)
     errors.push("last clipped");
   if (scroll.scrollWidth > scroll.clientWidth || side.scrollWidth > width)
     errors.push("horizontal overflow");

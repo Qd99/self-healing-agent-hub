@@ -3,14 +3,13 @@
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { icon } from "./icons.js";
 import { getApprovalFlow } from "./approvals.js";
-import { DEFAULT_TASK_FILTERS, getTaskFilterOptions, getTaskList, planBulkAction, taskListSource } from "./task-model.js";
-import { renderTaskPage } from "./task-views.js";
-import { renderStudioDashboard } from "./dashboard.js";
+import { renderTaskLayouts, renderTaskPage } from "./task-views.js";
+import { renderStudioDashboard, reportTrend } from "./dashboard.js";
 import { renderRequirements } from "./workbench-requirements.js";
 import { initialWorkbench, workbenchScope } from "./workbench-model.js";
 import {
-  approvalHistory, blockedList, blockedReason, decisionSummary, displayStatus,
-  overviewStats, pendingApprovals, priorityLabel, priorityQueue, recentActivity, requirementTree,
+  approvalHistory, blockedReason, displayStatus,
+  overviewStats, pendingApprovals, priorityLabel, requirementTree,
   statusLabel97, currentWorkspace, workspaceSummary,
 } from "./workspace97-model.js";
 
@@ -30,44 +29,90 @@ const mobileBar = (items) => `<nav class="ws97-mobilebar" aria-label="主操作"
 const taskBtn = (item, label) =>
   `<button type="button" class="ws97-row-main" data-action="ws97-task-open" data-id="${e(item.task.id)}">${label}</button>`;
 
-function decisionLine(s) {
-  const d = decisionSummary(s.snapshot, workspaceSummary(s));
-  const cell = (label, value, view, alert) =>
-    `<button type="button" class="ws97-decision ${alert ? "is-alert" : ""}" data-action="navigate" data-view="${view}">
+function decisionLine({ decision: d, today }) {
+  const cell = (label, value, view, alert, hint = "") =>
+    `<button type="button" class="ws97-decision ${alert ? "is-alert" : ""}" ${hint ? `title="${e(hint)}"` : ""} data-action="navigate" data-view="${view}">
       <span>${e(label)}</span><strong>${e(value)}</strong></button>`;
   return `<section class="ws97-decisions" aria-label="决策行">
     ${cell("待审批", d.pending, "approvals", d.pending > 0)}
     ${cell("阻塞", d.blocked, "tasks", d.blocked > 0)}
-    ${cell(d.onlineKnown ? "Agent 在线" : "引擎可用", d.online, "agents", false)}
-    ${cell("预算告警", "未采集", "agents", false)}
-    ${cell("六环完整度", `${d.completeness}%`, "overview", false)}
+    ${cell(d.onlineKnown ? "Agent 在线" : "引擎可用", d.online, "agents")}
+    ${cell("预算告警", "未采集", "agents")}
+    ${cell("六环完整度", `${d.completeness}%`, "overview")}
+    ${cell("今日新任务费用", today.amount, "metrics", false, `已上报 ${today.reported}/${today.total} · 沿用来源单位`)}
   </section>`;
 }
 
-function ringsAndCost(s) {
-  const d = decisionSummary(s.snapshot, workspaceSummary(s));
-  const rings = d.rings.map((r) => `<div class="ws97-ring"><span>${e(r.name)}</span>
-    <span class="ws97-bar" role="img" aria-label="${e(r.name)} ${r.score}%"><i style="width:${r.score}%"></i></span>
-    <b>${r.score}%</b></div>`).join("");
-  const cost = `Agent 累计 ${d.cost.agentCost} · Run ${d.cost.runCost} · 任务 ${d.cost.taskCost}`;
-  return `<section class="ws97-card" aria-label="六环完整度与成本预算">
-    <h2>六环完整度</h2>${rings}
-    <p class="ws97-hint">按快照信号估算（需求/开发/测试/上线/修复/监控各 3 项证据），非服务端评估。</p>
-    <h2>成本预算</h2><p class="ws97-cost">${e(cost)}</p>
-    <p class="ws97-hint">${d.cost.blockedRuns === null ? "Run 状态未读取" : `Run 阻塞 ${d.cost.blockedRuns} · 待审批 ${d.cost.waitingRuns}`}</p>
-    <p class="ws97-hint">预算告警未采集。预算上限在 Agents 页按 Agent 配置。</p>
+function ringPanel(d, screen = false) {
+  return `<section class="ws97-card ws97-rings" aria-label="六环完整度">
+    <h2>六环完整度 · ${d.completeness}%
+      ${screen ? "" : '<button class="ws97-link" type="button" data-action="ws97-report-screen" id="report-open">进入大屏</button>'}</h2>
+    ${d.rings.map(r => `<div class="ws97-ring"><span>${e(r.name)}</span>
+      <span class="ws97-bar" role="img" aria-label="${e(r.name)} ${r.score}%"><i style="width:${r.score}%"></i></span>
+      <b title="${r.present}/${r.total} 项证据">${r.score}%</b></div>`).join("")}
+    <p class="ws97-hint">按快照信号估算，每环 3 项证据，非服务端评估。 ${navBtn("雷达详情 →", "radar")}</p></section>`;
+}
+
+function attentionPanel({ approvals, blockers }, screen = false) {
+  const items = (list, approval) => list.map(item => {
+    const action = approval ? "select-approval" : screen ? "open-task" : "ws97-task-open";
+    const label = approval ? "待审批" : blockedReason(item);
+    return `<button type="button" data-action="${action}" data-id="${e(item.task.id)}" class="ws97-focus-item" title="${e(item.title)} · ${e(label)}">
+      <span>${e(item.title || item.task.id)}</span><small>${e(label)}</small></button>`;
+  }).join("");
+  return `<section class="ws97-card ws97-attention" aria-label="待审批与阻塞">
+    <h2>待审批 / 阻塞 ${navBtn("去群聊 →", "rooms")}</h2>
+    ${items(approvals.slice(0, 2), true) || empty("暂无待审批任务")}
+    ${approvals.length > 2 ? navBtn(`全部 ${approvals.length} 项待审批 →`, "approvals") : ""}
+    <h3>阻塞清单</h3>
+    ${items(blockers.slice(0, 2), false) || empty("无阻塞", "失败或待核对任务会出现在这里")}
+    ${blockers.length > 2 ? `<details><summary>更多阻塞（${blockers.length - 2}）</summary>
+      ${items(blockers.slice(2, 6), false)}${blockers.length > 6 ? navBtn(`查看全部 ${blockers.length} 项`, "tasks") : ""}</details>` : ""}
   </section>`;
 }
+
+function activityPanel(activity) {
+  return `<section class="ws97-card ws97-activity" aria-label="最近活动">
+    <h2>最近活动 ${navBtn("全部操作记录 →", "activity")}</h2>
+    ${activity.length ? activity.map(a => `<div class="ws97-row"><span class="ws97-row-main is-static">
+      <span class="ws97-row-title">${e(a.message || a.action || "活动")}</span>
+      <small>${e(a.actor || "")}</small></span><span class="ws97-row-side">${time(a.at)}</span></div>`).join("")
+      : empty("暂无活动记录")}</section>`;
+}
+
+function budgetPanel({ decision: { cost }, costRanking, today }) {
+  return `<section class="ws97-card ws97-budget" aria-label="成本预算">
+    <h2>成本预算 ${navBtn("指标页 →", "metrics")}</h2>
+    <p>今日新任务费用 ${e(today.amount)} · 已上报 ${today.reported}/${today.total} 项</p>
+    <p>Agent 累计 ${e(cost.agentCost)} · Run ${e(cost.runCost)} · 任务 ${e(cost.taskCost)}</p>
+    <p class="ws97-hint">${cost.blockedRuns === null ? "Run 状态未读取" : `Run 阻塞 ${cost.blockedRuns} · 待审批 ${cost.waitingRuns}`}</p>
+    <p class="ws97-hint">预算告警、按模型计费未采集。预算上限在 Agents 页按 Agent 配置。</p>
+    <h3>Agent 累计成本</h3>
+    ${costRanking.length ? costRanking.map(row => `<div class="ws97-ring"><span title="${e(row.label)}">${e(row.label)}</span>
+      <span class="ws97-bar"><i style="width:${costRanking[0].cost ? row.cost / costRanking[0].cost * 100 : 0}%"></i></span><b>${e(row.cost)}</b></div>`).join("")
+      : empty("未采集")}
+    <p class="ws97-hint">Agent 自报累计值，不按所选任务周期拆分。各项费用沿用来源单位。</p>
+  </section>`;
+}
+
+function workerPanel(w) {
+  const errorRate = w.terminals ? `${Number((w.errors * 100 / w.terminals).toFixed(2))}%` : "未采集";
+  return `<section class="ws97-card ws97-worker" aria-label="AI 指标速览">
+    <h2>AI 指标速览 ${navBtn("AI 指标 →", "ai-metrics")}</h2>
+    <dl>${[["调用开始事件", w.starts || "未采集"], ["合计 Token", w.reports ? `${w.tokens}（${w.reports} 条上报）` : "未采集"],
+      ["P95 延迟", w.valid ? `${w.p95} ms` : "未采集"], ["终态错误率", errorRate]]
+      .map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join("")}</dl>
+    <p class="ws97-hint">周期内创建任务的 Worker 观测 · 有效耗时 / 全部终态 ${w.valid}/${w.terminals}。仅计模型返回和错误，P95 取升序第 ⌈95% × 有效数⌉ 项。</p></section>`;
+}
+
+// The pause controller retains the snapshot but drops the separate collaboration summary.
+const displayedAgents = new WeakMap();
 
 export function overviewReports(s, st = overviewStats(s.snapshot, workspaceSummary(s), s.reportTime ?? Date.now(), s.days)) {
-  const period = st.days.length;
-  const maxDay = Math.max(1, ...st.days.map((d) => d.total));
-  const bars = st.days.map((d) => `<div class="ws97-day" title="${e(d.key)} 共 ${d.total} · 完成 ${d.completed} · 失败 ${d.failed}${d.successRate == null ? "" : ` · 成功率 ${d.successRate}%`}">
-      <span class="ws97-day-bars"><i class="is-ok" style="height:${Math.round((d.completed / maxDay) * 100)}%"></i><i class="is-bad" style="height:${Math.round((d.failed / maxDay) * 100)}%"></i><i class="is-rest" style="height:${Math.round(((d.total - d.completed - d.failed) / maxDay) * 100)}%"></i></span>
-      <b>${d.total}</b><small>${e(d.label)}</small>
-      <small>${d.successRate == null ? "—" : `${d.successRate}%`}</small></div>`).join("");
+  const { decision: d, today, week } = st;
+
   const dist = (rows, total, emptyText) => rows.length
-    ? rows.map((r) => `<div class="ws97-ring"><span>${e(r.label)}</span>
+    ? rows.map((r) => `<div class="ws97-ring"><span title="${e(r.label)}">${e(r.label)}</span>
         <span class="ws97-bar" role="img" aria-label="${e(r.label)} ${r.count}"><i style="width:${total ? Math.round((r.count / total) * 100) : 0}%"></i></span>
         <b>${r.count}</b></div>`).join("")
     : empty(emptyText);
@@ -80,60 +125,69 @@ export function overviewReports(s, st = overviewStats(s.snapshot, workspaceSumma
   const statusRows = Object.entries(st.statusCounts)
     .map(([label, count]) => ({ label: statusLabel97(label), count }))
     .sort((a, b) => b.count - a.count);
-  return `<section class="ws97-report" aria-label="项目数字报表">
-    <p class="ws97-hint">${e(st.days[0].key)} 至 ${e(st.days.at(-1).key)} · 北京时间 · 当前项目可见任务</p>
-    <dl class="ws97-report-totals">${[["创建任务", st.total], ["已完成", st.week.completed], ["失败", st.week.failed],
-      ["成功率", st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`]].map(([label, value]) =>
-        `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl><div class="ws97-grid">
-    <section class="ws97-card" aria-label="周期任务趋势"><h2>近 ${period} 天任务量 / 成功率</h2>
-      <div class="ws97-days">${bars}</div>
-      <p class="ws97-hint">近 ${period} 天共 ${st.week.total} 项 · 完成 ${st.week.completed} · 失败 ${st.week.failed} · 成功率 ${st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`}（完成 ÷ 已完成与失败任务；当前项目快照，按北京时间创建日期）</p></section>
-    <section class="ws97-card" aria-label="状态与失败分布"><h2>状态分布</h2>
+  const report = `<section class="ws97-report" aria-label="项目数字报表">
+    <p class="ws97-hint ws97-range">${e(st.days[0].key)} 至 ${e(st.days.at(-1).key)} · 北京时间 · 当前项目可见任务，按创建日期统计</p>
+    ${reportTrend(st)}
+    <section class="ws97-card ws97-failures" aria-label="失败分布">
+      <h2>失败分布（共 ${st.failureTotal}） ${navBtn("测试 →", "tests")}</h2>
+      ${dist(st.failures, st.failureTotal, "无失败")}
+      <p class="ws97-hint">按错误码或任务类型分组，展示前六项。</p>
+      ${week.failed ? '<button type="button" class="ws97-link" data-action="dashboard-filter" data-dimension="status" data-value="failed">查看失败任务 →</button>' : ""}
+    </section>
+    <section class="ws97-card ws97-costs" aria-label="成本排行"><h2>成本排行 ${navBtn("指标页 →", "metrics")}</h2>${costs}
+      <p class="ws97-hint">当前周期 ${st.costCount}/${st.total} 项任务上报费用，显示前六项；沿用来源单位。</p></section>
+    <section class="ws97-card ws97-statuses" aria-label="状态分布"><h2>状态分布 ${navBtn("任务 →", "tasks")}</h2>
       ${dist(statusRows, st.total, "暂无任务")}
-      <h3>失败分布（共 ${st.failureTotal}）</h3>
-      ${dist(st.failures, st.failureTotal, "无失败")}</section>
-  </div>
-  <section class="ws97-card" aria-label="成本排行"><h2>成本排行</h2>${costs}
-    <p class="ws97-hint">当前周期 ${st.costCount}/${st.total} 项任务上报费用，显示前六项；沿用来源单位。</p></section></section>`;
+      <p class="ws97-hint">待审批单列 · 平均任务耗时 ${e(formatDuration(week.averageDurationMs))}</p></section>
+    ${workerPanel(st.worker)}
+  </section>`;
+  const paused = s.reportTime != null;
+  if (!s.reportScreen && !paused) return report;
+  if (!paused) displayedAgents.set(s.snapshot, d.onlineKnown ? d.online : null);
+  const agents = displayedAgents.get(s.snapshot);
+  const refresh = paused ? "已暂停" : s.mode === "live" ? "自动刷新 · 15 秒轮询" : "演示快照";
+  const metrics = [
+    ["待审批", d.pending, "当前可审批节点"],
+    ["阻塞", d.blocked, "失败或待核对"],
+    agents == null ? ["引擎可用", d.online, "空闲或运行中"] : ["Agent 在线", agents, "协作摘要"],
+    ["今日新任务费用", today.amount, `已上报 ${today.reported}/${today.total} 项`],
+    ["任务成功率", st.weekSuccessRate == null ? "—" : `${st.weekSuccessRate}%`, `完成 ${week.completed} · 失败 ${week.failed}`],
+    ["六环完整度", `${d.completeness}%`, "快照信号估算"],
+  ];
+  return `<div class="ws97-live">
+    <span>${refresh} · 快照 ${time(s.snapshot.generatedAt)} 北京时间</span>
+    ${paused ? "" : `<button type="button" class="ws97-link" data-action="refresh" ${s.refreshing || s.loading ? "disabled" : ""}>${s.refreshing ? "刷新中…" : "立即刷新"}</button>`}
+    </div>
+    <dl class="ws97-report-totals">${metrics.map(([label, value, hint]) =>
+      `<div><dt>${label}</dt><dd>${e(value)}</dd><dd>${e(hint)}</dd></div>`).join("")}</dl>
+    <div class="ws97-wall">${report}${ringPanel(d, true)}${attentionPanel(d, true)}${activityPanel(st.activity)}</div>`;
 }
 
-export function renderOverview97(s) {
-  if (!s.snapshot) return empty("尚未连接管理服务", "连接后显示决策行与阻塞清单");
-  const stats = overviewStats(s.snapshot, workspaceSummary(s), Date.now(), s.days);
-  const blocked = blockedList(s.snapshot);
-  const queue = priorityQueue(s.snapshot);
-  const activity = recentActivity(s.snapshot, 10);
-  const row = (item, extra) => `<div class="ws97-row">${taskBtn(item,
-    `<span class="ws97-row-title">${e(item.title)}</span><small>${e(item.task.id)} · ${e(priorityLabel(item.task.priority))}优先级 · ${e(statusLabel97(displayStatus(item)))}</small>`)}
-    <span class="ws97-row-side">${extra}</span></div>`;
-  return `<div class="ws97-page">
+export function renderOverview97(state) {
+  if (!state.snapshot) return empty("尚未连接管理服务", "连接后显示决策行与阻塞清单");
+  const s = overviewStats(state.snapshot, workspaceSummary(state), Date.now(), state.days);
+  return `<div class="ws97-page ws97-overview">
     ${decisionLine(s)}
     <div class="ws97-grid">
-      <section class="ws97-card" aria-label="阻塞清单"><h2>阻塞清单</h2>
-        ${blocked.length ? blocked.slice(0, 6).map((t) => row(t, e(blockedReason(t)))).join("")
-          : empty("无阻塞", "失败或待核对任务会出现在这里")}
-        ${blocked.length > 6 ? navBtn(`查看全部 ${blocked.length} 项`, "tasks") : ""}</section>
-      <section class="ws97-card" aria-label="优先级队列"><h2>优先级队列</h2>
-        ${queue.length ? queue.map((t) => row(t, time(t.task.metadata?.createdAt))).join("")
-          : empty("队列为空", "待审批/运行/排队任务按优先级排在这里")}</section>
+      ${ringPanel(s.decision)}
+      ${attentionPanel(s.decision)}
     </div>
-    <div><button class="btn" type="button" data-action="ws97-report-screen" id="report-open">进入大屏</button></div>
-    ${overviewReports(s, stats)}
-    ${stats.costRanking.length ? `<section class="ws97-card" aria-label="Agent 累计成本"><h2>Agent 累计成本</h2>
-      ${stats.costRanking.map(row => `<p>${e(row.label)} · ${e(row.cost)}</p>`).join("")}
-      <p class="ws97-hint">Agent 自报累计值，不按所选任务周期拆分。</p></section>` : ""}
-    ${ringsAndCost(s)}
-    <section class="ws97-card" aria-label="最近活动"><h2>最近活动</h2>
-      ${activity.length ? activity.map((a) => `<div class="ws97-row"><span class="ws97-row-main is-static">
-        <span class="ws97-row-title">${e(a.message || a.action || "活动")}</span>
-        <small>${e(a.actor || "")}</small></span><span class="ws97-row-side">${time(a.at)}</span></div>`).join("")
-        : empty("暂无活动记录")}
-      ${navBtn("全部操作记录", "activity")}</section>
-    ${taskDrawer(s)}
+    ${taskDrawer(state)}
+    ${overviewReports(state, s)}
+    <div class="ws97-grid">
+      <section class="ws97-card" aria-label="优先级队列"><h2>优先级队列 ${navBtn("任务 →", "tasks")}</h2>
+        ${s.queue.length ? s.queue.map(item => `<div class="ws97-row">${taskBtn(item,
+          `<span class="ws97-row-title">${e(item.title)}</span><small>${e(item.task.id)} · ${e(priorityLabel(item.task.priority))}优先级 · ${e(statusLabel97(displayStatus(item)))}</small>`)}
+          <span class="ws97-row-side">${time(item.task.metadata?.createdAt)}</span></div>`).join("")
+          : empty("队列为空", "待审批/运行/排队任务按优先级排在这里")}</section>
+      ${budgetPanel(s)}
+    </div>
+    ${activityPanel(s.activity)}
     ${mobileBar([["待审批", "navigate", 'data-view="approvals"'],
-      ["任务", "navigate", 'data-view="tasks"'], ["发起巡检", "new-task"]])}
+      ["任务", "navigate", 'data-view="tasks"'], ["发起巡检", "new-task",
+        state.snapshot.capabilities?.trigger && !state.pendingAction && !state.authRequired ? "" : "disabled"]])}
     <details class="ws97-details"><summary>完整概览（趋势/状态/类型/引擎，旧视图）</summary>
-      ${renderStudioDashboard(s)}</details>
+      ${renderStudioDashboard(state)}</details>
   </div>`;
 }
 
@@ -195,71 +249,8 @@ export function renderTasks97(s) {
     ["概览", "navigate", 'data-view="overview"']]);
   if (s.taskFullList)
     return `<div class="ws97-page"><div class="ws97-toolbar">${layoutToggle}</div>${renderTaskPage(s)}${actions}</div>`;
-  const tasks = taskListSource(s);
-  const filters = { ...DEFAULT_TASK_FILTERS, ...s.taskFilters };
-  const list = getTaskList(tasks, { filters, sort: s.taskSort || "priority-desc",
-    page: s.taskPage || 1, pageSize: s.taskPageSize || 10 });
-  const options = getTaskFilterOptions(tasks);
-  const selected = new Set((s.selectedTaskIds || []).filter((id) =>
-    tasks.some((t) => t.task.id === id)));
-  const sel = (key, label, values) => `<label class="ws97-filter">${label}
-    <select id="task-filter-${key}" name="task-filter-${key}">
-      <option value="all">全部</option>
-      ${values.map((v) => `<option value="${e(v)}" ${filters[key] === v ? "selected" : ""}>${e(v)}</option>`).join("")}
-    </select></label>`;
-  const tabs = [["all", "全部"], ["review", "待审批"], ["running", "运行中"],
-    ["pending", "队列中"], ["failed", "失败"], ["completed", "已完成"]];
-  const cancelPlan = planBulkAction(s.snapshot, { type: "cancel", ids: [...selected] });
-  const retryPlan = planBulkAction(s.snapshot, { type: "retry", ids: [...selected] });
-  return `<div class="ws97-page tl-workspace">
-    <div class="ws97-toolbar" role="group" aria-label="按状态筛选">
-      ${tabs.map(([v, label]) => `<button type="button" class="ws97-chip ${filters.status === v ? "is-on" : ""}"
-        data-action="task-status-tab" data-status="${v}" aria-pressed="${filters.status === v}">${label} ${list.counts[v] || 0}</button>`).join("")}
-    </div>
-    <div class="ws97-toolbar">
-      <label class="ws97-search">${icon("Search", 15)}
-        <input type="search" id="task-search" name="task-search" placeholder="搜索任务、ID、分支…"
-          aria-label="搜索任务" value="${e(filters.query || "")}" autocomplete="off"></label>
-      ${sel("priority", "优先级", options.priorities)}
-      ${sel("engine", "引擎", options.engines)}
-      ${sel("type", "类型", options.types)}
-      <label class="ws97-filter">排序<select id="task-sort" name="task-sort">
-        ${[["priority-desc", "优先级"], ["created-desc", "最新"], ["created-asc", "最早"], ["duration-desc", "耗时"]]
-          .map(([v, l]) => `<option value="${v}" ${(s.taskSort || "priority-desc") === v ? "selected" : ""}>${l}</option>`).join("")}
-      </select></label>
-      <button type="button" class="btn" data-action="task-filter-reset">重置</button>
-      <button type="button" class="btn" data-action="task-export" ${list.total ? "" : "disabled"}>导出 CSV</button>
-      ${layoutToggle}
-    </div>
-    ${selected.size ? `<div class="ws97-selection" aria-label="批量操作">
-      <span>已选 ${selected.size} 项</span>
-      <button type="button" class="btn" data-action="bulk-open" data-type="cancel" ${cancelPlan.canExecute && !s.pendingAction ? "" : "disabled"}>批量取消（${cancelPlan.eligible.length}）</button>
-      <button type="button" class="btn" data-action="bulk-open" data-type="retry" ${retryPlan.canExecute && !s.pendingAction ? "" : "disabled"}>批量重试（${retryPlan.eligible.length}）</button>
-      <button type="button" class="btn" data-action="task-export-selected">导出选中</button>
-      <button type="button" class="btn" data-action="task-clear-selection">清空</button></div>` : ""}
-    ${s.bulkResult ? `<p class="ws97-hint" role="status">批量结果：已处理 ${(s.bulkResult.report || s.bulkResult).applied?.length || 0} 项，
-      跳过 ${(s.bulkResult.report || s.bulkResult).skipped?.length || 0} 项
-      <button type="button" class="ws97-link" data-action="bulk-result-dismiss">关闭</button></p>` : ""}
-    <div class="ws97-layout ${currentWorkspace(s, "workspace97")?.drawerTaskId ? "has-drawer" : ""}">
-    <section class="ws97-card" aria-label="任务列表">
-      ${list.items.length ? list.items.map((item) => {
-        const id = item.task.id;
-        return `<div class="ws97-row">
-          <input type="checkbox" data-action="task-select" data-id="${e(id)}"
-            aria-label="选择任务 ${e(id)}" ${selected.has(id) ? "checked" : ""}>
-          ${taskBtn(item, `<span class="ws97-row-title">${e(item.title)}</span>
-            <small>${e(id)} · ${e(priorityLabel(item.task.priority))} · ${e(item.engineId || "未分配")} · ${time(item.task.metadata?.createdAt)}</small>`)}
-          <span class="ws97-status is-${e(displayStatus(item))}">${e(statusLabel97(displayStatus(item)))}</span>
-        </div>`;
-      }).join("") : empty(tasks.length ? "没有符合条件的任务" : "还没有任务记录",
-        tasks.length ? "试试更宽的筛选" : "发起巡检后任务会出现在这里")}
-      <div class="ws97-pager"><span>${list.start}–${list.end} / ${list.total}</span>
-        <button type="button" class="btn" data-action="task-page" data-page="${list.page - 1}" ${list.page <= 1 ? "disabled" : ""}>上一页</button>
-        <button type="button" class="btn" data-action="task-page" data-page="${list.page + 1}" ${list.page >= list.pageCount ? "disabled" : ""}>下一页</button>
-      </div>
-    </section>
-    ${taskDrawer(s)}
-    </div>
+  return `<div class="ws97-page tl-workspace tp-workspace">
+    ${renderTaskLayouts(s, layoutToggle, taskDrawer(s))}
     ${actions}
   </div>`;
 }

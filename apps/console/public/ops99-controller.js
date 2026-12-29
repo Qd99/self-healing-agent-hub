@@ -149,7 +149,13 @@ export function createOps99Controller(options) {
     const id = button.dataset.id || "";
     const value = button.dataset.value || "";
     if (action === "ops99-range") o.rangeDays = [1, 7, 30].includes(Number(value)) ? Number(value) : 7;
-    else if (action === "ops99-finding-filter") o.findingFilter = value || "all";
+    else if (action === "ops99-cost-view" && ["chart", "table"].includes(value)) o.costView = value;
+    else if (action === "ops99-monitor") {
+      const panel = document.getElementById("ops99-monitor");
+      panel.focus({ preventScroll: true });
+      panel.scrollIntoView({ block: "start" });
+      return true;
+    } else if (action === "ops99-finding-filter") o.findingFilter = value || "all";
     else if (action === "ops99-finding") { o.findingId = id; o.dispatchNote = ""; }
     else if (action === "ops99-finding-close") o.findingId = "";
     else if (action === "ops99-actor") o.actor = value || "all";
