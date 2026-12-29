@@ -14,6 +14,7 @@ export function initialOps99State() {
     superState: "idle", superError: "",
     // metrics
     rangeDays: 7,
+    costView: "chart",
     // healing findings
     findings: null, findingsState: "idle", findingsError: "",
     findingId: "", findingFilter: "all", dispatchAgent: "", dispatchNote: "",
