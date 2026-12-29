@@ -3,12 +3,15 @@ import { createDeliveryEnvironmentRead } from "./delivery-environment.mjs";
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
+import { parseRequirementRejection } from "./workbench-records.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createSuperagentService } from "./superagent-service.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConsoleError } from "./console-config.mjs";
@@ -44,6 +47,31 @@ function consoleRevision(root) {
     if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+// Old nodes have no project identity. Only an explicit operator binding may adopt them.
+async function collaborationRoot(root, identity, scope, binding) {
+  const legacy = join(root, "superagent");
+  const scoped = join(root, "projects", scope);
+  const directory = await lstat(legacy).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!directory) return scoped;
+  if (!directory.isDirectory()) throw new ConsoleError(409, "LEGACY_SCOPE_INVALID", "旧节点目录无效。");
+  const marker = join(legacy, "owner.sha256");
+  if (binding === identity) {
+    await writeFile(marker, scope, { flag: "wx", mode: 0o600 }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  const owner = await readFile(marker, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    throw new ConsoleError(409, "LEGACY_SCOPE_REQUIRED", "请管理员确认旧节点所属项目与管理员后再使用协作。");
+  });
+  if (!/^[a-f0-9]{64}$/.test(owner))
+    throw new ConsoleError(409, "LEGACY_SCOPE_INVALID", "请核对旧节点的项目归属。");
+  return owner === scope ? root : scoped;
 }
 
 /** Same-origin management service. Execution is performed only by authenticated Agents. */
@@ -99,14 +127,37 @@ export function createConsoleServer({
     sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
   });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
-  const superagent = createSuperagentService({
-    dataDir: storageRoot,
-    clock,
-    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
-    // Master key for encrypting per-Agent model API keys at rest;
-    // SUPERAGENT_MASTER_KEY_FILE (0600) preferred over the environment.
-    masterKey: readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY"),
-  });
+  const collaboration = new Map();
+  const streams = new Set();
+  const masterKey = readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY");
+  let currentScope;
+  async function forProject(expectedProject) {
+    // The console has one configured administrator. Pairing, runs and SSE share that project scope.
+    const { id, repo, defaultBranch } = await service.advancedProject();
+    if (expectedProject && (expectedProject.id !== id || expectedProject.repo !== repo ||
+        expectedProject.defaultBranch !== defaultBranch))
+      throw new ConsoleError(409, "GITHUB_SOURCE_CHANGED", "项目或主干已变化，请刷新需求。");
+    const identity = JSON.stringify([id, repo, consoleToken ? actor : "本机管理员"]);
+    const scope = createHash("sha256").update(identity).digest("hex");
+    const dataDir = await collaborationRoot(storageRoot, identity, scope,
+      integrationsEnv.HEALING_LEGACY_SUPERAGENT_SCOPE);
+    if (scope !== currentScope) {
+      for (const stream of streams) stream.end();
+      currentScope = scope;
+    }
+    if (!collaboration.has(scope)) {
+      collaboration.set(scope, createSuperagentService({
+        dataDir,
+        clock,
+        sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+        masterKey,
+      }));
+    }
+    return collaboration.get(scope);
+  }
+  function closeCollaboration() {
+    return Promise.all([...collaboration.values()].map((client) => client.close()));
+  }
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
@@ -125,6 +176,26 @@ export function createConsoleServer({
         "持久数据目录不能位于静态资源目录内，包括符号链接目标。",
       );
     return canonicalStorage;
+  }
+  async function attachRequirementActivity(project, items, summary) {
+    if (!items.length) return;
+    let activity;
+    try {
+      const superagent = await forProject(project);
+      activity = await superagent.requirementActivity(project, items.map(item => item.number));
+    } catch (error) {
+      if (error.status !== 503 || !error.code?.startsWith("STORE_")) throw error;
+      for (const item of items) {
+        item.activity = null;
+        item.activityError = "unavailable";
+      }
+      return;
+    }
+    for (const item of items) {
+      item.activity = activity.get(item.number);
+      if (summary) for (const thread of item.activity.threads)
+        thread.runs = thread.runs.map(({agentName, status}) => ({agentName, status}));
+    }
   }
   const server = createServer((request, response) => {
     advancedMetrics.record(request,response);
@@ -159,12 +230,13 @@ export function createConsoleServer({
       if (route === "/superagent/node/claim" || superagentNodeReport) {
         requireMethod(request, "POST");
         const body = await readBody(request);
+        const projectAgent = await forProject();
         json(
           response,
           200,
           superagentNodeReport
-            ? await superagent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
-            : await superagent.claimRuns(body?.nodeCredential),
+            ? await projectAgent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
+            : await projectAgent.claimRuns(body?.nodeCredential),
         );
         return;
       }
@@ -174,18 +246,20 @@ export function createConsoleServer({
         // Sole plaintext exit for a model key: the owning node's daemon,
         // authenticated by its per-node credential (Bearer), HTTPS in prod.
         const credential = /^Bearer\s+(.+)$/.exec(request.headers.authorization ?? "")?.[1];
-        json(response, 200, await superagent.nodeModelConfig(credential));
+        const projectAgent = await forProject();
+        json(response, 200, await projectAgent.nodeModelConfig(credential));
         return;
       }
       if (route === "/superagent/register" || route === "/superagent/heartbeat") {
         requireMethod(request, "POST");
         const body = await readBody(request);
+        const projectAgent = await forProject();
         json(
           response,
           route === "/superagent/register" ? 201 : 200,
           route === "/superagent/register"
-            ? await superagent.registerRuntime(body)
-            : await superagent.heartbeat(body?.nodeCredential),
+            ? await projectAgent.registerRuntime(body)
+            : await projectAgent.heartbeat(body?.nodeCredential),
         );
         return;
       }
@@ -248,6 +322,7 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      const superagent = route.startsWith("/superagent/") ? await forProject() : null;
       if (route === "/superagent/pairing-codes") {
         requireMethod(request, "POST");
         auth.assertWrite(request, identity);
@@ -316,7 +391,9 @@ export function createConsoleServer({
       if (route === "/superagent/rooms") {
         if (request.method === "POST") {
           auth.assertWrite(request, identity);
-          json(response, 201, await superagent.createRoom(await readBody(request), identity.actor));
+          const body = await readBody(request);
+          const project = body.type === "task" ? (await service.snapshot()).project : null;
+          json(response, 201, await superagent.createRoom(body, identity.actor, project));
         } else {
           requireMethod(request, "GET");
           request.resume();
@@ -332,7 +409,10 @@ export function createConsoleServer({
         } else {
           requireMethod(request, "GET");
           request.resume();
-          const since = Number(new URL(request.url, "http://localhost").searchParams.get("since") ?? 0) || 0;
+          const cursor = new URL(request.url, "http://localhost").searchParams.get("since");
+          const since = cursor === null ? undefined : Number(cursor);
+          if (since !== undefined && (!Number.isSafeInteger(since) || since < 0))
+            throw new ConsoleError(400, "INVALID_REQUEST", "消息游标无效。");
           json(response, 200, await superagent.listMessages(superagentMessages[1], since));
         }
         return;
@@ -382,17 +462,22 @@ export function createConsoleServer({
           "Cache-Control": "no-store",
           Connection: "keep-alive",
         });
-        const send = (event) =>
+        streams.add(response);
+        const send = (event) => {
+          if (response.writableEnded || response.destroyed) return;
+          try { auth.authenticate(request); }
+          catch { response.end(); return; }
           response.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        };
         let lastSent = since;
         const unsubscribe = superagent.subscribe((event) => {
           if (event.seq > lastSent) { lastSent = event.seq; send(event); }
         });
+        const ping = setInterval(() => response.write(": ping\n\n"), 25000);
+        response.on("close", () => { clearInterval(ping); unsubscribe(); streams.delete(response); });
         const replay = await superagent.listEvents(since, 10000);
         for (const event of replay.events)
           if (event.seq > lastSent) { lastSent = event.seq; send(event); }
-        const ping = setInterval(() => response.write(": ping\n\n"), 25000);
-        response.on("close", () => { clearInterval(ping); unsubscribe(); });
         return;
       }
       if (route === "/monitoring/findings") {
@@ -481,6 +566,56 @@ export function createConsoleServer({
         json(response, 200, await service.testingGovernanceRead(params));
         return;
       }
+      if (route === "/workbench/requirement-inbox/reject") {
+        requireMethod(request, "POST");
+        const authorize = () => auth.assertWrite(request, auth.authenticate(request));
+        authorize();
+        const batch = parseRequirementRejection(await readBody(request));
+        const snapshot = await service.snapshot();
+        if (!snapshot.capabilities.approve) throw new ConsoleError(403, "REQUIREMENT_ACTOR", "当前身份缺少审批权限。");
+        if (batch.projectId !== snapshot.project.id || batch.repo !== snapshot.project.repo)
+          throw new ConsoleError(409, "GITHUB_SOURCE_CHANGED", "项目已变化，请刷新待办。");
+        const verifySources = async () => {
+          for (const binding of batch.items) {
+            const { item } = await workbench.issue(snapshot, binding.issueNumber);
+            if (item.state !== "open" || item.bodyTruncated !== false || item.bodyRedacted !== false ||
+                item.contractHash !== binding.contractHash || item.baselineSha !== binding.baselineSha)
+              throw new ConsoleError(409, "WORKBENCH_REVIEW_STALE", "所选需求已关闭、内容不完整或版本已变化。");
+          }
+          return snapshot.project.defaultBranch;
+        };
+        json(response, 200, await service.rejectRequirements(batch, identity.actor, verifySources, authorize));
+        return;
+      }
+      if (route === "/workbench/requirement-inbox") {
+        requireMethod(request, "GET");
+        request.resume();
+        const page = Number(new URL(request.url,"http://localhost").searchParams.get("page") || 1);
+        if (!Number.isSafeInteger(page) || page < 1 || page > 100) throw new ConsoleError(400,"INVALID_PAGE","页码无效。");
+        const snapshot = await service.snapshot();
+        if (!snapshot.capabilities.approve) throw new ConsoleError(403,"REQUIREMENT_ACTOR","当前管理身份缺少审批权限。");
+        const all = await service.pendingRequirements(snapshot.project,identity.actor);
+        const size = 10, start = (page-1)*size, items = [];
+        for (const record of all.slice(start,start+size)) {
+          let item;
+          try {
+            ({item} = await workbench.issue(snapshot,record.payload.issueNumber));
+          } catch (error) {
+            if (error.code === "WORKBENCH_NOT_FOUND") continue;
+            throw error;
+          }
+          if (item.state === "open" && !item.bodyRedacted && !item.bodyTruncated &&
+              item.contractHash === record.payload.contractHash && item.baselineSha === record.payload.baselineSha)
+            items.push({number:item.number,title:item.title,state:item.state,labels:item.labels,author:item.author,
+              contractHash:item.contractHash,baselineSha:item.baselineSha,expectedVersion:record.version,
+              requirementStatus:record.payload.decision});
+        }
+        await attachRequirementActivity(snapshot.project, items, true);
+        auth.authenticate(request);
+        json(response,200,{source:"local-inbox",projectId:snapshot.project.id,repo:snapshot.project.repo,actor:identity.actor,
+          items,page,hasMore:start+size<all.length});
+        return;
+      }
       if(route==="/workbench/records"){
         requireMethod(request,["GET","POST"]);
         if(request.method==="GET"){
@@ -492,21 +627,45 @@ export function createConsoleServer({
         auth.assertWrite(request,identity);
         const body=await readBody(request);
         let binding;
-        if(body.kind==="review"){
+        if(["review", "requirement-decision"].includes(body.kind)){
           const snapshot=await service.snapshot();
+          if (body.kind === "requirement-decision" && (!snapshot.capabilities.approve ||
+              body.projectId !== snapshot.project.id || body.repo !== snapshot.project.repo))
+            throw new ConsoleError(409, "WORKBENCH_REVIEW_STALE", "项目或可用权限已变化，请刷新。");
           const current=await workbench.issue(snapshot,body.payload?.issueNumber);
           if(current.item.state!=="open"||current.item.bodyTruncated||current.item.bodyRedacted) throw new ConsoleError(409,"WORKBENCH_REVIEW_STALE","已关闭或未完整读取的需求不能追加当前评审。");
           binding={projectId:snapshot.project.id,repo:snapshot.project.repo,issueNumber:current.item.number,contractHash:current.item.contractHash,baselineSha:current.item.baselineSha};
         }
-        json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding));
+        const authorize = body.kind === "requirement-decision"
+          ? () => auth.assertWrite(request, auth.authenticate(request)) : undefined;
+        json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding,authorize));
         return;
       }
-      const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts)$/.exec(route);
+      const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts|panels|alert-rules)$/.exec(route);
       if(workspaceRead){
         requireMethod(request,"GET");
         request.resume();
         const params=new URL(request.url,"http://localhost").searchParams;
-        json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        const snapshot = await service.snapshot();
+        const kind = workspaceRead[1];
+        const data = await workbench.read(kind, snapshot, params);
+        if (kind === "github-issues" || kind === "github-issue") {
+          if (kind === "github-issues") data.items = data.items.map(item => ({ ...item }));
+          const items = kind === "github-issues" ? data.items : [data.item];
+          await attachRequirementActivity(snapshot.project, items, kind === "github-issues");
+          if (kind === "github-issues") {
+            const error = await service.requirementListStatuses(snapshot.project, items, () => workbench.defaultBranchSha(snapshot));
+            if (error) data.requirementStatusError = error;
+          }
+          if (kind === "github-issue") {
+            const item = data.item;
+            const records = await service.workbenchRecords({kind:"requirement-decision",issueNumber:item.number,
+              contractHash:item.contractHash,baselineSha:item.baselineSha,pageSize:1},snapshot.project);
+            item.requirementDecision = records.items[0] ?? null;
+          }
+        }
+        if (kind.startsWith("github-")) auth.authenticate(request);
+        json(response,200,data);
         return;
       }
       if(route==="/workbench/autoloop"){
@@ -654,17 +813,18 @@ export function createConsoleServer({
   server.on("listening", () => service.reportObservation.start(assertSafeStorage));
   server.on("close", () => {
     clearInterval(sampleTimer);
-    void Promise.all([closeService(), issueDrafts.close(), superagent.close()]).catch(() => {});
+    void Promise.all([closeService(), issueDrafts.close(), closeCollaboration()]).catch(() => {});
   });
   server.shutdown = () =>
     (shutdownPromise ||= (async () => {
+      for (const stream of streams) stream.end();
       if (server.listening) {
         await new Promise((resolveClose, reject) => {
           server.close((error) => (error ? reject(error) : resolveClose()));
           server.closeIdleConnections?.();
         });
       }
-      await Promise.all([closeService(), issueDrafts.close(), superagent.close()]);
+      await Promise.all([closeService(), issueDrafts.close(), closeCollaboration()]);
     })());
   return server;
 }

@@ -86,6 +86,24 @@ test("scoped immutable receipts corroborate output digest and activation indepen
   assert.match(html, /sha256:d{64}/);
   assert.match(html, /unit log &lt;safe&gt;/);
 });
+test("a Hub chart tag cannot establish activation even with a healthy app and matching build receipts", () => {
+  for (const matchesProjectRepo of [true, false]) {
+    const fixture = boundDelivery();
+    const app = fixture.workspace.observation;
+    app.matchesProjectRepo = matchesProjectRepo;
+    app.history = [];
+    assert.match(renderBound(fixture), /已激活/);
+    for (const revision of [null, "1.0.17-g84fe2ab2b9b1"]) {
+      app.revision = revision;
+      const html = renderBound(fixture);
+      assert.match(html, /Synced \/ Healthy/);
+      assert.match(html, /data-delivery-revision-state="unknown"/);
+      assert.match(html, /制品已核验/);
+      assert.match(html, /激活未核验/);
+      assert.doesNotMatch(html, /已激活|采样时同步且健康/);
+    }
+  }
+});
 test("other candidate / build identities or unsafe receipt times never confirm an artifact", () => {
   for (const change of [
     {repo:"other/widget"}, {prNumber:12}, {headCommitSha:old}, {baseCommitSha:head},

@@ -1,5 +1,7 @@
+import { getApprovalFlow } from "../apps/console/public/approvals.js";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
 import test from "node:test";
+import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "../apps/console/public/console-route.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
@@ -9,6 +11,7 @@ import { createCiController } from "../apps/console/public/ci-controller.js";
 import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
 import { changeDeliverySelection, createDeliveryCanvasController } from "../apps/console/public/v20/app/delivery-canvas-controller.js";
 import { paintDeliveryCanvas, rememberDeliveryPopover } from "../apps/console/public/v20/app/delivery-canvas-paint.js";
+import { paintConsoleWithPanel } from "../apps/console/public/grafana-frame.js";
 import { createTracePipelines } from "../apps/console/public/trace-pipelines.js";
 import { canImportJenkinsBuild } from "../apps/console/public/jenkins-workspace-model.js";
 import {
@@ -51,7 +54,7 @@ const snapshot = (csrfToken = "current-session") => ({
 
 // Execute the application and its event listeners. Only browser rendering and
 // network delivery are replaced so request ordering stays under test control.
-function harness(fetch, { realTasks = false } = {}) {
+function harness(fetch, { realTasks = false, realRender = false } = {}) {
   const listeners = new Map();
   let poll;
   const node = () => ({
@@ -60,7 +63,8 @@ function harness(fetch, { realTasks = false } = {}) {
     content: "live",
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener() {},
-    querySelector() {
+    querySelector(selector) {
+      if (selector === ".delivery-canvas") return null;
       return { focus() {} };
     },
     querySelectorAll() {
@@ -106,22 +110,27 @@ function harness(fetch, { realTasks = false } = {}) {
       return false;
     },
   });
+  const resets = [];
+  const scoped = (name) => () => ({ ...controller(), sync() {}, deferRender() { return false; }, reset() { resets.push(name); } });
   const context = {
+    parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
     createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
-    createCollabController: () => ({ ...controller(), sync() {} }),
-    createWorkspace97Controller: () => ({ ...controller(), sync: async () => {} }),
-    createRnd98Controller: () => ({ ...controller(), sync: async () => {} }),
-    createOps99Controller: () => ({ ...controller(), sync: async () => {} }),
-    createKr100Controller: () => ({ ...controller(), sync: async () => {} }),
+    createCollabController: scoped("Collab"),
+    createWorkspace97Controller: scoped("Workspace97"),
+    createRnd98Controller: scoped("Rnd98"),
+    createOps99Controller: scoped("Ops99"),
+    createKr100Controller: scoped("Kr100"),
     createMonitoringController: controller,
     createDeliveryCanvasController, changeDeliverySelection, paintDeliveryCanvas, rememberDeliveryPopover,
+    paintConsoleWithPanel, renderShell,
     createCiController,
     createJenkinsWorkspaceController,
     createTracePipelines,
     canImportJenkinsBuild,
+    getApprovalFlow,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
@@ -129,7 +138,9 @@ function harness(fetch, { realTasks = false } = {}) {
     renderTaskDetail,
     document: {
       activeElement: null,
-      querySelector: (selector) => nodes.get(selector) || node(),
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      body: node(),
+      querySelector: (selector) => selector === ".af-canvas-scroll" ? null : nodes.get(selector) || node(),
       getElementById: () => null,
       addEventListener(name, listener) {
         listeners.set(name, listener);
@@ -170,12 +181,13 @@ function harness(fetch, { realTasks = false } = {}) {
     .replace(/^import[\s\S]*?from ["'][^"']+["'];\n/gm, "")
     .replace(/\nrender\(\);\nloadData\(\);/, "");
   runInNewContext(
-    `${source}\nrender = () => {}; toast = (...args) => toastMessages.push(args);
+    `${source}\n${realRender ? "" : "render = () => {};"} toast = (...args) => toastMessages.push(args);
     globalThis.application = { state, api, loadData, authenticate, setSnapshot, openCreate, openTask, refreshDetail, go, requireAuthentication, restoreFocus };`,
     context,
   );
   return {
     ...context.application,
+    resets,
     window: context.window,
     location: context.location,
     listeners,
@@ -885,6 +897,62 @@ const buildFeed = (numbers, source = ciSnapshot()) => ({
     stagesState: "ready", stages: [{ id: "5", name: "Prepare", status: "SUCCESS", durationMs: 1000 }, { id: "7", name: "Verify", status: "FAILED", durationMs: 1000 }] })),
 });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function deliveryHarness() {
+  const reads = [];
+  const current = { ...snapshot(), auth: { actor: "fixture", required: true } };
+  const app = harness((path, { method, signal }) => {
+    const pending = deferred();
+    reads.push({ path, method, signal, ...pending });
+    return pending.promise;
+  }, { realRender: true });
+  app.setSnapshot(current);
+  app.go("delivery");
+  assert.equal(reads.length, 0);
+  clickAction(app, "delivery-read");
+  assert.equal(reads[0].method, "GET");
+  assert.match(reads[0].path, /^\/api\/healing\/workbench\/delivery-environment\?/);
+  return { app, current, reads };
+}
+
+test("a delivery read belongs to one session even when its replacement keeps the same actor and project", async () => {
+  const { app, current, reads } = deliveryHarness();
+  app.setSnapshot({ ...current, revision: 5 });
+  app.go("delivery");
+  assert.equal(reads[0].signal.aborted, false);
+  app.setSnapshot({ ...current, revision: 6, csrfToken: "replacement" });
+  app.go("delivery");
+  reads[0].resolve(json({ error: { code: "AUTH_REQUIRED" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, false);
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(app.state.deliveryCanvas.state, "idle");
+  clickAction(app, "delivery-read");
+  reads[1].resolve(json({ projectId: current.project.id, repo: current.project.repo, environments: [] }));
+  await settle();
+  assert.equal(app.state.deliveryCanvas.state, "unconfigured");
+});
+
+test("only a Hub delivery 401 expires the session and prevents a late snapshot restoring it", async () => {
+  const { app, current, reads } = deliveryHarness();
+  reads[0].resolve(json({ error: { code: "ARGO_AUTH_REQUIRED" } }, 502));
+  await settle();
+  assert.equal(app.state.deliveryCanvas.state, "forbidden");
+  assert.equal(app.state.authRequired, false);
+  clickAction(app, "delivery-read");
+  const poll = app.loadData("live", { background: true });
+  assert.equal(reads[2].path, "/api/healing/snapshot");
+  reads[1].resolve(json({ error: { code: "AUTH_REQUIRED" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, true);
+  reads[2].resolve(json({ ...current, revision: 5 }));
+  await poll;
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.snapshot, null);
+  assert.equal(reads[2].signal.aborted, true);
+  assert.equal(app.state.deliveryCanvas.state, "unavailable");
+});
+
 function jenkinsWorkspaceHarness() {
   const reads = [], details = [], runtimes = [];
   let current = ciSnapshot(), capacityForbidden = false;
@@ -1139,7 +1207,9 @@ test("classic approval shortcuts keep the selected task through evidence, execut
     return json({ items: [] });
   });
   app.setSnapshot(current);
-  app.go("approvals");
+  // The task-specific shortcut opens the original task flow from the new inbox.
+  clickAction(app, "select-approval", item.task.id);
+  assert.equal(app.state.approvalScope, "tasks");
   const classic = renderShell({ ...app.state, loading: false, presentation: "legacy" });
   const shortcut = classic.match(/<button[^>]*id="af-candidate-evidence"[^>]*data-id="([^"]+)"[^>]*data-tab="([^"]+)"/);
   assert.ok(shortcut);
@@ -1216,4 +1286,24 @@ test("workspace runtime reads follow the active tab and its filter is distinct f
   await settle();
   assert.deepEqual(runtimes, ["summary", "queue", "nodes"]);
   assert.equal(reads.length, 1);
+});
+
+test("all workspace caches reset before a project, repository or login can be reused", () => {
+  const app = harness(() => { throw new Error("unexpected request"); });
+  const expected = ["Collab","Kr100","Ops99","Rnd98","Workspace97"];
+  const current = snapshot();
+  app.setSnapshot(current);
+  app.resets.length = 0;
+  app.setSnapshot({...current, revision: current.revision+1});
+  assert.deepEqual(app.resets, []);
+  for (const next of [
+    { ...snapshot(), project: { ...current.project, id: "next" }},
+    { ...snapshot(), project: { ...current.project, id: "next", repo:"org/other" }},
+    { ...snapshot("new-session"),project:{ ...current.project, id:"next",repo:"org/other" }},
+  ]) {
+    app.setSnapshot(next);
+    assert.deepEqual(app.resets.splice(0).sort(), expected);
+  }
+  app.requireAuthentication(new Error("expired"));
+  assert.deepEqual(app.resets.splice(0).sort(),expected);
 });

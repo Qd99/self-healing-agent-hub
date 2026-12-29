@@ -116,6 +116,8 @@ export const existingOperations = Object.freeze({
   testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
+  grafanaPanelCatalogRead: read("/workbench/panels", "panel-catalog"),
+  alertRulesRead: read("/workbench/alert-rules"),
   alertHistoryRead: read("/advanced/alerts", "alert-history"),
   profilesRead: read("/advanced/profiles", "profiles"),
   jobsRead: read("/advanced/jobs"),

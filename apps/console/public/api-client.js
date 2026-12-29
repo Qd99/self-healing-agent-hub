@@ -228,11 +228,15 @@ export function createApiClient({
     readWorkbench(kind, params={}, options={}) {
       if (Object.hasOwn(githubReads, kind))
         return checkedRead(githubReads[kind], params, { ...options, acceptSnapshot: () => false });
-      if(!["zentao","metrics","alerts","records"].includes(kind))
+      if (kind === "panels" || kind === "alert-rules")
+        return checkedRead(kind === "panels" ? "grafanaPanelCatalogRead" : "alertRulesRead",
+          params, { ...options, acceptSnapshot: () => false });
+      if(!["zentao","metrics","alerts","records","requirement-inbox"].includes(kind))
         return Promise.reject(new ConsoleApiError("不支持的工作区查询。",{code:"INVALID_ACTION"}));
       const query=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)]));
       return request("/api/healing/workbench/"+kind+"?"+query.toString(),options);
     },
+    rejectRequirementInbox: body => idempotentRequest("/api/healing/workbench/requirement-inbox/reject", body, { acceptSnapshot: () => false }),
     saveWorkbenchRecord: body=>request("/api/healing/workbench/records",{method:"POST",body}),
     readIssueDraft: (query,options={})=>checkedRead("issueDraftRead",query,options),
     saveIssueDraft: body=>request(existingOperations.issueDraftSave.path,{method:"POST",body,operationId:"issueDraftSave"}).then(value=>validateExisting("issueDraftSave",value)),
@@ -317,7 +321,7 @@ export function createApiClient({
       request("/api/healing/monitoring/check", { method: "POST", body: {} }),
     superagentRooms: () => request("/api/healing/superagent/rooms", { acceptSnapshot: () => false }),
     superagentCreateRoom: (body) => request("/api/healing/superagent/rooms", { method: "POST", body, acceptSnapshot: () => false }),
-    superagentMessages: (roomId, since = 0) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages${since ? `?since=${since}` : ""}`, { acceptSnapshot: () => false }),
+    superagentMessages: (roomId, since) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages${since === undefined ? "" : `?since=${since}`}`, { acceptSnapshot: () => false }),
     superagentPostMessage: (roomId, body) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { method: "POST", body, acceptSnapshot: () => false }),
     superagentAgents: () => request("/api/healing/superagent/agents", { acceptSnapshot: () => false }),
     superagentRuns: () => request("/api/healing/superagent/runs", { acceptSnapshot: () => false }),

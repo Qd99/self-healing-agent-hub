@@ -7,6 +7,7 @@ import { icon } from "./icons.js";
 import { uiButton, uiEmpty, uiStatus } from "./ui.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { canWrite } from "./workbench-view-kit.js";
+import { currentWorkspace } from "./workspace97-model.js";
 import {
   KNOWLEDGE_CATEGORIES, KNOWLEDGE_STAGES, KNOWLEDGE_STATUS, RADAR_DECISIONS,
   decisionMeta, evalGate, evolutionTimeline, initialKr100State, issueUrl,
@@ -14,7 +15,7 @@ import {
   versionDiff, versionsOf,
 } from "./kr100-model.js";
 
-const kr = (s) => s.kr100 || initialKr100State();
+const kr = (s) => currentWorkspace(s, "kr100") || initialKr100State();
 const time = (value) => {
   const d = new Date(value);
   return Number.isNaN(+d) ? "—" : new Intl.DateTimeFormat("zh-CN", {

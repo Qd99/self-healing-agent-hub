@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createDemoSnapshot } from "../apps/console/public/data.js";
 import { createTaskController } from "../apps/console/public/task-controller.js";
+import { renderTasks97 } from "../apps/console/public/workspace97-views.js";
 import {
   getTaskList,
   DEFAULT_TASK_FILTERS,
@@ -92,6 +93,35 @@ function harness(t, status = "failed") {
     control: (options) => new Control(options),
   };
 }
+
+test("task list switches to all original controls and back with its selection and filters intact", (t) => {
+  const h = harness(t);
+  const snapshot = h.state.snapshot;
+  const target = h.control({ dataset: { action: "task-layout-toggle" } });
+  h.state.taskFilterOpen = true;
+  const toggle = () => h.controller.handleClick({ target }, target);
+  const fullListLink = 'data-action="task-layout-toggle"';
+  assert.ok(renderTasks97(h.state).includes(fullListLink), "the simplified list exposes the full task list");
+  for (const presentation of ["legacy", "v20"]) {
+    h.state.presentation = presentation;
+    assert.equal(toggle(), true);
+    const html = renderTasks97(h.state);
+    for (const id of ["task-filter-source", "task-filter-branch", "task-filter-days", "task-select-page", "task-page-size"])
+      assert.ok(html.includes(` id="${id}"`), id);
+    assert.equal((html.match(/ id="task-search"/g) || []).length, 1);
+    assert.ok(html.includes('data-action="task-display-toggle"'));
+    assert.ok(html.includes('data-action="task-row-menu"'));
+    assert.ok(html.includes('data-action="task-select-filtered"'));
+    assert.equal(toggle(), true);
+    const compact = renderTasks97(h.state);
+    assert.ok(compact.includes('data-action="ws97-task-open"'));
+    assert.equal((compact.match(/ id="task-search"/g) || []).length, 1);
+    assert.equal(h.state.taskFilters.status, "failed");
+    assert.equal(h.state.taskPage, 2);
+    assert.deepEqual(h.state.selectedTaskIds, ["task-11", "task-12"]);
+    assert.equal(h.state.snapshot, snapshot);
+  }
+});
 
 for (const scenario of [
   {

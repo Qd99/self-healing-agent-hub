@@ -75,6 +75,17 @@ test("authenticated delivery reads a synthetic Argo HTTP application, scopes his
   assert.equal(confirmed.comparisonVerified, true);
   assert.equal(confirmed.instanceCreatedAt, "2025-01-01T00:00:00.000Z");
   assert.equal(confirmed.deploymentPending, true);
+  const tag = "1.0.17-g84fe2ab2b9b1";
+  body = { ...application, status: { ...application.status,
+    sync: { ...body.status.sync, revision: tag },
+    history: [{ ...application.status.history[0], revision: tag }],
+  } };
+  const tagged = validateExisting("deliveryEnvironmentRead", await (await read()).json());
+  assert.equal(tagged.comparisonVerified, true);
+  assert.equal(tagged.revision, null);
+  assert.deepEqual(tagged.history, []);
+  assert.equal(tagged.sync, "Synced");
+  assert.equal(tagged.health, "Healthy");
   assert.equal(observation.revision, revision);
   assert.deepEqual(observation.receipts, { state: "ready", artifact: null, activation });
   assert.doesNotMatch(JSON.stringify(observation), /v1\.json|synthetic-argo-reader|https?:/);
