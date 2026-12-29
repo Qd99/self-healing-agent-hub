@@ -186,7 +186,15 @@ export function createSuperagentService({
         `今日已用 ${dailySpend(state, agent.id)}，加上预估 ${estimate} 超过每日预算 ${config.budgetDaily}，拒绝派活。`);
     return config;
   }
+  function roomForDispatch(state, roomId, agentId) {
+    const room = state.rooms?.find((r) => r.id === roomId);
+    if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+    if (room.type === "dm" && !room.memberAgentIds.includes(agentId))
+      throw new HealingError(403, "ROOM_MEMBER_REQUIRED", "只能向私聊绑定的 Agent 派活。");
+    return room;
+  }
   function createRunInState(state, emit, { agentId, task, roomId = null, actor = null, estimatedCost = null, planId = null, nodeKey = null }) {
+    if (roomId !== null) roomForDispatch(state, roomId, agentId);
     const agent = state.agents.find((c) => c.id === agentId);
     if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
     if (agent.status === "offline") throw new HealingError(409, "AGENT_OFFLINE", "Agent 离线，不能派活。");
@@ -245,7 +253,7 @@ export function createSuperagentService({
     const reason = `能力匹配 ${matched.length}/${required.length}、状态 ${agent.status}、预算余量分 ${budgetScore}、负载 ${load}，总分 ${score}`;
     return { agent, score, reason };
   }
-  function assignNode(state, node) {
+  function assignNode(state, node, room) {
     if (node.agentId) {
       const agent = state.agents.find((a) => a.id === node.agentId);
       if (!agent || agent.status === "offline")
@@ -255,6 +263,7 @@ export function createSuperagentService({
       return { ok: true, agent, reason: `人工指定；${scored.reason}` };
     }
     const ranked = state.agents
+      .filter((agent) => room.type !== "dm" || room.memberAgentIds.includes(agent.id))
       .map((agent) => scoreAgent(state, agent, node))
       .filter(Boolean)
       .sort((a, b) => b.score - a.score);
@@ -287,6 +296,8 @@ export function createSuperagentService({
     }
   }
   function advancePlan(state, emit, plan) {
+    const room = state.rooms.find((r) => r.id === plan.roomId);
+    if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
     let progressed = true;
     while (progressed) {
       progressed = false;
@@ -304,7 +315,7 @@ export function createSuperagentService({
           progressed = true;
           continue;
         }
-        const assigned = assignNode(state, node);
+        const assigned = assignNode(state, node, room);
         if (!assigned.ok) {
           if (node.status !== "unassigned" || node.decisionReason !== assigned.reason) {
             node.status = "unassigned";
@@ -342,7 +353,7 @@ export function createSuperagentService({
     ensurePlans(state);
     const plan = state.plans.find((p) => p.id === run.planId);
     const node = plan?.nodes.find((n) => n.key === run.nodeKey);
-    if (!plan || !node) return;
+    if (!plan || !node || node.runId !== run.id) return;
     const map = { running: "running", waiting_approval: "waiting_approval", blocked: "blocked",
       completed: "completed", failed: "failed", cancelled: "blocked" };
     if (map[run.status]) {
@@ -367,6 +378,8 @@ export function createSuperagentService({
         ? state.rooms.find((r) => r.id === input.roomId)
         : ensureDefaultRoom(state, emit);
       if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+      for (const node of input.nodes)
+        if (node.agentId) roomForDispatch(state, room.id, node.agentId);
       const now = iso(clock());
       plan = { id: randomUUID(), goal: input.goal, roomId: room.id, status: "active",
         createdBy: actor ?? null, createdAt: now, updatedAt: now,
@@ -403,7 +416,11 @@ export function createSuperagentService({
       if (!node) throw new HealingError(404, "PLAN_NODE_NOT_FOUND", "计划节点不存在。");
       if (node.status === "completed")
         throw new HealingError(409, "PLAN_NODE_DONE", "已完成节点不能改派或重试。");
+      const currentRun = node.runId && state.runs.find((run) => run.id === node.runId);
+      if (node.runId && (!currentRun || !["failed", "cancelled"].includes(currentRun.status)))
+        throw new HealingError(409, "PLAN_NODE_ACTIVE", "当前任务仍可执行，不能重复派活。");
       if (input.action === "reassign") {
+        roomForDispatch(state, plan.roomId, input.agentId);
         if (!state.agents.some((a) => a.id === input.agentId))
           throw new HealingError(404, "AGENT_NOT_FOUND", "改派 Agent 不存在。");
         node.agentId = input.agentId;
@@ -500,8 +517,7 @@ export function createSuperagentService({
   }
 
   /** Verify a per-node credential; returns the runtime or throws 401. */
-  async function authenticateNode(credential) {
-    const state = await store.read();
+  function pairedRuntime(state, credential) {
     const runtime = state.runtimes.find(
       (candidate) =>
         candidate.pairingStatus === "paired" &&
@@ -509,7 +525,11 @@ export function createSuperagentService({
     );
     if (!runtime)
       throw new HealingError(401, "NODE_AUTH_REQUIRED", "节点凭据无效或已被撤销。");
-    return publicRuntime(runtime);
+    return runtime;
+  }
+
+  async function authenticateNode(credential) {
+    return publicRuntime(pairedRuntime(await store.read(), credential));
   }
 
   async function heartbeat(credential) {
@@ -558,8 +578,11 @@ export function createSuperagentService({
             ) &&
             ["queued", "dispatched", "running", "waiting_approval", "blocked"].includes(run.status)
           ) {
-            run.status = "blocked";
+            // 已领取的任务可能已产生副作用，只有从未交付的排队项能安全改派。
+            run.status = run.status === "queued" && !run.claimedAt ? "cancelled" : "blocked";
             run.updatedAt = iso(now);
+            emit("run.status", { runId: run.id, agentId: run.agentId, status: run.status });
+            syncPlanFromRun(state, emit, run);
           }
       }
       emit("runtime.revoked", { runtimeId });
@@ -595,9 +618,9 @@ export function createSuperagentService({
 
   /** Daemon pulls queued runs for its agents; queued -> dispatched. */
   async function claimRuns(credential) {
-    const runtime = await authenticateNode(credential);
     const claimed = [];
     await transactWithEvents((state, emit) => {
+      const runtime = pairedRuntime(state, credential);
       const agentIds = new Set(
         state.agents.filter((a) => a.runtimeId === runtime.id).map((a) => a.id),
       );
@@ -605,6 +628,7 @@ export function createSuperagentService({
         if (!agentIds.has(run.agentId) || run.status !== "queued") continue;
         run.status = assertRunTransition(run.status, "dispatched");
         run.updatedAt = iso(clock());
+        run.claimedAt = run.updatedAt;
         claimed.push(publicRun(run));
         emit("run.status", { runId: run.id, agentId: run.agentId, status: run.status });
         broadcastRun(state, emit, run, "progress", `任务已派发：${run.task}`);
@@ -616,10 +640,10 @@ export function createSuperagentService({
 
   /** Daemon reports progress / status for a run it owns. */
   async function reportRun(credential, runId, body) {
-    const runtime = await authenticateNode(credential);
-    const input = validateRunReport(body ?? {});
     let updated;
     await transactWithEvents((state, emit) => {
+      const runtime = pairedRuntime(state, credential);
+      const input = validateRunReport(body ?? {});
       const run = state.runs.find((candidate) => candidate.id === runId);
       const agent = run && state.agents.find((a) => a.id === run.agentId);
       if (!run || !agent || agent.runtimeId !== runtime.id)
@@ -712,12 +736,13 @@ export function createSuperagentService({
     return { rooms: (state.rooms ?? []).map(publicRoom) };
   }
 
-  async function listMessages(roomId, since = 0, limit = 500) {
+  async function listMessages(roomId, since, limit = 500) {
     const state = await store.read();
     if (!(state.rooms ?? []).some((r) => r.id === roomId))
       throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
-    const messages = (state.messages ?? []).filter((m) => m.roomId === roomId && m.seq > since);
-    return { messages: messages.slice(0, limit).map(publicMessage), lastSeq: state.eventSeq ?? 0 };
+    const messages = (state.messages ?? []).filter((m) => m.roomId === roomId && m.seq > (since ?? 0));
+    const page = since === undefined ? messages.slice(-limit) : messages.slice(0, limit);
+    return { messages: page.map(publicMessage), lastSeq: page.at(-1)?.seq ?? since ?? 0 };
   }
 
   /**
@@ -731,6 +756,8 @@ export function createSuperagentService({
       ensureRooms(state);
       const room = state.rooms.find((r) => r.id === roomId);
       if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+      for (const id of input.mentions)
+        if (id !== "all") roomForDispatch(state, roomId, id);
       const message = appendMessage(state, emit, { roomId, type: input.type,
         sender: actor ?? "user", text: input.text, mentions: input.mentions });
       const runs = [];
@@ -879,8 +906,8 @@ export function createSuperagentService({
    * Returns only that node's own Agent config.
    */
   async function nodeModelConfig(credential) {
-    const runtime = await authenticateNode(credential);
     const state = await store.read();
+    const runtime = pairedRuntime(state, credential);
     const agent = state.agents.find((a) => a.runtimeId === runtime.id);
     if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "该节点尚无 Agent。");
     const config = modelConfigOf(state, agent.id);
@@ -895,7 +922,8 @@ export function createSuperagentService({
   async function listEvents(since = 0, limit = 500) {
     const state = await store.read();
     const events = (state.events ?? []).filter((event) => event.seq > since);
-    return { events: events.slice(0, limit), lastSeq: state.eventSeq ?? 0 };
+    const page = events.slice(0, limit);
+    return { events: page, lastSeq: page.at(-1)?.seq ?? since };
   }
 
   return {

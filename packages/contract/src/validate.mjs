@@ -295,6 +295,13 @@ export function validateExisting(action, value) {
     case "github-detail":
       githubDetail(value);
       break;
+    case "panel-catalog":
+      check(nonempty(value.namespace) && record(value.dashboard) && nonempty(value.dashboard.uid) &&
+        Array.isArray(value.dashboards) && value.dashboards.includes(value.dashboard.uid) &&
+        Array.isArray(value.datasources) && Array.isArray(value.panels) &&
+        value.panels.every(p => record(p) && Number.isSafeInteger(p.id) &&
+          p.id > 0 && text(p.title) && typeof p.canEmbed === "boolean"));
+      break;
     case "series":
       check(
         text(value.metric) &&

@@ -592,38 +592,11 @@
 #wb-batch-form textarea { max-width: 100%; min-width: 0; }
 .rw-approval-switch { margin: 0 0 12px; }
 .rw-approval-switch [aria-pressed="true"] { background: var(--nav-active); }
-.rw-mobile-primary, .rw-mobile-controls, .rw-mobile-rail { display: none; }
+.rw-mobile-primary, .rw-mobile-controls { display: none; }
 
 @media (max-width: 650px) {
-  .shell:has(.rw-mobile-rail) {
-    --rw-nav-width: 44px;
-    margin-inline-start: var(--rw-nav-width);
-  }
-  .rw-mobile-rail {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 40;
-    display: flex;
-    flex-direction: column;
-    width: var(--rw-nav-width);
-    padding-top: 4px;
-    background: var(--side);
-    border-right: 1px solid var(--line);
-  }
-  .rw-mobile-rail a {
-    display: grid;
-    min-height: 44px;
-    place-items: center;
-    color: var(--muted);
-  }
-  .rw-mobile-rail a[aria-current="page"] {
-    background: var(--nav-active);
-    color: var(--blue);
-    box-shadow: inset 2px 0 var(--blue);
-  }
-  .shell:has(.rw-mobile-rail) .ws97-mobilebar { left: var(--rw-nav-width); }
-  .shell:has(.rw-mobile-rail) .topbar { margin-inline: 0; padding-inline: 8px; }
-  .shell:has(.rw-mobile-rail) .content { padding: 12px; min-width: 0; }
+  .shell:has(.rw-workspace) .topbar { margin-inline: 0; padding-inline: 8px; }
+  .shell:has(.rw-workspace) .content { padding: 12px; min-width: 0; }
   .rw-page-head { margin-bottom: 10px; }
   .rw-page-head h1 { font-size: 18px; }
   .rw-page-actions { gap: 3px; }
@@ -635,7 +608,8 @@
   /* The reader takes over the page on explicit selection. Global auth and
      storage notices remain in the main content's normal reading order. */
   .shell:has(.rw-workspace[data-mobile-detail="true"]) { margin-inline: 0; }
-  .shell:has(.rw-workspace[data-mobile-detail="true"]) > :is(.topbar, .rw-mobile-rail),
+  #app:has(.rw-workspace[data-mobile-detail="true"]) > .sidebar,
+  .shell:has(.rw-workspace[data-mobile-detail="true"]) > .topbar,
   .content:has(.rw-workspace[data-mobile-detail="true"]) > :is(.page-heading, .rw-approval-switch),
   .ws97-page:has(> .rw-workspace[data-mobile-detail="true"]) > :not(.rw-workspace),
   .rw-workspace[data-mobile-detail="true"] :is(.rw-page-head, .rw-toolbar, .rw-rail, .rw-sync) { display: none; }

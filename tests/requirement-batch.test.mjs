@@ -1,8 +1,10 @@
 import test from "node:test";
 import { once } from "node:events";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { createConsoleServer } from "../apps/healing-hub/src/console-server.mjs";
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequirementHub } from "./helpers/requirement-lifecycle.mjs";
 
@@ -248,6 +250,32 @@ test("reconfiguring the bound project during a batch prevents an old write", asy
   );
 });
 
+test("an inbox read cannot join another project's collaboration scope during a configuration change", async (t) => {
+  let changeProject;
+  const hub = await openQueue(t, {
+    beforeRead: async (path) => {
+      if (path.endsWith("/issues/7")) await changeProject?.();
+    },
+  });
+  const { room } = await hub.requestApi("superagent/rooms", {
+    type: "task", name: "原项目线程", issueNumber: 7,
+  });
+  const configs = join(hub.rootDir, "configs");
+  const original = JSON.parse(await readFile(join(configs, "healing-config.example.json"), "utf8"));
+  const configure = (project) => writeFile(
+    join(configs, "healing-config.json"), JSON.stringify({ ...original, project }),
+  );
+  changeProject = () => configure({ ...original.project, id: "another-project" });
+  const inbox = () => hub.requestApi("workbench/requirement-inbox");
+  await assert.rejects(inbox(), { status: 409 });
+  changeProject = undefined;
+  assert.deepEqual((await inbox()).items, []);
+  assert.deepEqual((await hub.detail(7)).activity.threads, []);
+  await configure(original.project);
+  const row = (await inbox()).items.find(item => item.number === 7);
+  assert.deepEqual(row.activity.threads.map(thread => thread.id), [room.id]);
+});
+
 test("two management identities sharing one project see and decide only their own queued requirements", async (t) => {
   const hub = await openQueue(t, { sharedState: true });
   const secondOperator = createConsoleServer({
@@ -412,8 +440,11 @@ test("both list projections show the real bound Run owner without returning Run 
 test("unavailable auxiliary Run storage preserves the verified Issue, list and inbox", async (t) => {
   const hub = await openQueue(t, { sharedState: true });
   // Exercise a storage read failure in this isolated HTTP fixture.
+  const projects = join(hub.rootDir, "data", "projects");
+  const scopes = await readdir(projects);
+  assert.equal(scopes.length, 1);
   await writeFile(
-    join(hub.rootDir, "data", "superagent", "console-state.json"),
+    join(projects, scopes[0], "superagent", "console-state.json"),
     "invalid synthetic fixture",
   );
   for (const path of [
@@ -430,3 +461,59 @@ test("unavailable auxiliary Run storage preserves the verified Issue, list and i
     else assert.equal(row.requirementStatus, "submit");
   }
 });
+
+if (process.env.NAV_BROWSER) {
+  for (const entry of ["index.html", "console-v20.html"]) {
+    test(`${entry} mobile reader returns to the sidebar, rejects only the selection and opens the bound thread`, async t => {
+      const hub = await openQueue(t, {
+        publicDir: fileURLToPath(new URL("../apps/console/public/", import.meta.url)),
+      });
+      await hub.requestApi("superagent/rooms", { type: "task", name: "对照线程", issueNumber: 8 });
+      const { room } = await hub.requestApi("superagent/rooms", {
+        type: "task", name: "验收日志", issueNumber: 7, prNumber: 12,
+      });
+      const { chromium } = createRequire(import.meta.url)("playwright");
+      const browser = await chromium.launch({ channel: process.env.NAV_BROWSER });
+      t.after(() => browser.close());
+      const page = await browser.newPage({
+        viewport: { width: 375, height: 812 }, reducedMotion: "reduce", serviceWorkers: "block",
+      });
+      page.setDefaultTimeout(4000);
+      const login = await page.request.post(hub.base + "/api/healing/session", {
+        headers: { Authorization: "Bearer " + hub.token, Origin: hub.base },
+      });
+      assert.equal(login.status(), 200);
+      const writes = [], errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.route("**/*", route => {
+        const request = route.request();
+        const { origin, pathname } = new URL(request.url());
+        if (origin !== hub.base) return route.abort();
+        if (request.method() !== "GET") writes.push(pathname);
+        return route.continue();
+      });
+      await page.goto(hub.base + "/" + entry + "#requirements");
+      await page.click("#rw-result-7");
+      await page.click("#wb-mobile-back");
+      await page.click('[data-nav="approvals"]');
+      await page.click('[data-action="approval-scope"][data-value="tasks"]');
+      assert.equal(await page.locator(".rw-workspace").count(), 0);
+      await page.click('[data-nav="approvals"]');
+      await page.click('[data-action="wb-batch-open"]:enabled');
+      await page.check('#wb-batch-form input[value="8"]');
+      await page.fill("#wb-batch-note", "只拒绝对照项");
+      await page.click('#wb-batch-form button[type="submit"]');
+      await page.waitForSelector('[data-action="wb-batch-open"]:enabled');
+      const inbox = await hub.requestApi("workbench/requirement-inbox");
+      assert.deepEqual(inbox.items.map(item => item.number), [7]);
+      assert.equal((await hub.detail(8)).requirementDecision.payload.decision, "reject");
+      await page.click("#rw-result-7");
+      await page.click('[data-action="wb-thread-log"]');
+      await page.waitForSelector(".collab-messages");
+      assert.equal(new URL(page.url()).hash, "#rooms");
+      assert.equal(await page.getAttribute(".collab-messages", "data-room"), room.id);
+      assert.deepEqual(writes, ["/api/healing/workbench/requirement-inbox/reject"]);
+      assert.deepEqual(errors, []);
+    });
+  }
+}

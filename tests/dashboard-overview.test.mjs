@@ -219,6 +219,7 @@ async function exerciseDashboardPeriod(t, entry) {
   const style = { setProperty: t.mock.fn() };
   const globals = {
     location: { hash: "#overview", search: "" },
+    history: { state: null },
     Element: class {},
     window: { ...node, matchMedia: () => ({ ...node, matches: false }) },
     document: {

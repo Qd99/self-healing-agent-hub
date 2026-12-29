@@ -10,7 +10,14 @@ function checkMonitoringResult(tab, query, data) {
   const invalid = () => { throw new Error("监控响应与当前查询不符或格式错误。"); };
   if (query.namespace && data.namespace !== query.namespace) invalid();
   if (tab === "metrics") {
-    const unit = { cpu: "cores", memory: "bytes", restarts: "count" }[query.metric];
+    const templates = data.templates ?? [];
+    if (!Array.isArray(templates) || templates.length > 24 || templates.some(q => !q ||
+        typeof q.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(q.id) || typeof q.label !== "string" ||
+        !["cores","bytes","count","ms","perSecond","seconds","ratio"].includes(q.unit))) invalid();
+    const defaults = { cpu: "cores", memory: "bytes", restarts: "count" };
+    const unit = Object.hasOwn(defaults, query.metric) ? defaults[query.metric] :
+      templates.find(q => q.id === query.metric)?.unit;
+    if (!unit) invalid();
     if (data.metric !== query.metric || data.range !== query.range || data.unit !== unit ||
         !Number.isFinite(data.start) || !Number.isFinite(data.end) || data.start >= data.end ||
         !Array.isArray(data.points) || data.points.length > 241) invalid();
@@ -24,15 +31,24 @@ function checkMonitoringResult(tab, query, data) {
     }
     return;
   }
+  if (tab === "panels") {
+    const uid = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,40}$/.test(value);
+    if (data.dashboard?.uid !== query.dashboard || !uid(query.dashboard) ||
+        !Array.isArray(data.dashboards) || !data.dashboards.every(uid) || !data.dashboards.includes(query.dashboard) ||
+        !Array.isArray(data.panels) || data.panels.some(p => !Number.isSafeInteger(p?.id) || p.id <= 0 ||
+          typeof p.title !== "string" || typeof p.canEmbed !== "boolean") ||
+        !Array.isArray(data.datasources) || data.datasources.some(d => !uid(d?.uid) || !["prometheus","alertmanager","loki"].includes(d.type))) invalid();
+    return;
+  }
   if (!Array.isArray(data.items) || data.items.some(row => !row || typeof row !== "object")) invalid();
-  if (tab === "alerts") {
+  if (tab === "alerts" || tab === "alert-rules") {
     if (data.items.some(row => row.namespace !== query.namespace)) invalid();
   } else if (data.page !== query.page || data.items.some(row => !Number.isFinite(Date.parse(row.at)))) {
     invalid();
   }
 }
 
-export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,go,now=Date.now}){
+export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,go,restoreFilters,now=Date.now}){
   let generation=0,request;
   const projectKey=()=>workbenchScope(state);
   const usable=()=>state.mode==="live"&&Boolean(state.snapshot)&&!state.authRequired;
@@ -49,7 +65,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     const scope = projectKey();
     if(state.workbench?.view!==view||state.workbench?.scope!==scope){
       reset();
-      state.workbench={...initialWorkbench(view),scope};
+      state.workbench={...initialWorkbench(view),
+        ...(state.consoleRoute?.view === state.view ? state.consoleRoute.workbench : {}), scope};
+      Object.assign(state.workbench, restoreFilters?.(state.workbench));
     }
     return state.workbench;
   }
@@ -62,6 +80,8 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function clearSelection(w){
     w.relatedPull = null;
     w.decisionDraft = null;
+    w.embedPanelId = null;
+    w.panelId = null;
     w.closedFindingGroups = null;
     w.openFindingHistory = null;
     w.findingDraft = null;
@@ -125,15 +145,28 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         if (isCurrent(w,g)) w.data = data;
       } else if(isAdvanced(w.tab)){
         const config=await api.readAdvanced("profiles",{},{signal:controller.signal});if(!isCurrent(w,g))return;
-        if (w.view === "metrics" && typeof config.enabled !== "boolean") throw new Error("无法确认高级监控是否启用。");
+        if ((w.view === "metrics" || w.view === "ai-metrics") && typeof config.enabled !== "boolean") throw new Error("无法确认高级监控是否启用。");
         w.advancedProfiles=config;
-        if(!config.enabled){w.data=null;return;}
+        if(!config.enabled){w.data=null;w.advancedDetail=null;return;}
         const kind=["advanced-jobs","advanced-evaluations","advanced-radar"].includes(w.tab)?"jobs":w.tab.slice(9);
         const params=kind==="trace"?{workflow:w.advancedWorkflow,after:w.advancedAfter,until:w.advancedUntil}:{page:w.page};
         const data=await api.readAdvanced(kind,params,{signal:controller.signal});if(!isCurrent(w,g))return;
         if (w.view === "metrics") checkMonitoringResult(w.tab, params, data);
+        if (w.view === "ai-metrics" && !Array.isArray(data?.items))
+          throw new Error("未取得评测作业列表。");
         w.data=data;
-        if(kind==="jobs"&&w.advancedDetail?.id){const detail=await api.readAdvanced("job",{id:w.advancedDetail.id},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedDetail=detail;}
+        if (kind === "jobs" && w.advancedDetail?.id) {
+          const id = w.advancedDetail.id;
+          if (w.view === "ai-metrics" && !data.items.some(job => job.id === id && job.kind === "evaluation")) {
+            w.advancedDetail = null;
+          } else {
+            const detail = await api.readAdvanced("job", { id }, { signal: controller.signal });
+            if (!isCurrent(w,g)) return;
+            if (detail.id !== id || (w.view === "ai-metrics" && detail.kind !== "evaluation"))
+              throw new Error("读取的作业与选择不符。");
+            w.advancedDetail = detail;
+          }
+        }
       }else if(w.view==="requirements"){
         readingGithub = "list";
         const reuse = reuseGithubList && w.githubReadError?.part !== "list" &&
@@ -212,10 +245,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           w.data = data;
           return;
         }
-        const params = w.tab === "alerts" ? { namespace } : { namespace, metric: w.metric, range: w.range };
+        const params = { namespace };
+        if (w.tab === "metrics") Object.assign(params, { metric: w.metric, range: w.range });
+        if (w.tab === "panels") params.dashboard = w.dashboardUid || state.snapshot.monitoring.grafana.dashboardUid;
         const data = await read(w.tab, params);
         if (!isCurrent(w,g)) return;
         checkMonitoringResult(w.tab, params, data);
+        if (w.tab === "panels" && !data.panels.some(p => p.id === w.embedPanelId && p.canEmbed))
+          w.embedPanelId = null;
+        if (w.tab === "metrics") w.metricTemplates = data.templates || [];
         if (w.tab === "metrics" && w.sampleIndex !== null) {
           const at = w.data?.points?.[w.sampleIndex]?.[0];
           const index = data.points.findIndex(point => point[0] === at);
@@ -227,6 +265,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const params=kind==="records"?{kind:w.tab,page:w.page,pageSize:20,...(w.historyKey?{key:w.historyKey,history:1}:{})}:{page:w.page};
         const data=await read(kind,params);
         if(!isCurrent(w,g))return;
+        if (w.view === "ai-evaluations" && (!Array.isArray(data?.items) ||
+            data.items.some(row => row?.kind !== "evaluation" || !Array.isArray(row.payload?.samples) ||
+              row.payload.samples.some(sample => !sample || typeof sample !== "object"))))
+          throw new Error("评测记录响应格式不符。");
         w.data=data;
         if(recordTabs.has(w.tab)){
           const selected=(data.items||[]).find(x=>recordIdentity(x)===w.selected)||(data.items||[])[0];
@@ -239,9 +281,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         w.data = null;
         return;
       }
+      if (w.view === "ai-metrics" || w.view === "ai-evaluations") {
+        w.data = null;
+        w.advancedDetail = null;
+        clearSelection(w);
+      }
       if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
       if (w.view === "metrics") {
+        w.embedPanelId = null;
         w.data = null;
         w.sampleIndex = null;
         if (error.code === "ADVANCED_DISABLED") {
@@ -336,6 +384,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       }
     } else if(action==="wb-refresh"){
       if(w.view==="trace"&&!isAdvanced(w.tab))void refreshSnapshot();else if(!dirty(w))void sync(true);
+    }else if(action==="wb-panel-embed" && w.tab==="panels"){
+      const id = Number(button.dataset.id);
+      if (usable() && w.data?.panels.some(p => p.id === id && p.canEmbed))
+        w.embedPanelId = w.embedPanelId === id ? null : id;
+      render();
     }else if(action==="wb-finding-repair" && w.tab==="findings"){
       const row = w.data?.items.find(item => item.id === button.dataset.id);
       if (repairBlock(state, w, row)) return true;
@@ -426,6 +479,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if(dirty(w))return true;
       const maxPage = w.view === "requirements" ? githubWorkspace.maxPage : 100000;
       w.page=Math.min(maxPage,Math.max(1,Number(button.dataset.page)||1));clearSelection(w);
+      if (w.view === "ai-metrics") w.advancedDetail = null;
       if((w.view==="trace"&&!isAdvanced(w.tab))||w.tab==="alerts")render();else{w.data=null;void sync(true);}
     }else if(action==="wb-comment-page"){
       if(dirty(w))return true;
@@ -509,6 +563,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if (event.target.checked) w.batchDraft.selected.push(n);
       return true;
     }
+    if (w.view === "ai-metrics" && id === "worker-usage-range" && ["all", "1", "7"].includes(value)) {
+      w.workerDays = value;
+      render();
+      return true;
+    }
     if(isAdvanced(w.tab)&&id?.startsWith("adv-")){
       if(id==="adv-profile"){w.advancedDraft.profile=value;w.advancedRequestId=null;render();}
       else if(id==="adv-task"){w.advancedDraft.taskId=value;w.advancedRequestId=null;}
@@ -522,7 +581,16 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(id==="wb-github-state"){if(dirty(w)){render();return true;}w.githubState=value;reload(w);return true;}
     if(id==="wb-namespace"){
       if (w.tab === "findings" && !state.snapshot?.monitoring?.namespaces?.includes(value)) return true;
-      w.namespace=value;reload(w);return true;
+      if (w.metricTemplates?.some(q => q.id === w.metric)) w.metric = "cpu";
+      w.metricTemplates=[];w.dashboardUid=null;w.namespace=value;reload(w);return true;
+    }
+    if(id==="wb-dashboard" && w.tab==="panels") {
+      if (!w.data?.dashboards.includes(value)) return true;
+      w.dashboardUid=value;reload(w);return true;
+    }
+    if(id==="wb-panel" && w.tab==="panels") {
+      if (!w.data?.panels.some(p => p.id === Number(value))) return true;
+      w.panelId=Number(value);w.embedPanelId=null;render();return true;
     }
     if(id==="wb-metric"){w.metric=value;reload(w);return true;}
     if(id==="wb-range"){w.range=value;reload(w);return true;}
@@ -713,8 +781,20 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     else if(action==="adv-case-page"){w.advancedCasePage=Math.max(1,Number(b.dataset.page)||1);render();}
     else if(action==="adv-radar-pick"){w.advancedRadarIndex=Number(b.dataset.index);w.advancedDraft={};render();}
     else if(action==="adv-job"){
+      const id = b.dataset.id;
+      if (w.view === "ai-metrics" && !w.data?.items.some(job => job.id === id && job.kind === "evaluation")) return;
+      w.advancedDetail = null;
       const g=++generation;request?.abort();const ctrl=new AbortController();request=ctrl;w.loading=true;w.error="";w.advancedDraft={};w.advancedCasePage=1;w.advancedRadarIndex=null;render();
-      void api.readAdvanced("job",{id:b.dataset.id},{signal:ctrl.signal}).then(data=>{if(isCurrent(w,g))w.advancedDetail=data;}).catch(err=>{if(isCurrent(w,g))w.error=err.message;}).finally(()=>{if(isCurrent(w,g)){w.loading=false;render();}});
+      void api.readAdvanced("job",{id},{signal:ctrl.signal}).then(data=>{
+        if (!isCurrent(w,g)) return;
+        if (data.id !== id || (w.view === "ai-metrics" && data.kind !== "evaluation"))
+          throw new Error("读取的作业与选择不符。");
+        w.advancedDetail=data;
+      }).catch(err=>{
+        if (!isCurrent(w,g)) return;
+        if (err.status === 401) { requireAuthentication(err); render(); }
+        else w.error=err.message;
+      }).finally(()=>{if(isCurrent(w,g)){w.loading=false;render();}});
     }
   }
   async function advancedSubmit(w,form){

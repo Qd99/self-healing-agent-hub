@@ -8,6 +8,7 @@ import {
 } from "../apps/console/public/navigation.js";
 import { pages } from "../apps/console/public/views.js";
 
+const publicHash = view => "#" + (view === "ai-evaluations" ? "eval" : view);
 const routes = [...NAV_GROUPS.flatMap(([, ids]) => ids), "settings"];
 
 test("each sidebar route is the sole current link and the collapsed project keeps its name", () => {
@@ -22,7 +23,7 @@ test("each sidebar route is the sole current link and the collapsed project keep
     );
     const current = html.match(/<a [^>]*aria-current="page"[^>]*>/g);
     assert.equal(current?.length, 1);
-    assert.ok(current[0].includes(`href="#${view}"`));
+    assert.ok(current[0].includes(`href="${publicHash(view)}"`));
     assert.match(html, /aria-label="当前项目：long-&quot;name&quot;&amp;more"/);
   }
 });
@@ -165,8 +166,11 @@ if (process.env.NAV_BROWSER) {
       await check(390, 640, false, "radar");
       for (const view of routes) {
         await side.locator(`[data-nav="${view}"]`).click();
-        await side.waitFor({ state: "hidden" });
-        assert.equal(new URL(page.url()).hash, `#${view}`);
+        await page.locator(".sidebar:not(.mobile-open)").waitFor();
+        assert.equal(await side.getAttribute("aria-modal"), null);
+        assert.equal(await open.getAttribute("aria-expanded"), "false");
+        assert.equal((await side.boundingBox()).width, 48);
+        assert.equal(new URL(page.url()).hash, publicHash(view));
         await open.click();
         await afterLayout();
         const current = side.locator('[aria-current="page"]');
@@ -209,6 +213,24 @@ if (process.env.NAV_BROWSER) {
       await page.setViewportSize({ width: 900, height: 320 });
       await afterLayout();
       assert.ok(await active.evaluate(hitTest));
+    });
+    await t.test("mobile report controls and task actions remain reachable", async () => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto(`${origin}/healing/?demo=1#overview`);
+      await page.locator("#report-open").click();
+      const pause = page.locator("#report-pause");
+      await pause.click();
+      assert.equal(await pause.innerText(), "恢复刷新");
+      await pause.click();
+      assert.equal(await pause.innerText(), "暂停刷新");
+      await page.locator("#report-close").click();
+      await page.locator("#report-open").waitFor();
+      await page.locator('[data-nav="tasks"]').click();
+      for (const action of ["refresh", "ci-import-open", "new-task"]) {
+        const button = page.locator(`.page-heading [data-action="${action}"]`);
+        assert.ok(await button.isVisible(), action);
+        assert.ok(await button.evaluate(hitTest), action);
+      }
     });
     assert.deepEqual(errors, []);
   });

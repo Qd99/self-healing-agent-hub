@@ -64,7 +64,7 @@ test("the full trace route renders recent run records and one timeline mark per 
   const entry = task();
   const other = task("d31cea02-run-2", []);
   const html = render([entry, other]);
-  assert.equal(pages.trace.title, "全链路");
+  assert.equal(pages.trace.title, "链路追踪");
   assert.ok(
     html.includes('class="trace-page"'),
     "expected the dedicated 全链路 page",

@@ -23,6 +23,7 @@ import {
   repairOutcomes,
 } from "./monitoring-findings.js";
 import { workspaceExecution } from "./workspace-model.js";
+import { buildGrafanaUrl } from "./monitoring-model.js";
 import { localPage, matchingText, metricPlot } from "./workbench-model.js";
 
 const containers = {
@@ -41,7 +42,7 @@ const service = {
   serverErrors: ["累计服务端错误", "count", "本进程累计返回的 HTTP 5xx 次数。"],
   cpuMs: ["CPU 累计耗时", "ms", "Hub 进程累计消耗的 CPU 时间，单位为毫秒。"],
 };
-const units = { cores: "核", bytes: "MiB", count: "次", ms: "ms" };
+const units = { cores: "核", bytes: "MiB", count: "次", ms: "ms", perSecond: "次/秒", seconds: "秒", ratio: "比值" };
 const decimal = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 6 });
 const integer = new Intl.NumberFormat("zh-CN");
 
@@ -150,10 +151,13 @@ function trend({ points, start, end, unit, label, index, step }) {
 }
 
 function containerPanel(w, namespace, message) {
-  const [label, description] = containers[w.metric];
+  const registered = w.metricTemplates || [];
+  const custom = registered.find(q => q.id === w.metric);
+  const [label, description] = Object.hasOwn(containers, w.metric) ? containers[w.metric] :
+    [custom?.label || w.metric, "服务端按已授权模板和当前命名空间执行查询。"];
   const controls = tools(
     namespace +
-      select("wb-metric", "指标", w.metric, choices(containers)) +
+      select("wb-metric", "指标", w.metric, [...choices(containers), ...registered.map(q => [q.id, q.label])]) +
       select("wb-range", "时间范围", w.range, [
         ["15m", "15 分钟"],
         ["1h", "1 小时"],
@@ -192,7 +196,7 @@ function containerPanel(w, namespace, message) {
   }
   return (
     head("Grafana / Prometheus 指标", d ? note(d.namespace) : "") +
-    controls +
+    controls + button("运行 PromQL", "wb-refresh", "", "default", w.loading) +
     note(description) +
     content +
     button("监控接入配置", "navigate", 'data-view="monitoring"')
@@ -498,6 +502,60 @@ function findingPanel(s, w, namespace, message) {
   );
 }
 
+function dashboardPanel(s, w, namespace, message) {
+  const title = head("Grafana 面板");
+  if (message) return title + tools(namespace) + message;
+  const d = w.data;
+  const dashboard = select("wb-dashboard", "已授权仪表盘", d.dashboard.uid,
+    d.dashboards.map(uid => [uid, uid === d.dashboard.uid ? d.dashboard.title || uid : uid]));
+  const panel = d.panels.find(p => p.id === w.panelId) || d.panels[0];
+  const sources = section("已绑定数据源", d.datasources.map(ds =>
+    '<div class="wm-source"><strong>' + e(ds.name || ds.uid) + '</strong><span>' + e(ds.type) + (ds.state === "denied" ? " · 上游拒绝读取" : ds.state === "unavailable" ? " · 身份未核实" : "") + '</span></div>').join(""));
+  const rows = d.panels.map(p => [String(p.id), p.title || "面板 " + p.id]);
+  const controls = tools(namespace + dashboard + select("wb-panel", "面板", String(panel?.id ?? ""), rows));
+  if (!panel) return title + controls + empty("仪表盘暂无可显示的面板") + sources;
+  const config = s.snapshot.monitoring;
+  const href = buildGrafanaUrl({ ...config, grafana: { ...config.grafana,
+    dashboardUid: d.dashboard.uid, dashboardSlug: d.dashboard.slug } },
+    { namespaces: [d.namespace], from: "now-" + w.range, to: "now" });
+  if (!href) return title + controls + empty("仪表盘链接配置无效") + sources;
+  const link = new URL(href);
+  link.searchParams.set("viewPanel", String(panel.id));
+  // Embed only a selected, server-approved panel from a separate origin.
+  // The browser supplies its own Grafana session and respects upstream frame policy.
+  const allowed = panel.canEmbed && link.origin !== globalThis.location?.origin;
+  const opened = allowed && w.embedPanelId === panel.id;
+  const iframeUrl = new URL(href);
+  iframeUrl.pathname = iframeUrl.pathname.replace(/\/d\/([^/]+\/[^/]+)$/, "/d-solo/$1");
+  iframeUrl.searchParams.set("panelId", String(panel.id));
+  const actions = tools('<a class="btn" target="_blank" rel="noopener noreferrer" href="' + e(link.href) +
+    '">在 Grafana 中打开</a>' + (allowed ? button(opened ? "收起嵌入面板" : "嵌入面板", "wb-panel-embed",
+    'data-id="' + panel.id + '"') : ""));
+  const frame = opened ? '<iframe class="wm-frame" title="' + e(panel.title || "Grafana 面板") +
+    '" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" src="' + e(iframeUrl.href) + '"></iframe>' : "";
+  return title + controls + actions + (allowed
+    ? note("嵌入需要当前浏览器的 Grafana 读取权限；若未登录或被框架策略阻止，请在 Grafana 中打开。")
+    : note("此面板未获独立来源的嵌入授权。")) + frame +
+    (d.truncated ? note("仅列出前 200 个面板。") : "") + sources;
+}
+
+function rulePanel(w, namespace, message) {
+  const header = head("告警规则") + tools(namespace);
+  if (message) return header + message;
+  const d = w.data;
+  const groups = new Map();
+  for (const rule of d.items) {
+    if (!groups.has(rule.group)) groups.set(rule.group, []);
+    groups.get(rule.group).push(rule);
+  }
+  const body = [...groups].map(([group, rules]) =>
+    section(group || "未命名规则组", rules.map(r => '<article class="wm-rule"><strong>' + e(r.name) +
+      '</strong><small>持续 ' + e(Number.isFinite(r.durationSeconds) ? r.durationSeconds + " 秒" : "未知") +
+      ' · 求值健康 ' + e(r.health) + '</small><code>' + e(r.expression || "未返回表达式") + '</code></article>').join(""))).join("");
+  return header + note("仅显示显式标注当前命名空间的告警规则。触发实例见「实时告警」。") +
+    (d.partial || d.truncated ? note("规则目录为部分结果。") : "") + (body || empty("未返回属于当前命名空间的规则"));
+}
+
 function readMessage(s, w) {
   if (s.mode === "demo") return empty("开发模式未读取监控数据");
   if (w.loading && !w.data) return empty("正在读取监控数据");
@@ -521,8 +579,9 @@ export function renderMetrics(s, w) {
       w.namespace || names[0],
       names.map((name) => [name, name]),
     );
-    content =
-      w.tab === "findings"
+    content = w.tab === "panels" ? dashboardPanel(s, w, namespace, message)
+      : w.tab === "alert-rules" ? rulePanel(w, namespace, message)
+      : w.tab === "findings"
         ? findingPanel(s, w, namespace, message)
         : w.tab === "alerts"
           ? activeAlerts(w, namespace, message)
