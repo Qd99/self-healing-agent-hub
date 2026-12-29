@@ -3,6 +3,7 @@ import { icon } from "./icons.js";
 import {
   agentStatusLabel, runStatusLabel, messageTypeLabel,
   pairingSecondsLeft, formatCountdown, pairingCommand,
+  mentionableAgents,
 } from "./collab-model.js";
 
 const time = (value) => {
@@ -34,16 +35,17 @@ function messageRow(c, m, groupChat) {
     <p>${e(m.text)}</p></div>`;
 }
 
-function composer(c, roomId) {
+function composer(c, room) {
+  const roomId = room.id;
   const mentions = c.mentionsByRoom.get(roomId) || [];
-  const chips = c.agents.filter((a) => a.status !== "offline").map((a) =>
+  const chips = mentionableAgents(c, room).map((a) =>
     `<button type="button" class="collab-chip ${mentions.includes(a.id) ? "is-on" : ""}" data-action="collab-mention" data-id="${e(a.id)}" aria-pressed="${mentions.includes(a.id)}">@${e(a.name)}</button>`).join("");
   return `<form id="collab-message-form" class="collab-composer" data-room="${e(roomId)}">
     ${chips ? `<div class="collab-chips" aria-label="派活给">${chips}</div>` : ""}
     <div class="collab-composer-row">
       <input id="collab-draft" name="text" autocomplete="off" maxlength="2000"
         value="${e(c.drafts.get(roomId) || "")}" placeholder="发消息，@Agent 派活" aria-label="消息内容" />
-      <button class="btn btn-primary" type="submit" ${c.busy ? "disabled" : ""}>发送</button>
+      <button class="btn btn-primary" type="submit" ${c.busy || c.error ? "disabled" : ""}>发送</button>
     </div></form>`;
 }
 
@@ -73,26 +75,38 @@ function roomPane(c, rooms, selectedId, selectAction) {
       <span>${e(r.name)}</span><small>${r.type === "dm" ? "私聊" : r.type === "task" ? "任务" : "群聊"}</small></button>`).join("");
   const groupChat = selectAction === "collab-room-select";
   const error = room && c.errorsByRoom.get(room.id);
-  const messages = room ? (c.messagesByRoom[room.id] || []) : [];
+  const messages = room && c.messagesByRoom[room.id];
+  const history = messages?.length ? messages.map((m) => messageRow(c, m, groupChat)).join("")
+    : error ? "" : empty(messages ? "暂无消息" : "正在读取消息…");
   return `<div class="collab-layout ${c.selectedAgent ? "has-drawer" : ""}">
     <nav class="collab-rooms" aria-label="房间列表">${list || empty("暂无房间", "Agent 接入后会自动进群")}</nav>
     <section class="collab-thread" aria-label="消息">
+      ${error ? retryNotice(error) : ""}
       ${room ? `<div class="collab-messages" data-room="${e(room.id)}" role="region" aria-label="${e(room.name)}消息" tabindex="0">
-        ${error ? retryNotice(error) : ""}
-        ${messages.length ? messages.map((m) => messageRow(c, m, groupChat)).join("") : error ? "" : empty(c.messagesByRoom[room.id] ? "暂无消息" : "正在读取消息…")}</div>${composer(c, room.id)}` : empty("选择一个房间")}
+        ${history}</div>${composer(c, room)}` : empty("选择一个房间")}
     </section>${agentDrawer(c)}</div>`;
 }
 
 function retryNotice(error) {
-  return `<div class="collab-error" role="alert"><span>${e(error)}</span>
+  return `<div class="collab-error" role="alert"><span>加载失败，${e(error)}</span>
     <button type="button" class="btn" data-action="collab-retry">重新读取</button></div>`;
+}
+
+function loadingNotice(s, selectedId) {
+  const c = s.collab;
+  if (s.authRequired || s.authPending || !c.matchesSnapshot(s.snapshot)) return empty("正在加载…");
+  if (c.error) {
+    const room = selectedId && c.rooms.find((r) => r.id === selectedId);
+    return retryNotice(c.error) + (room ? composer(c, room) : "");
+  }
+  if (!c.roomsLoaded) return empty("正在加载…");
 }
 
 export function renderRoomsPage(s) {
   const c = s.collab;
   if (s.mode === "demo") return empty("演示模式不连接协作服务", "切到真实服务后查看群聊");
-  if (c.error) return retryNotice(c.error);
-  if (!c.roomsLoaded) return empty("正在加载…");
+  const notice = loadingNotice(s, c.selectedRoom);
+  if (notice) return notice;
   const rooms = c.rooms.filter((r) => r.type !== "dm");
   const online = c.agents.filter((a) => a.status !== "offline");
   return `<div class="collab-page collab-chat">
@@ -104,8 +118,8 @@ export function renderRoomsPage(s) {
 export function renderDmPage(s) {
   const c = s.collab;
   if (s.mode === "demo") return empty("演示模式不连接协作服务");
-  if (c.error) return retryNotice(c.error);
-  if (!c.roomsLoaded) return empty("正在加载…");
+  const notice = loadingNotice(s, c.selectedDm);
+  if (notice) return notice;
   const dms = c.rooms.filter((r) => r.type === "dm");
   const start = c.agents.map((a) =>
     `<button type="button" class="collab-chip" data-action="collab-dm-start" data-id="${e(a.id)}">${dot(a.status)}${e(a.name)}</button>`).join("");
@@ -152,8 +166,8 @@ function configDrawer(c) {
 export function renderAgentsPage(s) {
   const c = s.collab;
   if (s.mode === "demo") return empty("演示模式不连接协作服务");
-  if (c.error) return retryNotice(c.error);
-  if (!c.roomsLoaded) return empty("正在加载…");
+  const notice = loadingNotice(s);
+  if (notice) return notice;
   const cards = c.agents.map((a) => {
     const rt = a.runtime || {};
     return `<section class="collab-card collab-agent">

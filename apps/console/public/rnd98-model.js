@@ -10,10 +10,9 @@ export function initialRnd98State() {
     traceKind: "all", traceSpanId: "",
     quality: null, qualityState: "idle", qualityError: "",
     jobs: null, jobsState: "idle", jobsError: "",
-    jobId: "", job: null, jobState: "idle",
+    jobId: "", job: null, jobState: "idle", jobError: "",
     caseId: "", resultFilter: "all",
     deliveryConfirm: "", deliveryNote: "",
-    buildKey: "", logOpen: false,
   };
 }
 

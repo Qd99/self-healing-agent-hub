@@ -1,62 +1,86 @@
 import { initialRnd98State } from "./rnd98-model.js";
+import { createWorkspaceContext } from "./workspace97-controller.js";
 
 /** R&D #98 controller: trace-quality + advanced jobs reads, rerun enqueue. */
-export function createRnd98Controller({ state, api, render, toast, runMutation, onSelectRun }) {
-  state.rnd98 = initialRnd98State();
-  const r = state.rnd98;
-  let syncing = "";
+export function createRnd98Controller(options) {
+  const { state, api, render, toast, runMutation, onSelectRun } = options;
+  const { reset, get, isCurrent, handleError } = createWorkspaceContext(options, "rnd98", initialRnd98State);
+  let jobRequest = 0;
+  let listRequest = 0;
 
   async function sync(manual = false) {
-    if (state.mode === "demo" || !state.snapshot || state.authRequired) return;
-    if (state.view === "trace" && (manual || r.qualityState === "idle") && syncing !== "quality") {
-      syncing = "quality";
+    const r = get();
+    if (!isCurrent(r)) return;
+    if (state.view === "trace" && r.qualityState !== "loading" && (manual || r.qualityState === "idle")) {
       r.qualityState = "loading";
+      r.qualityError = "";
       try {
-        r.quality = await api.readAdvanced("trace-quality", {});
+        const quality = await api.readAdvanced("trace-quality", {});
+        if (!isCurrent(r)) return;
+        r.quality = quality;
         r.qualityState = "ready";
       } catch (error) {
-        r.qualityState = "error";
-        r.qualityError = error.message;
-      } finally { syncing = ""; render(); }
-    }
-    if (state.view === "tests" && (manual || r.jobsState === "idle") && syncing !== "jobs") {
-      syncing = "jobs";
+        handleError(r, error, () => {
+          r.qualityState = "error";
+          r.qualityError = error.message;
+        });
+      }
+      if (isCurrent(r)) render();
+    } else if (state.view === "tests" && r.jobsState !== "loading" && (manual || r.jobsState === "idle")) {
+      const request = ++listRequest;
+      const current = () => isCurrent(r) && request === listRequest;
       r.jobsState = "loading";
+      r.jobsError = "";
       try {
         const profiles = await api.readAdvanced("profiles", {});
-        if (!profiles.enabled) {
-          r.jobs = { items: [] };
-          r.jobsState = "ready";
-          r.jobsError = "";
-        } else {
-          r.jobs = await api.readAdvanced("jobs", { page: 1 });
-          r.jobsState = "ready";
-        }
+        if (!current()) return;
+        const jobs = profiles.enabled ? await api.readAdvanced("jobs", { page: 1 }) : { items: [] };
+        if (!current()) return;
+        r.jobs = jobs;
+        r.jobsState = "ready";
       } catch (error) {
-        r.jobsState = "error";
-        r.jobsError = error.message;
-      } finally { syncing = ""; render(); }
+        handleError(r, error, () => {
+          if (!current()) return;
+          r.jobsState = "error";
+          r.jobsError = error.message;
+        });
+      }
+      if (current()) render();
     }
   }
 
   async function openJob(id) {
+    const r = get();
+    if (!id || !isCurrent(r)) return;
+    const request = ++jobRequest;
+    const selected = () => isCurrent(r) && request === jobRequest && r.jobId === id;
     r.jobId = id;
+    r.job = null;
+    r.jobError = "";
     r.caseId = "";
     r.jobState = "loading";
     render();
     try {
-      r.job = await api.readAdvanced("job", { id });
+      const job = await api.readAdvanced("job", { id });
+      if (!selected()) return;
+      if (job?.id !== id) throw Error("返回的执行记录与当前选择不符");
+      r.job = job;
       r.jobState = "ready";
     } catch (error) {
-      r.jobState = "error";
-      toast(error.message, "error");
+      handleError(r, error, () => {
+        if (!selected()) return;
+        r.jobState = "error";
+        r.jobError = error.message || "读取失败";
+        toast(r.jobError, "error");
+      });
     }
-    render();
+    if (selected()) render();
   }
 
   function handleClick(event, button) {
     const action = button?.dataset?.action || "";
     if (!action.startsWith("rnd98-")) return false;
+    const r = get();
     const id = button.dataset.id || "";
     if (action === "rnd98-run") {
       state.traceSelected = id;
@@ -77,7 +101,6 @@ export function createRnd98Controller({ state, api, render, toast, runMutation, 
       r.deliveryOp = button.dataset.op || "promote";
       r.deliveryNote = "";
     } else if (action === "rnd98-delivery-cancel") r.deliveryConfirm = "";
-    else if (action === "rnd98-log") r.logOpen = !r.logOpen;
     render();
     return true;
   }
@@ -86,24 +109,28 @@ export function createRnd98Controller({ state, api, render, toast, runMutation, 
     const form = event.target;
     if (form.id === "rnd98-rerun-form") {
       event.preventDefault();
-      if (!r.job?.profile || state.mode !== "live") return true;
-      const profile = r.job.profile;
+      const r = get();
+      const job = r.job;
+      if (!isCurrent(r) || r.jobState !== "ready" || !job?.profile || job.id !== r.jobId) return true;
       void runMutation("advanced-enqueue", () => api.writeAdvanced("enqueue", {
-        profile, requestId: crypto.randomUUID(),
+        profile: job.profile, requestId: crypto.randomUUID(),
       }), {
+        isCurrent: () => isCurrent(r),
         onSuccess(result) {
+          if (!isCurrent(r)) return false;
           toast("已加入执行队列", "success");
-          if (result?.id) void openJob(result.id);
+          if (result?.id && r.job === job) void openJob(result.id);
+          listRequest++;
           r.jobsState = "idle";
           void sync();
           return false;
         },
-        onError(error) { toast(error.message, "error"); },
+        onError(error) { if (isCurrent(r)) toast(error.message, "error"); },
       });
       return true;
     }
     return false;
   }
 
-  return { sync, handleClick, handleSubmit };
+  return { reset, sync, handleClick, handleSubmit };
 }

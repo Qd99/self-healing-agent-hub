@@ -38,6 +38,14 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     }
   }
   let scope;
+  let followTimer;
+  function stopFollowing(work) {
+    clearTimeout(followTimer);
+    if (work?.following) {
+      work.following = false;
+      stop("detail");
+    }
+  }
   let interaction;
   // Replacing the picker between pointerdown and click discards the click.
   // Only defer renders within the same authenticated project and source.
@@ -100,6 +108,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     if (token && waiting.size) queueMicrotask(dispatch);
   }
   function reset() {
+    stopFollowing(current());
     interaction = null;
     for (const key of requests.keys()) stop(key);
     scope = undefined;
@@ -150,7 +159,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
           retries++;
           return;
         }
-        unavailable(error.status === 409 ? "stale-selection" : "upstream-error");
+        unavailable(error.status === 403 ? "forbidden" : error.status === 409 ? "stale-selection" : "upstream-error");
       } finally {
         if (valid()) {
           if (!delayed.has(key)) requests.delete(key);
@@ -163,6 +172,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     dispatch();
   }
   function switchJob(work, job) {
+    stopFollowing(work);
     for (const key of requests.keys()) if (key !== "jobs") stop(key);
     const { tab, jobs, jobQuery, jobsOpen } = work;
     Object.assign(work, initial(job), { tab, jobs, jobQuery, jobsOpen });
@@ -195,6 +205,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
   function selection(work, prefer = work.selection) {
     const next = chooseBuild(builds(work), prefer);
     if (sameSelection(next, work.selection)) return;
+    stopFollowing(work);
     if (work.selection && !builds(work).some((build) => sameBuild(build, work.selection)))
       work.selectionNotice = "原选中构建不在当前列表。";
     else work.selectionNotice = "";
@@ -218,7 +229,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
         work.meta = { key, metadata: value.metadata };
     }, () => { work.meta = null; });
   }
-  function loadDetail(work, force = false, page = 1) {
+  function loadDetail(work, force = false, page = 1, chaseLatest = true) {
     const { selection: selected, part } = work;
     const b = binding();
     if (!b?.sourceFingerprint || !selected || work.tab !== "overview" || (!force && work.detail)) return;
@@ -230,13 +241,36 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     const params = { ...b.query, projectId: b.projectId, source: b.sourceFingerprint,
       number: selected.buildNumber, timestampMs: selected.timestampMs, part,
       ...(stageId === null ? {} : { stageId }), ...(page > 1 ? { page } : {}) };
-    work.detail = { state: "loading" };
+    // Keep the last confirmed group visible while its replacement is in flight.
+    if (!work.following) work.detail = { state: "loading" };
     read("detail", (options) => api.getJenkinsBuildDetail(params, options), (value) => {
       const pagedLog = part === "logs" && ["ready", "partial", "not-collected"].includes(value.state);
-      if (value.buildNumber === params.number && value.timestampMs === params.timestampMs &&
-          value.stageId === stageId && value.part === part && (!pagedLog || (value.page ?? 1) === page)) work.detail = value;
-      else work.detail = { state: "stale-selection" };
-    }, (status) => { work.detail = { state: status }; });
+      if (value.buildNumber !== params.number || value.timestampMs !== params.timestampMs ||
+          value.stageId !== stageId || value.part !== part || (pagedLog && (value.page ?? 1) !== page)) {
+        work.detail = { state: "stale-selection" };
+        work.following = false;
+        return;
+      }
+      work.detail = value;
+      if (!work.following) return;
+      if (pagedLog && chaseLatest && value.pages > page) {
+        loadDetail(work, true, value.pages, false);
+      } else if (pagedLog && (value.stageFinished === false || value.pages > page)) {
+        followTimer = setTimeout(() => {
+          if (binding()?.key !== scope || current() !== work || !work.following) return;
+          if (globalThis.document?.hidden) {
+            work.following = false;
+            render();
+          } else loadDetail(work, true, work.detail.pages ?? 1);
+        }, 5000);
+      } else {
+        // Closing a completed read must still let read() render the final state.
+        work.following = false;
+      }
+    }, (status) => {
+      work.following = false;
+      work.detail = { state: status };
+    });
   }
   function loadBuilds(work, force) {
     delayed.get("builds")?.resume();
@@ -283,6 +317,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
   }
   function loadSelected(work, force) {
     if (force && work.tab === "overview") {
+      stopFollowing(work);
       stop("detail");
       work.detail = null;
     }
@@ -361,6 +396,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       if (!requests.has("jobs")) sync(true);
     } else if (action === "jenkins-workspace-tab") {
       if (!Object.hasOwn(jenkinsTabs, tab) || tab === work.tab) return true;
+      stopFollowing(work);
       stop("detail");
       work.detail = null;
       work.tab = tab;
@@ -368,16 +404,26 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       render();
     } else if (action === "jenkins-detail-tab") {
       if (!Object.hasOwn(jenkinsParts, tab) || tab === work.part || work.tab !== "overview") return true;
+      stopFollowing(work);
       stop("detail");
       work.part = tab;
       work.detail = null;
       loadDetail(work);
+      render();
+    } else if (action === "jenkins-log-follow") {
+      if (work.following) stopFollowing(work);
+      else if (work.tab === "overview" && work.part === "logs" && work.selection?.stageId &&
+          work.detail?.stageFinished === false) {
+        work.following = true;
+        loadDetail(work, true, work.detail.pages ?? 1);
+      }
       render();
     } else if (action === "jenkins-log-page") {
       const target = Number(button.dataset.page);
       const { page, pages } = work.detail ?? {};
       if (work.tab !== "overview" || work.part !== "logs" || !Number.isSafeInteger(target) ||
           !Number.isSafeInteger(pages) || target < 1 || target > pages || Math.abs(target - page) !== 1) return true;
+      stopFollowing(work);
       loadDetail(work, true, target);
       render();
     } else if (["jenkins-select-build", "jenkins-select-stage", "jenkins-history-cell", "jenkins-stage-log"].includes(action)) {
@@ -386,6 +432,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       const previous = work.selection;
       selection(work, { buildNumber: item.number, timestampMs: item.timestampMs, stageId: stage ?? (sameBuild(item, previous) ? previous.stageId : null) });
       if (action === "jenkins-history-cell" || action === "jenkins-stage-log") {
+        stopFollowing(work);
         work.detail = null;
         work.tab = "overview";
         work.part = "logs";
@@ -394,6 +441,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       loadMeta(work);
       loadDetail(work);
       render();
+      if (action === "jenkins-stage-log") focus("jenkins-detail-logs");
       if (action === "jenkins-history-cell" && stage) focus(`jenkins-stage-${item.number}-${stage}`);
     } else if (action === "jenkins-copy-log") {
       const text = work.detail?.data?.text;

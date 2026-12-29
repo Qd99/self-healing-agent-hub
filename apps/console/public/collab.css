@@ -46,6 +46,7 @@
 .collab-code { display: block; padding: 10px 12px; border-radius: 8px; background: var(--subtle); overflow-x: auto; white-space: nowrap; font-size: 12.5px; }
 .collab-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .collab-empty { color: var(--muted); padding: 24px 0; }
+.collab-error { display: flex; gap: 12px; align-items: center; color: var(--ink); }
 .collab-empty p { margin: 0; } .collab-empty small { color: var(--faint); }
 #collab-config-form { display: flex; flex-direction: column; gap: 12px; }
 #collab-config-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
@@ -84,7 +85,6 @@
 .collab-chat .collab-composer-row input { border: 0; }
 .collab-chat .collab-chips, .collab-chat .collab-bar-agents { flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
 .collab-chat .collab-chip { flex: none; }
-.collab-error { display: flex; gap: 12px; align-items: center; color: var(--ink); }
 @media (max-width: 900px) {
   .collab-chat .collab-layout, .collab-chat .has-drawer { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .collab-chat .collab-drawer { grid-row: 3; max-height: 24dvh; }

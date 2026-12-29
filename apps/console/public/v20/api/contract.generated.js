@@ -366,6 +366,8 @@ export function isJenkinsInput(name, value) {
 
 export function validEvidenceFields(detail) {
   const { part, state, data, page, pages, publicOrigin } = detail;
+  if (detail.stageFinished !== undefined && (part !== "logs" || typeof detail.stageFinished !== "boolean" ||
+      !["ready", "partial", "not-collected"].includes(state))) return false;
   if (publicOrigin !== undefined && !isJenkinsPublicOrigin(publicOrigin)) return false;
   if (page !== undefined || pages !== undefined) {
     if (part !== "logs" || !["ready", "partial", "not-collected"].includes(state) ||
