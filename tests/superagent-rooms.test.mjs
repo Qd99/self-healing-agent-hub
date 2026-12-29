@@ -116,3 +116,34 @@ test("run completion and approval auto-broadcast to the room; seq matches events
   const tail = await service.listMessages(group.id, messages[0].seq);
   assert.ok(tail.messages.every((m) => m.seq > messages[0].seq));
 });
+
+test("a DM rejects non-members before storing either the text or any run", async (t) => {
+  const { service, a, b } = await fixture(t);
+  const { room } = await service.createRoom({ type: "dm", name: "private", memberAgentIds: [a.agent.id] }, "管理员");
+  const before = await service.listEvents();
+  for (const request of [
+    { text: "mixed", mentions: [a.agent.id, b.agent.id] },
+    { text: `@${b.agent.id} direct` },
+  ]) {
+    await assert.rejects(service.postMessage(room.id, request, "管理员"), {code:"ROOM_MEMBER_REQUIRED"});
+  }
+  await assert.rejects(service.createRun({agentId:b.agent.id, task:"direct run", roomId:room.id}), {code:"ROOM_MEMBER_REQUIRED"});
+  await assert.rejects(service.createPlan({goal:"plan",roomId:room.id,nodes:[{key:"other",title:"other",agentId:b.agent.id}]}), {code:"ROOM_MEMBER_REQUIRED"});
+  assert.deepEqual(await service.listEvents(), before);
+  assert.deepEqual((await service.listMessages(room.id)).messages, []);
+  assert.deepEqual((await service.claimRuns(b.nodeCredential)).runs, []);
+  const { plan } = await service.createPlan({goal:"local",roomId:room.id,nodes:[{key:"ok",title:"ok"}]});
+  assert.equal(plan.nodes[0].agentId, a.agent.id);
+});
+
+test("room history starts at the newest window and explicit cursors never skip a page", async (t) => {
+  const { service, group } = await fixture(t);
+  for (let i=0;i<4;i++) await service.postMessage(group.id,{text:"item-"+i},"管理员");
+  const recent = await service.listMessages(group.id, undefined, 2);
+  assert.deepEqual(recent.messages.map(m=>m.text), ["item-2","item-3"]);
+  const earlier = await service.listMessages(group.id, 0, 2);
+  const next = await service.listMessages(group.id, earlier.lastSeq, 2);
+  assert.deepEqual(next.messages.map(m=>m.text), ["item-0","item-1"]);
+  const events = await service.listEvents(0, 2);
+  assert.equal(events.lastSeq, events.events.at(-1).seq);
+});

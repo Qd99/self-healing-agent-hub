@@ -159,12 +159,22 @@ const workbenchController = createWorkbenchController({
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
-const collabController = createCollabController({ state, api, render, toast, go });
-const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, go, runMutation });
-const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMutation,
+const collabController = createCollabController({ state, api, render, toast, requireAuthentication, go });
+const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, requireAuthentication, go, runMutation });
+const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
   onSelectRun: () => void workbenchController.sync() });
-const ops99Controller = createOps99Controller({ state, api, render, toast });
-const kr100Controller = createKr100Controller({ state, api, render, toast });
+const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
+const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+function resetWorkspaceData() {
+  jenkinsController.reset();
+  workbenchController.reset();
+  collabController.reset();
+  workspace97Controller.reset();
+  rnd98Controller.reset();
+  ops99Controller.reset();
+  kr100Controller.reset();
+  resetTrace();
+}
 app.addEventListener("toggle", workbenchController.handleToggle, true);
 for (const type of ["pointerdown", "compositionstart"])
   app.addEventListener(type, jenkinsController.holdPicker, true);
@@ -184,7 +194,7 @@ function fitFlowCanvas(canvas) {
 }
 
 function render() {
-  if (jenkinsController.deferRender()) return;
+  if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -604,9 +614,12 @@ function setSnapshot(next) {
     state.authRequired = false;
     state.authError = "";
   } else demoSnapshot = next;
-  const projectChanged =
-    state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
-  if (projectChanged) {
+  const ownershipChanged = state.snapshot && (
+    state.snapshot.project.id !== next.project.id ||
+    state.snapshot.project.repo !== next.project.repo ||
+    state.snapshot.csrfToken !== next.csrfToken
+  );
+  if (ownershipChanged) {
     taskController.reset(true);
     administrationController.reset();
     closeDetail();
@@ -614,18 +627,14 @@ function setSnapshot(next) {
     state.createDraft = null;
     state.approvalComment = "";
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.snapshot = next;
   state.error = "";
   return true;
 }
 function requireAuthentication(error) {
-  workbenchController.reset();
-  jenkinsController.reset();
-  resetTrace();
+  resetWorkspaceData();
   state.authRequired = true;
   state.authError = error?.message || "登录已过期，请重新输入管理令牌。";
   state.resumeCreate = createDialog.open || state.resumeCreate;
@@ -651,9 +660,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     state.approvalComment = "";
     state.createDraft = null;
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.mode = mode;
   state.loading = !state.snapshot;
@@ -822,22 +829,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "sidebar-toggle") {
-    if (chatFocusView() && !state.sidebarCollapsed) {
-      state.navExpandedInChat = !state.navExpandedInChat;
-      render();
-      document
-        .querySelector('[data-action="sidebar-toggle"]')
-        ?.focus({ preventScroll: true });
-      return;
-    }
-    state.sidebarCollapsed = !state.sidebarCollapsed;
-    try {
-      localStorage.setItem(
-        "heal-sidebar-collapsed",
-        state.sidebarCollapsed ? "1" : "0",
-      );
-    } catch {}
-    render();
+    toggleSidebar();
     document
       .querySelector('[data-action="sidebar-toggle"]')
       ?.focus({ preventScroll: true });
@@ -1044,9 +1036,7 @@ document.addEventListener("click", (event) => {
         state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
-    jenkinsController.reset();
-        workbenchController.reset();
-        resetTrace();
+        resetWorkspaceData();
         closeDetail();
         closeCreate();
         taskController.reset(true);
@@ -1520,6 +1510,20 @@ for (const dialog of [detailDialog, createDialog, bulkDialog])
     )
       dialog.close();
   });
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  if (chatFocusView()) state.navExpandedInChat = !collapsed;
+  try {
+    localStorage.setItem("heal-sidebar-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
+function toggleSidebar() {
+  // Chat toggles stay local unless expanding a saved desktop collapse.
+  if (chatFocusView() && !state.sidebarCollapsed)
+    state.navExpandedInChat = !state.navExpandedInChat;
+  else setSidebarCollapsed(!state.sidebarCollapsed);
+  render();
+}
 // Drag the sidebar edge to resize; dragging narrow collapses to the icon
 // rail, double-click toggles. Width persists across sessions.
 document.addEventListener("pointerdown", (event) => {
@@ -1551,14 +1555,9 @@ document.addEventListener("pointerdown", (event) => {
     document.body.classList.remove("sidebar-resizing");
     if (!moved) return;
     const width = Math.round(startWidth + e.clientX - startX);
-    state.sidebarCollapsed = width < 132;
-    if (chatFocusView()) state.navExpandedInChat = !state.sidebarCollapsed;
+    setSidebarCollapsed(width < 132);
     try {
       localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
-      localStorage.setItem(
-        "heal-sidebar-collapsed",
-        state.sidebarCollapsed ? "1" : "0",
-      );
     } catch {}
     render();
   };
@@ -1567,16 +1566,7 @@ document.addEventListener("pointerdown", (event) => {
 });
 document.addEventListener("dblclick", (event) => {
   if (!event.target.closest?.("[data-sidebar-resize]")) return;
-  if (chatFocusView() && !state.sidebarCollapsed)
-    state.navExpandedInChat = !state.navExpandedInChat;
-  else state.sidebarCollapsed = !state.sidebarCollapsed;
-  try {
-    localStorage.setItem(
-      "heal-sidebar-collapsed",
-      state.sidebarCollapsed ? "1" : "0",
-    );
-  } catch {}
-  render();
+  toggleSidebar();
 });
 mobileViewport.addEventListener("change", () => {
   if (!mobileViewport.matches) state.mobileNav = false;

@@ -76,6 +76,29 @@ test("illegal run transition and foreign node report are rejected", async (t) =>
     service.createRun({ agentId: "missing-agent", task: "x" }, "管理员"),
     /Agent 不存在/,
   );
+
+  const { pairingCode } = await service.createPairingCode({}, "管理员");
+  const other = await service.registerRuntime({
+    pairingCode, machineName: "Second machine", agentName: "Second agent", clis: [],
+  });
+  assert.deepEqual((await service.claimRuns(other.nodeCredential)).runs, []);
+  const { runs } = await service.claimRuns(nodeCredential);
+  assert.equal(runs[0].id, run.id);
+  const before = await service.listEvents();
+  const report = { status: "running", progress: "开始执行", cost: 0.12 };
+  await assert.rejects(service.reportRun(other.nodeCredential, run.id, report), {
+    status: 404, code: "RUN_NOT_FOUND",
+  });
+  assert.deepEqual((await service.listRuns()).runs, runs);
+  assert.deepEqual(await service.listEvents(), before);
+
+  const accepted = await service.reportRun(nodeCredential, run.id, report);
+  assert.equal(accepted.run.id, run.id);
+  assert.equal(accepted.run.status, report.status);
+  assert.equal(accepted.run.progress, report.progress);
+  assert.equal(accepted.run.cost, report.cost);
+  const { events } = await service.listEvents(before.lastSeq);
+  assert.ok(events.some((event) => event.type === "run.progress" && event.runId === run.id));
 });
 
 test("waiting_approval emits approval.requested", async (t) => {
@@ -100,9 +123,12 @@ test("daemon config file is written with 0600 permissions", async (t) => {
 test("SSE stream replays missed events by since and pushes live ones", async (t) => {
   const { createConsoleServer } = await import("../apps/healing-hub/src/console-server.mjs");
   const { once } = await import("node:events");
-  const { mkdir } = await import("node:fs/promises");
+  const { mkdir, copyFile } = await import("node:fs/promises");
   const rootDir = await mkdtemp(join(tmpdir(), "heal-sse-"));
   const dataDir = join(rootDir, "data");
+  await mkdir(join(rootDir, "configs"), { recursive: true });
+  for (const file of ["healing-config.example.json", "healing-rules.example.json"])
+    await copyFile(new URL("../configs/" + file, import.meta.url), join(rootDir, "configs", file));
   await mkdir(join(rootDir, "public"), { recursive: true });
   await mkdir(dataDir, { recursive: true });
   const server = createConsoleServer({

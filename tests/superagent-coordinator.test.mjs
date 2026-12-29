@@ -121,3 +121,29 @@ test("gated node only requests approval, never auto-runs; template split works",
   assert.equal(templated.plan.nodes[0].status, "dispatched");
   assert.equal(templated.plan.nodes[1].status, "pending");
 });
+
+test("an active plan cannot be reassigned or retried until its run terminates", async (t) => {
+  const { service, a, b } = await fixture(t);
+  const {plan} = await service.createPlan({goal:"only once",nodes:[{key:"one",title:"work",agentId:a.agent.id}]});
+  const id=plan.nodes[0].runId;
+  const retry=()=>service.patchPlanNode(plan.id,"one",{action:"retry"},"管理员");
+  const reassign=()=>service.patchPlanNode(plan.id,"one",{action:"reassign",agentId:b.agent.id},"管理员");
+  for (const phase of ["queued","dispatched","running","waiting_approval","blocked"]) {
+    if (phase==="dispatched") await service.claimRuns(a.nodeCredential);
+    else if(phase!=="queued") await service.reportRun(a.nodeCredential,id,{status:phase});
+    await assert.rejects(retry(),{code:"PLAN_NODE_ACTIVE"});
+    await assert.rejects(reassign(),{code:"PLAN_NODE_ACTIVE"});
+    assert.equal((await service.getPlan(plan.id)).plan.nodes[0].runId,id);
+    assert.equal((await service.listRuns()).runs.length,1);
+  }
+  await service.reportRun(a.nodeCredential,id,{status:"failed"});
+  const attempts=await Promise.allSettled([retry(),reassign()]);
+  assert.equal(attempts.filter(r=>r.status==="fulfilled").length,1);
+  const runId=(await service.getPlan(plan.id)).plan.nodes[0].runId;
+  assert.notEqual(runId,id);
+  await service.reportRun(a.nodeCredential,id,{status:"failed",progress:"old result"});
+  const active=(await service.getPlan(plan.id)).plan.nodes[0];
+  assert.equal(active.status,"dispatched");
+  assert.equal(active.result,null);
+  assert.equal((await service.listRuns()).runs.length,2);
+});

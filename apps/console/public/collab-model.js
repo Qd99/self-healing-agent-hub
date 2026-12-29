@@ -38,11 +38,28 @@ export const formatCountdown = (seconds) =>
 export const pairingCommand = (code, origin = "") =>
   `heal-agent pair --hub ${origin || "<Hub 地址>"} --code ${code}`;
 
-export function initialCollabState() {
+export function isDmMember(room, id) {
+  return Array.isArray(room.memberAgentIds) && room.memberAgentIds.length === 1 && room.memberAgentIds[0] === id;
+}
+
+export function mentionableAgents(c, room) {
+  return c.agents.filter((agent) => agent.status !== "offline" &&
+    (room.type !== "dm" || isDmMember(room, agent.id)));
+}
+
+const noSnapshot = (snapshot) => !snapshot;
+
+export function initialCollabState(snapshot) {
+  const { id, repo } = snapshot?.project || {};
+  const session = snapshot?.csrfToken;
   return {
+    matchesSnapshot: snapshot ? (next) => id === next?.project?.id &&
+      repo === next?.project?.repo && session === next?.csrfToken : noSnapshot,
     loaded: false, loading: false, error: "", stream: "off", lastSeq: 0,
     rooms: [], agents: [], runs: [], messagesByRoom: {},
-    selectedRoom: "", selectedDm: "", selectedAgent: "", mentions: [],
+    selectedRoom: "", selectedDm: "", selectedAgent: "",
+    drafts: new Map(), mentionsByRoom: new Map(), errorsByRoom: new Map(),
+    roomsLoaded: false,
     pairing: null, configAgent: "", config: null, usage: null, busy: "",
   };
 }

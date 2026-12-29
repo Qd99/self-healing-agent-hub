@@ -31,7 +31,7 @@ test("pairing countdown and command", () => {
 });
 
 function stateWith(collab) {
-  return { mode: "live", collab: { ...initialCollabState(), loaded: true, ...collab } };
+  return { mode: "live", collab: { ...initialCollabState(), loaded: true, roomsLoaded: true, ...collab } };
 }
 
 test("rooms page renders messages, mentions and empty state", () => {

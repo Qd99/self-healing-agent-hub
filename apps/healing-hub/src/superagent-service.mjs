@@ -186,7 +186,15 @@ export function createSuperagentService({
         `今日已用 ${dailySpend(state, agent.id)}，加上预估 ${estimate} 超过每日预算 ${config.budgetDaily}，拒绝派活。`);
     return config;
   }
+  function roomForDispatch(state, roomId, agentId) {
+    const room = state.rooms?.find((r) => r.id === roomId);
+    if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+    if (room.type === "dm" && !room.memberAgentIds.includes(agentId))
+      throw new HealingError(403, "ROOM_MEMBER_REQUIRED", "只能向私聊绑定的 Agent 派活。");
+    return room;
+  }
   function createRunInState(state, emit, { agentId, task, roomId = null, actor = null, estimatedCost = null, planId = null, nodeKey = null }) {
+    if (roomId !== null) roomForDispatch(state, roomId, agentId);
     const agent = state.agents.find((c) => c.id === agentId);
     if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "Agent 不存在。");
     if (agent.status === "offline") throw new HealingError(409, "AGENT_OFFLINE", "Agent 离线，不能派活。");
@@ -245,7 +253,7 @@ export function createSuperagentService({
     const reason = `能力匹配 ${matched.length}/${required.length}、状态 ${agent.status}、预算余量分 ${budgetScore}、负载 ${load}，总分 ${score}`;
     return { agent, score, reason };
   }
-  function assignNode(state, node) {
+  function assignNode(state, node, room) {
     if (node.agentId) {
       const agent = state.agents.find((a) => a.id === node.agentId);
       if (!agent || agent.status === "offline")
@@ -255,6 +263,7 @@ export function createSuperagentService({
       return { ok: true, agent, reason: `人工指定；${scored.reason}` };
     }
     const ranked = state.agents
+      .filter((agent) => room.type !== "dm" || room.memberAgentIds.includes(agent.id))
       .map((agent) => scoreAgent(state, agent, node))
       .filter(Boolean)
       .sort((a, b) => b.score - a.score);
@@ -287,6 +296,8 @@ export function createSuperagentService({
     }
   }
   function advancePlan(state, emit, plan) {
+    const room = state.rooms.find((r) => r.id === plan.roomId);
+    if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
     let progressed = true;
     while (progressed) {
       progressed = false;
@@ -304,7 +315,7 @@ export function createSuperagentService({
           progressed = true;
           continue;
         }
-        const assigned = assignNode(state, node);
+        const assigned = assignNode(state, node, room);
         if (!assigned.ok) {
           if (node.status !== "unassigned" || node.decisionReason !== assigned.reason) {
             node.status = "unassigned";
@@ -342,7 +353,7 @@ export function createSuperagentService({
     ensurePlans(state);
     const plan = state.plans.find((p) => p.id === run.planId);
     const node = plan?.nodes.find((n) => n.key === run.nodeKey);
-    if (!plan || !node) return;
+    if (!plan || !node || node.runId !== run.id) return;
     const map = { running: "running", waiting_approval: "waiting_approval", blocked: "blocked",
       completed: "completed", failed: "failed", cancelled: "blocked" };
     if (map[run.status]) {
@@ -367,6 +378,8 @@ export function createSuperagentService({
         ? state.rooms.find((r) => r.id === input.roomId)
         : ensureDefaultRoom(state, emit);
       if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+      for (const node of input.nodes)
+        if (node.agentId) roomForDispatch(state, room.id, node.agentId);
       const now = iso(clock());
       plan = { id: randomUUID(), goal: input.goal, roomId: room.id, status: "active",
         createdBy: actor ?? null, createdAt: now, updatedAt: now,
@@ -403,7 +416,11 @@ export function createSuperagentService({
       if (!node) throw new HealingError(404, "PLAN_NODE_NOT_FOUND", "计划节点不存在。");
       if (node.status === "completed")
         throw new HealingError(409, "PLAN_NODE_DONE", "已完成节点不能改派或重试。");
+      const currentRun = node.runId && state.runs.find((run) => run.id === node.runId);
+      if (node.runId && (!currentRun || !["failed", "cancelled"].includes(currentRun.status)))
+        throw new HealingError(409, "PLAN_NODE_ACTIVE", "当前任务仍可执行，不能重复派活。");
       if (input.action === "reassign") {
+        roomForDispatch(state, plan.roomId, input.agentId);
         if (!state.agents.some((a) => a.id === input.agentId))
           throw new HealingError(404, "AGENT_NOT_FOUND", "改派 Agent 不存在。");
         node.agentId = input.agentId;
@@ -682,12 +699,13 @@ export function createSuperagentService({
     return { rooms: (state.rooms ?? []).map(publicRoom) };
   }
 
-  async function listMessages(roomId, since = 0, limit = 500) {
+  async function listMessages(roomId, since, limit = 500) {
     const state = await store.read();
     if (!(state.rooms ?? []).some((r) => r.id === roomId))
       throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
-    const messages = (state.messages ?? []).filter((m) => m.roomId === roomId && m.seq > since);
-    return { messages: messages.slice(0, limit).map(publicMessage), lastSeq: state.eventSeq ?? 0 };
+    const messages = (state.messages ?? []).filter((m) => m.roomId === roomId && m.seq > (since ?? 0));
+    const page = since === undefined ? messages.slice(-limit) : messages.slice(0, limit);
+    return { messages: page.map(publicMessage), lastSeq: page.at(-1)?.seq ?? since ?? 0 };
   }
 
   /**
@@ -701,6 +719,8 @@ export function createSuperagentService({
       ensureRooms(state);
       const room = state.rooms.find((r) => r.id === roomId);
       if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
+      for (const id of input.mentions)
+        if (id !== "all") roomForDispatch(state, roomId, id);
       const message = appendMessage(state, emit, { roomId, type: input.type,
         sender: actor ?? "user", text: input.text, mentions: input.mentions });
       const runs = [];
@@ -865,7 +885,8 @@ export function createSuperagentService({
   async function listEvents(since = 0, limit = 500) {
     const state = await store.read();
     const events = (state.events ?? []).filter((event) => event.seq > since);
-    return { events: events.slice(0, limit), lastSeq: state.eventSeq ?? 0 };
+    const page = events.slice(0, limit);
+    return { events: page, lastSeq: page.at(-1)?.seq ?? since };
   }
 
   return {
