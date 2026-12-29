@@ -122,7 +122,10 @@ function originalLink(origin, jobName, number, part, hasReport) {
   return `<div class="jk-original"><a href="${e(origin + "/" + path + number + "/" + suffix)}" target="_blank" rel="noopener noreferrer">${label}${icon("ArrowUpRight", 13)}</a><small>Jenkins 原站需独立登录</small></div>`;
 }
 
-function logPanel({ state, data, page, pages }, stage) {
+function logPanel(detail, stage, following) {
+  const { state, data, page, pages, stageFinished, observedAt } = detail;
+  const logKey = JSON.stringify([detail.projectId, detail.sourceFingerprint, detail.buildNumber,
+    detail.timestampMs, detail.stageId, page ?? 1]);
   const grouped = Number.isSafeInteger(pages) && pages > 1 && Number.isSafeInteger(page) && page >= 1 && page <= pages;
   const move = (label, to) => uiButton({
     label, action: "jenkins-log-page", disabled: to < 1 || to > pages, attrs: `data-page="${to}"`,
@@ -133,10 +136,15 @@ function logPanel({ state, data, page, pages }, stage) {
   const truncated = state === "partial" || data?.truncated;
   const tag = !log ? "未采集" : truncated ? "已截断" : "真实阶段日志";
   const copy = log ? `<button type="button" class="jk-copy" aria-live="polite" data-action="jenkins-copy-log">${grouped || truncated ? "复制当前内容" : "复制"}</button>` : "";
-  const content = log ? `<pre class="jk-console-body" tabindex="0">${e(log)}</pre>`
+  const content = log ? `<pre id="jenkins-log-output" data-log-key="${e(logKey)}" class="jk-console-body" tabindex="0">${e(log)}</pre>`
     : `<div>${icon("Terminal", 21)}<p>${grouped ? "本组没有可读取的日志" : stage ? "该阶段没有可读取的日志" : "暂无可查看的阶段日志"}</p></div>`;
+  const follow = stageFinished === false || following
+    ? `<button type="button" id="jenkins-log-follow" class="jk-copy" data-action="jenkins-log-follow" aria-pressed="${Boolean(following)}">${following ? "暂停跟随" : "跟随日志"}</button>` : "";
+  const observed = observedAt ? ` · 采样于 ${clock(Date.parse(observedAt))}` : "";
+  const sampling = following ? "跟随末组 · 每 5 秒采样" : stageFinished === true ? "阶段已结束" : "只读快照";
   return `${pager}<div class="jk-console"><header>${icon("Terminal", 13)}<span>阶段日志</span>
-    <span class="jk-console-tag">${tag}</span>${copy}</header>${content}</div>
+    <span class="jk-console-tag">${tag}</span>${follow}${copy}</header>${content}
+    <p class="jk-sample-status" role="status">${sampling}${observed}</p></div>
     ${log && truncated ? help("当前日志已截断，完整输出请在 Jenkins 原站查看。") : ""}`;
 }
 
@@ -200,7 +208,7 @@ function evidence(work, build, stage) {
   else if (detail.state === "upstream-error") body = help("读取构建证据失败，请刷新重试。", "upstream-error");
   else if (detail.state === "unconfigured") body = help(messages.unconfigured, "unconfigured");
   else {
-    if (part === "logs") body = logPanel(detail, stage);
+    if (part === "logs") body = logPanel(detail, stage, work.following);
     else if (part === "report") body = reportPanel(detail, build, stage);
     else if (part === "artifacts") body = artifactPanel(detail, build);
     else body = parameterPanel(detail, build, work.builds.jobName);
@@ -253,7 +261,7 @@ function history(work, items) {
 }
 function runtimeNotice(view, value) {
   if (value?.state === "loading" || !value) return help("正在读取 Jenkins 运行状态…");
-  if (value.state === "source-changed") return help(messages["source-changed"]);
+  if (Object.hasOwn(messages, value.state)) return help(messages[value.state], value.state);
   return help(`${view}读取失败，请刷新后重试。`);
 }
 function queuePane(work) {

@@ -13,7 +13,6 @@ export function initialRnd98State() {
     jobId: "", job: null, jobState: "idle", jobError: "",
     caseId: "", resultFilter: "all",
     deliveryConfirm: "", deliveryNote: "",
-    buildKey: "", logOpen: false,
   };
 }
 

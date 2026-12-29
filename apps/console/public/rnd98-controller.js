@@ -101,7 +101,6 @@ export function createRnd98Controller(options) {
       r.deliveryOp = button.dataset.op || "promote";
       r.deliveryNote = "";
     } else if (action === "rnd98-delivery-cancel") r.deliveryConfirm = "";
-    else if (action === "rnd98-log") r.logOpen = !r.logOpen;
     render();
     return true;
   }

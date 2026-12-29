@@ -717,7 +717,11 @@ export function createJenkinsWorkspaceRead(clock, assertCurrentConnection) {
         ? run.stages.find((entry) => String(entry?.id) === stageId)
         : null;
       if (runNumber !== number || !rawStage) throw staleSelection();
-      return await projectLogs(reader, connection, buildUrl, query, rawStage, stages);
+      const log = await projectLogs(reader, connection, buildUrl, query, rawStage, stages);
+      // Sample the selected stage in the same identity-checked read as the log.
+      if (["IN_PROGRESS", "PAUSED_PENDING_INPUT"].includes(rawStage.status)) log.stageFinished = false;
+      else if (["SUCCESS", "FAILED", "FAILURE", "UNSTABLE", "ABORTED"].includes(rawStage.status)) log.stageFinished = true;
+      return log;
     } catch (error) {
       return detailResult(query, failureState(error));
     }

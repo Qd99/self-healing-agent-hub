@@ -206,7 +206,7 @@ function render() {
   const inTrace = state.view === "trace";
   const traceFocus = inTrace && active?.closest?.(".trace-page");
   const scrollSelector = state.view === "jenkins"
-    ? "#jenkins-job-results"
+    ? "#jenkins-job-results, #jenkins-log-output"
     : inTrace
     ? "[data-trace-scroll]"
     : state.view === "requirements"
@@ -217,7 +217,7 @@ function render() {
         app.querySelectorAll(scrollSelector),
         ({ id, dataset, scrollTop, scrollLeft }) => ({
           id,
-          key: dataset?.requirementScroll ?? dataset?.jobQuery,
+          key: dataset?.requirementScroll ?? dataset?.jobQuery ?? dataset?.logKey,
           scrollTop,
           scrollLeft,
         }),
@@ -275,10 +275,14 @@ function render() {
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
-    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery) === previous.key) {
+    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery ?? replacement.dataset?.logKey) === previous.key) {
       replacement.scrollTop = previous.scrollTop;
       replacement.scrollLeft = previous.scrollLeft;
     }
+  }
+  if (state.view === "jenkins" && state.jenkinsWorkspace?.following) {
+    const output = document.getElementById("jenkins-log-output");
+    if (output) output.scrollTop = output.scrollHeight;
   }
   if (focusId && !active?.isConnected) {
     const replacement = document.getElementById(focusId) ?? (
