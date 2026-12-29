@@ -9,6 +9,7 @@ import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConsoleError } from "./console-config.mjs";
@@ -44,6 +45,31 @@ function consoleRevision(root) {
     if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+// Old nodes have no project identity. Only an explicit operator binding may adopt them.
+async function collaborationRoot(root, identity, scope, binding) {
+  const legacy = join(root, "superagent");
+  const scoped = join(root, "projects", scope);
+  const directory = await lstat(legacy).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!directory) return scoped;
+  if (!directory.isDirectory()) throw new ConsoleError(409, "LEGACY_SCOPE_INVALID", "旧节点目录无效。");
+  const marker = join(legacy, "owner.sha256");
+  if (binding === identity) {
+    await writeFile(marker, scope, { flag: "wx", mode: 0o600 }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  const owner = await readFile(marker, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    throw new ConsoleError(409, "LEGACY_SCOPE_REQUIRED", "请管理员确认旧节点所属项目与管理员后再使用协作。");
+  });
+  if (!/^[a-f0-9]{64}$/.test(owner))
+    throw new ConsoleError(409, "LEGACY_SCOPE_INVALID", "请核对旧节点的项目归属。");
+  return owner === scope ? root : scoped;
 }
 
 /** Same-origin management service. Execution is performed only by authenticated Agents. */
@@ -103,14 +129,17 @@ export function createConsoleServer({
   async function forProject() {
     // The console has one configured administrator. Pairing, runs and SSE share that project scope.
     const { id, repo } = await service.advancedProject();
-    const scope = createHash("sha256").update(JSON.stringify([id, repo, consoleToken ? actor : "本机管理员"])).digest("hex");
+    const identity = JSON.stringify([id, repo, consoleToken ? actor : "本机管理员"]);
+    const scope = createHash("sha256").update(identity).digest("hex");
+    const dataDir = await collaborationRoot(storageRoot, identity, scope,
+      integrationsEnv.HEALING_LEGACY_SUPERAGENT_SCOPE);
     if (scope !== currentScope) {
       for (const stream of streams) stream.end();
       currentScope = scope;
     }
     if (!collaboration.has(scope)) {
       collaboration.set(scope, createSuperagentService({
-        dataDir: join(storageRoot, "projects", scope),
+        dataDir,
         clock,
         sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
         masterKey,
@@ -169,17 +198,17 @@ export function createConsoleServer({
         return;
       }
       if(await advancedRoutes.machine(route,request,response))return;
-      const superagent = route.startsWith("/superagent/") ? await forProject() : null;
       const superagentNodeReport = /^\/superagent\/node\/runs\/([a-z0-9-]{8,64})\/report$/.exec(route);
       if (route === "/superagent/node/claim" || superagentNodeReport) {
         requireMethod(request, "POST");
         const body = await readBody(request);
+        const projectAgent = await forProject();
         json(
           response,
           200,
           superagentNodeReport
-            ? await superagent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
-            : await superagent.claimRuns(body?.nodeCredential),
+            ? await projectAgent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
+            : await projectAgent.claimRuns(body?.nodeCredential),
         );
         return;
       }
@@ -189,18 +218,20 @@ export function createConsoleServer({
         // Sole plaintext exit for a model key: the owning node's daemon,
         // authenticated by its per-node credential (Bearer), HTTPS in prod.
         const credential = /^Bearer\s+(.+)$/.exec(request.headers.authorization ?? "")?.[1];
-        json(response, 200, await superagent.nodeModelConfig(credential));
+        const projectAgent = await forProject();
+        json(response, 200, await projectAgent.nodeModelConfig(credential));
         return;
       }
       if (route === "/superagent/register" || route === "/superagent/heartbeat") {
         requireMethod(request, "POST");
         const body = await readBody(request);
+        const projectAgent = await forProject();
         json(
           response,
           route === "/superagent/register" ? 201 : 200,
           route === "/superagent/register"
-            ? await superagent.registerRuntime(body)
-            : await superagent.heartbeat(body?.nodeCredential),
+            ? await projectAgent.registerRuntime(body)
+            : await projectAgent.heartbeat(body?.nodeCredential),
         );
         return;
       }
@@ -263,6 +294,7 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      const superagent = route.startsWith("/superagent/") ? await forProject() : null;
       if (route === "/superagent/pairing-codes") {
         requireMethod(request, "POST");
         auth.assertWrite(request, identity);

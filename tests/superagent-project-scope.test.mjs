@@ -44,3 +44,33 @@ test("collaboration requires the console administrator and session writes requir
   assert.equal((await hub.request(rooms,{method:"POST",headers:{...headers,"x-heal-csrf":session.csrf},body})).status,201);
   assert.equal((await hub.request(api + "/agents/agent-0001/model-config",{method:"PUT",headers,body:{}})).status,403);
 });
+
+test("legacy pairing requires explicit ownership once, survives project changes and rejects other scopes", async (t) => {
+  const { createSuperagentService } = await import("../apps/healing-hub/src/superagent-service.mjs");
+  const env = {};
+  const hub = await createV20Hub(t, {integrationsEnv:env});
+  const legacy = createSuperagentService({dataDir:join(hub.rootDir,"data")});
+  const {pairingCode}=await legacy.createPairingCode({}, "管理员");
+  const old=await legacy.registerRuntime({pairingCode,machineName:"fixture",agentName:"existing",clis:[]});
+  await legacy.close();
+  const headers = {Authorization:"Bearer "+hub.token, Origin:hub.base};
+  const agents=()=>hub.request(api+"/agents",{headers});
+  const beat=()=>hub.request(api+"/heartbeat",{method:"POST",body:{nodeCredential:old.nodeCredential}});
+  const config=JSON.parse(await readFile(join(hub.rootDir,"configs/healing-config.example.json"),"utf8"));
+  const {id,repo}=config.project;
+  const first=await agents();
+  assert.equal(first.status,409);
+  assert.equal((await first.json()).error.code,"LEGACY_SCOPE_REQUIRED");
+  env.HEALING_LEGACY_SUPERAGENT_SCOPE=JSON.stringify([id,repo,"not-owner"]);
+  assert.equal((await agents()).status,409);
+  env.HEALING_LEGACY_SUPERAGENT_SCOPE=JSON.stringify([id,repo,"管理员"]);
+  assert.equal((await (await agents()).json()).agents[0].id,old.agent.id);
+  assert.equal((await beat()).status,200);
+  delete env.HEALING_LEGACY_SUPERAGENT_SCOPE;
+  const path=join(hub.rootDir,"configs/healing-config.json");
+  await writeFile(path,JSON.stringify({...config,project:{...config.project,id:"other"}}));
+  assert.deepEqual((await (await agents()).json()).agents,[]);
+  assert.equal((await beat()).status,401);
+  await writeFile(path,JSON.stringify(config));
+  assert.equal((await beat()).status,200);
+});
