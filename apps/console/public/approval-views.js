@@ -1,5 +1,6 @@
 import { icon } from "./icons.js";
-import { escapeHtml as e } from "./model.js";
+import { escapeHtml as e, filterTasks } from "./model.js";
+import { projectTasks } from "./task-model.js";
 import { getApprovalFlow } from "./approvals.js";
 import { uiButton, uiEmpty, uiStatus } from "./ui.js";
 
@@ -106,10 +107,23 @@ const initials = (name) =>
 const nodeIcon = (node, size = 20) =>
   icon(nodeIcons[node.id] || "Workflow", size);
 const filesOf = (entry) => (Array.isArray(entry.diff) ? entry.diff : []);
-const approvalEntries = (state) =>
-  (state.snapshot?.tasks || []).filter(
-    (entry) => entry.approvalFlow || entry.reviewState,
+function approvalEntries(state) {
+  const snapshot = state.snapshot ?? {};
+  const project = new Set(projectTasks(snapshot));
+  return (snapshot.tasks || []).filter((entry) =>
+    (entry.approvalFlow || entry.reviewState) &&
+    (project.has(entry) || (!state.approvalProjectOnly && entry.deliveryBinding?.projectScope == null)),
   );
+}
+
+function isPending(flow) {
+  return flow.status === "pending" && Boolean(flow.currentNodeId);
+}
+
+export function firstPendingApprovalId(state) {
+  return filterTasks(approvalEntries(state), { days: 0 })
+    .find((entry) => isPending(getApprovalFlow(entry)))?.task.id || "";
+}
 
 function edgePath(from, to) {
   const a = positions[from],
@@ -314,12 +328,14 @@ function renderNodeInspector(entry, flow, state) {
 
 export function renderApprovalPage(state) {
   const entries = approvalEntries(state);
-  const annotated = entries.map((entry) => ({
-    entry,
-    flow: getApprovalFlow(entry),
-  }));
+  const eligible = new Set(filterTasks(entries, { days: 0 }));
+  const annotated = entries.map((entry) => {
+    const flow = getApprovalFlow(entry);
+    const pending = isPending(flow) && eligible.has(entry);
+    return { entry, flow, pending };
+  });
   const counts = {
-    pending: annotated.filter((item) => item.flow.status === "pending").length,
+    pending: annotated.filter((item) => item.pending).length,
     approved: annotated.filter((item) => item.flow.status === "approved")
       .length,
     rejected: annotated.filter((item) => item.flow.status === "rejected")
@@ -327,7 +343,7 @@ export function renderApprovalPage(state) {
   };
   const filter = state.approvalFilter === "all" ? "all" : "pending";
   const filtered = annotated.filter(
-    (item) => filter === "all" || item.flow.status === "pending",
+    (item) => filter === "all" || item.pending,
   );
   const selected =
     annotated.find((item) => item.entry.task.id === state.approvalTaskId) ||
@@ -337,7 +353,7 @@ export function renderApprovalPage(state) {
     ? state.approvalTab
     : "flow";
   const stats = `<div class="af-overview" aria-label="审批概况">${[
-    ["pending", "Clock3", "等待审批", "当前需要你的决定"],
+    ["pending", "Clock3", "等待审批", "等待审批的任务"],
     [
       "approved",
       "CheckCheck",

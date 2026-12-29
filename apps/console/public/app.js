@@ -20,6 +20,7 @@ import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
 import { createTracePipelines } from "./trace-pipelines.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
+import { firstPendingApprovalId } from "./approval-views.js";
 import { getApprovalFlow } from "./approvals.js";
 import {
   pages,
@@ -110,6 +111,7 @@ const state = {
   sidebarCollapsed: readSidebar(),
   sidebarWidth: readSidebarWidth(),
   navExpandedInChat: false,
+  approvalProjectOnly: false,
   approvalTaskId: "",
   approvalNodeId: "",
   approvalTab: "flow",
@@ -608,12 +610,14 @@ function selectApproval(id, nodeId) {
     return;
   }
   const flow = getApprovalFlow(item);
+  if (state.view !== "approvals") state.approvalProjectOnly = state.view === "overview";
   if (state.approvalTaskId !== id) state.approvalComment = "";
   state.approvalTaskId = id;
   state.approvalNodeId = nodeId || flow.currentNodeId || "";
   state.approvalTab = "flow";
   state.approvalError = "";
-  if (flow.status !== "pending") state.approvalFilter = "all";
+  if (flow.status !== "pending" || !flow.currentNodeId) state.approvalFilter = "all";
+  else if (state.view === "overview") state.approvalFilter = "pending";
   go("approvals");
   document
     .querySelector(".af-node.is-selected")
@@ -959,6 +963,16 @@ document.addEventListener("click", (event) => {
     render();
     document.querySelector(".mobile-menu")?.focus();
   } else if (action === "navigate") {
+    if (state.view === "overview" && view === "approvals") {
+      state.approvalProjectOnly = true;
+      const first = firstPendingApprovalId(state);
+      if (!first || first !== state.approvalTaskId) state.approvalComment = "";
+      state.approvalError = "";
+      state.approvalTaskId = first;
+      state.approvalFilter = "pending";
+      state.approvalTab = "flow";
+      state.approvalNodeId = "";
+    }
     if (state.view === "overview" && view === "tasks")
       taskController.applyReportFilter({ dimension: "all", days: 0 });
     go(view);
@@ -1009,10 +1023,7 @@ document.addEventListener("click", (event) => {
   } else if (action === "approval-filter") {
     state.approvalFilter = button.dataset.filter === "all" ? "all" : "pending";
     if (state.approvalFilter === "pending") {
-      const first = state.snapshot?.tasks.find(
-        (t) => getApprovalFlow(t).status === "pending",
-      );
-      state.approvalTaskId = first?.task.id || "";
+      state.approvalTaskId = firstPendingApprovalId(state);
       state.approvalNodeId = "";
       state.approvalComment = "";
     }
