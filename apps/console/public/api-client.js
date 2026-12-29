@@ -312,7 +312,7 @@ export function createApiClient({
       request("/api/healing/monitoring/check", { method: "POST", body: {} }),
     superagentRooms: () => request("/api/healing/superagent/rooms", { acceptSnapshot: () => false }),
     superagentCreateRoom: (body) => request("/api/healing/superagent/rooms", { method: "POST", body, acceptSnapshot: () => false }),
-    superagentMessages: (roomId) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { acceptSnapshot: () => false }),
+    superagentMessages: (roomId, since) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages${since === undefined ? "" : `?since=${since}`}`, { acceptSnapshot: () => false }),
     superagentPostMessage: (roomId, body) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { method: "POST", body, acceptSnapshot: () => false }),
     superagentAgents: () => request("/api/healing/superagent/agents", { acceptSnapshot: () => false }),
     superagentRuns: () => request("/api/healing/superagent/runs", { acceptSnapshot: () => false }),

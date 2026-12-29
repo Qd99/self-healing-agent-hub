@@ -53,13 +53,22 @@ export function createCollabController({ state, api, render, toast, go, requireA
     const request = Symbol();
     requests.set(roomId, request);
     const latest = () => current(owner) && requests.get(roomId) === request;
+    // No cursor selects the latest window. A previously empty room must resume at zero.
+    const history = c.messagesByRoom[roomId];
+    let since = history ? history.at(-1)?.seq ?? 0 : undefined;
     try {
-      const { messages } = await api.superagentMessages(roomId, c.messagesByRoom[roomId]?.at(-1)?.seq || 0);
-      if (!latest()) return false;
-      if (!Array.isArray(messages)) throw new Error("消息响应格式无效");
-      c.messagesByRoom[roomId] = mergeMessages(c.messagesByRoom[roomId], messages);
-      c.errorsByRoom.delete(roomId);
-      return true;
+      for (;;) {
+        const { messages } = await api.superagentMessages(roomId, since);
+        if (!latest()) return false;
+        if (!Array.isArray(messages)) throw new Error("消息响应格式无效");
+        const next = messages.at(-1)?.seq;
+        if (messages.length >= 500 && (!Number.isSafeInteger(next) || next <= (since ?? 0)))
+          throw new Error("消息游标无效");
+        c.messagesByRoom[roomId] = mergeMessages(c.messagesByRoom[roomId], messages);
+        c.errorsByRoom.delete(roomId);
+        if (messages.length < 500) return true;
+        since = next;
+      }
     } catch (error) {
       if (latest() && !expired(error, owner))
         c.errorsByRoom.set(roomId, error?.message || "消息读取失败");
@@ -399,5 +408,20 @@ export function createCollabController({ state, api, render, toast, go, requireA
     return true;
   }
 
-  return { sync, reset, handleClick, handleSubmit, handleInput, composition, deferRender };
+  function preserveThread(app) {
+    if (!active() || !selected()) return;
+    const old = app.querySelector(".collab-messages");
+    const atEnd = !old || old.scrollHeight - old.clientHeight - old.scrollTop < 4;
+    const top = old?.scrollTop;
+    for (const item of old?.querySelectorAll("[data-progress]") || []) {
+      if (item.open) c.openProgress.add(item.dataset.progress);
+      else c.openProgress.delete(item.dataset.progress);
+    }
+    return () => {
+      const thread = app.querySelector(".collab-messages");
+      if (thread) thread.scrollTop = atEnd || thread.dataset.room !== old?.dataset.room ? thread.scrollHeight : top;
+    };
+  }
+
+  return { sync, reset, handleClick, handleSubmit, handleInput, composition, deferRender, preserveThread };
 }

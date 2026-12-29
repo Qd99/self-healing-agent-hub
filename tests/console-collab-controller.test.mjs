@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deferred as pending, json, memoryStorage, snapshot } from "../apps/console/test/helpers/snapshot.mjs";
+import { createApiClient } from "../apps/console/public/api-client.js";
 import { createCollabController } from "../apps/console/public/collab-controller.js";
 import { renderRoomsPage, renderDmPage, renderAgentsPage } from "../apps/console/public/collab-views.js";
 
@@ -290,6 +291,61 @@ test("a named event during a pending read schedules another read and replay is h
   assert.equal(api.superagentMessages.mock.callCount(), count);
 });
 
+test("named events fill a gap after an empty room and only commit after the last page succeeds", async (t) => {
+  const path = "/api/healing/superagent/rooms/g/messages";
+  const reads = [];
+  const page = Array.from({ length: 500 }, (_, i) => ({ id: "m" + i, seq: i + 1, text: "历史" }));
+  let fail = true;
+  const client = createApiClient({
+    fetch: async (url) => {
+      reads.push(url);
+      if (reads.length === 1) return json({ messages: [] });
+      if (url === path + "?since=500") {
+        if (fail) return json({ error: { message: "后页失败" } }, 503);
+        return json({ messages: [{ id: "last", seq: 501, text: "追平" }] });
+      }
+      return json({ messages: page });
+    },
+  });
+  const { streams, state, html, type, click } = await fixture(t, {
+    superagentRooms: async () => ({ rooms: [group] }),
+    superagentMessages: client.superagentMessages,
+  });
+  type("保留输入");
+  streams[0].notify(501);
+  await tick();
+  assert.deepEqual(reads, [path, path + "?since=0", path + "?since=500"]);
+  assert.equal(state.collab.lastSeq, 0);
+  assert.equal(state.collab.messagesByRoom.g.length, 500);
+  assert.match(html(), /role="alert"[^]*后页失败[^]*collab-retry[^]*class="collab-messages"/);
+  assert.match(html(), /value="保留输入"/);
+  fail = false;
+  click("retry");
+  await tick();
+  assert.equal(reads.at(-1), path + "?since=500");
+  assert.equal(state.collab.lastSeq, 501);
+  assert.equal(state.collab.messagesByRoom.g.length, 501);
+  assert.match(html(), /追平/);
+  assert.doesNotMatch(html(), /后页失败/);
+});
+
+test("a full page without cursor progress cannot overwrite history or acknowledge an event", async (t) => {
+  const { streams, state, html, api } = await fixture(t, {
+    superagentRooms: async () => ({ rooms: [group] }),
+    superagentMessages: async () => ({ messages: [{ id: "one", seq: 5, text: "已确认" }] }),
+  });
+  api.superagentMessages = t.mock.fn(async () => ({
+    messages: Array(500).fill({ id: "one", seq: 5, text: "无效覆盖" }),
+  }));
+  streams[0].notify(6);
+  await tick();
+  assert.equal(api.superagentMessages.mock.callCount(), 1);
+  assert.equal(state.collab.lastSeq, 0);
+  assert.match(html(), /消息游标无效/);
+  assert.match(html(), /已确认/);
+  assert.doesNotMatch(html(), /无效覆盖/);
+});
+
 test("a project change hides old data before sync, discards late reads and permits a fresh send", async (t) => {
   const { state, api, html, sync, click, type, submit, posts, streams } = await fixture(t);
   const first = pending();
@@ -492,7 +548,7 @@ test("switching between two DMs keeps each draft and member independent", async 
 
 test("the real console shell routes input, a group chip, navigation and DM submit through the API client", async (t) => {
   const node = { addEventListener() {}, focus() {}, content: "live" };
-  const app = { ...node, querySelectorAll: () => [] };
+  const app = { ...node, querySelector: () => null, querySelectorAll: () => [] };
   const doc = Object.assign(new EventTarget(), {
     documentElement: { dataset: {}, style: { setProperty() {} } },
     body: { classList: { toggle() {} } },
@@ -504,6 +560,7 @@ test("the real console shell routes input, a group chip, navigation and DM submi
   });
   const location = { hash: "#rooms", search: "" };
   const posts = [], unexpected = [];
+  let pollSnapshot, backgroundRead, backgroundSignal;
   let expired = false;
   const responses = {
     "/api/healing/snapshot": snapshot({ rules: [], safety: {}, triggers: {} }),
@@ -512,6 +569,8 @@ test("the real console shell routes input, a group chip, navigation and DM submi
     "/api/healing/superagent/runs": { runs: [] },
     "/api/healing/superagent/rooms/g/messages": { messages: [] },
     "/api/healing/superagent/rooms/d/messages": { messages: [] },
+    "/api/healing/superagent/rooms/g/messages?since=0": { messages: [] },
+    "/api/healing/superagent/rooms/d/messages?since=0": { messages: [] },
   };
   install(t, "document", doc);
   install(t, "window", win);
@@ -520,8 +579,15 @@ test("the real console shell routes input, a group chip, navigation and DM submi
   install(t, "localStorage", memoryStorage());
   install(t, "FormData", FormValues);
   install(t, "EventSource", undefined);
-  t.mock.method(globalThis, "setInterval", () => 1);
-  t.mock.method(globalThis, "fetch", async (path, { method, body }) => {
+  t.mock.method(globalThis, "setInterval", (callback, delay) => {
+    if (delay === 15000) pollSnapshot = callback;
+    return 1;
+  });
+  t.mock.method(globalThis, "fetch", async (path, { method, body, signal }) => {
+    if (backgroundRead && path === "/api/healing/snapshot") {
+      backgroundSignal = signal;
+      return backgroundRead.promise;
+    }
     if (method === "POST") posts.push([path, JSON.parse(body)]);
     if (!Object.hasOwn(responses, path)) unexpected.push(path);
     if (expired) return json({ error: { message: "会话已失效" } }, 401);
@@ -544,12 +610,20 @@ test("the real console shell routes input, a group chip, navigation and DM submi
   dispatch(doc, "submit", { ...form("d"), value: "仅给乙" });
   await tick();
   assert.deepEqual(posts, [["/api/healing/superagent/rooms/d/messages", { text: "仅给乙", mentions: [] }]]);
+  backgroundRead = pending();
+  pollSnapshot();
+  assert.equal(backgroundSignal.aborted, false);
   expired = true;
   location.hash = "#rooms";
   win.dispatchEvent(new Event("hashchange"));
   await tick();
   assert.match(app.innerHTML, /id="session-form"/);
   assert.doesNotMatch(app.innerHTML, /群聊原文|id="collab-message-form"/);
+  expired = false;
+  backgroundRead.resolve(json(responses["/api/healing/snapshot"]));
+  await tick();
+  assert.match(app.innerHTML, /id="session-form"/, "a late snapshot cannot reopen the expired session");
+  assert.equal(backgroundSignal.aborted, true);
   assert.deepEqual(unexpected, []);
 });
 

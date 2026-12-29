@@ -60,3 +60,35 @@
   .collab-chip, .collab-composer-row .btn { min-height: 44px; }
   .collab-composer-row input, #collab-config-form input { font-size: 16px; }
 }
+
+/* The group thread owns its scroll area so the composer stays within reach. */
+:root[data-view="rooms"] .shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+:root[data-view="rooms"] .topbar { flex: none; }
+:root[data-view="rooms"] .content { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
+.collab-chat { flex: 1; min-height: 0; }
+.collab-chat .collab-layout { flex: 1; min-height: 0; grid-template-columns: minmax(130px, 18%) minmax(0, 1fr); align-items: stretch; }
+.collab-chat .has-drawer { grid-template-columns: minmax(130px, 16%) minmax(0, 1fr) minmax(180px, 23%); }
+.collab-chat .collab-rooms, .collab-chat .collab-drawer { min-height: 0; overflow: auto; }
+.collab-chat .collab-thread { min-height: 0; padding: 14px; border: 1px solid var(--line-soft); border-radius: 14px; background: var(--surface); }
+.collab-chat .collab-messages { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; padding-block: 6px; }
+.collab-chat .collab-msg, .collab-chat .collab-progress, .collab-chat .collab-messages > .collab-empty,
+.collab-chat .collab-composer { width: min(100%, 680px); margin-inline: auto; }
+.collab-chat .collab-msg { border: 0; padding: 0; }
+.collab-chat .collab-msg p, .collab-progress p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.collab-chat .collab-msg-head b { color: var(--ink); }
+.collab-progress { color: var(--muted); font-size: 12.5px; }
+.collab-progress summary { cursor: pointer; }
+.collab-progress time { margin-inline-start: 8px; }
+.collab-progress p { padding-inline-start: 14px; border-inline-start: 1px solid var(--line); }
+.collab-chat .collab-composer { flex: none; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.collab-chat .collab-composer:focus-within { border-color: var(--accent); }
+.collab-chat .collab-composer-row input { border: 0; }
+.collab-chat .collab-chips, .collab-chat .collab-bar-agents { flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
+.collab-chat .collab-chip { flex: none; }
+@media (max-width: 900px) {
+  .collab-chat .collab-layout, .collab-chat .has-drawer { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .collab-chat .collab-drawer { grid-row: 3; max-height: 24dvh; }
+  .collab-chat .collab-thread { padding: 8px; }
+  .collab-chat .collab-bar { flex-wrap: nowrap; }
+  .collab-chat .collab-bar > span { white-space: nowrap; }
+}

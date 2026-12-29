@@ -79,6 +79,8 @@ export function renderSidebar(s, pages) {
 
 export function renderTopbar(s, pages) {
   const project =
-    s.snapshot?.project?.repo?.split("/").at(-1) || "self-healing-agent-hub";
-  return `<header class="topbar"><div class="row grow"><button class="ui-icon-button icon-button mobile-menu" data-action="open-nav" aria-label="打开导航" aria-expanded="${s.mobileNav}" aria-controls="primary-navigation">${icon("Menu", 19)}</button><div class="breadcrumb"><span class="project-glyph" aria-hidden="true">${icon("Box", 15)}</span><span class="project-name truncate">${e(project)}</span><span class="breadcrumb-current">${pages[s.view].title}</span></div></div>${isV20(s) ? `<a class="v20-legacy-link" href="./index.html${s.mode === "demo" ? "?demo=1" : ""}#${e(s.view)}" title="返回旧版界面">旧版界面 ${icon("ArrowUpRight", 13)}</a>` : ""}</header>`;
+    s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
+  const managementGroup = { approvals: "工作区", monitoring: "运维", settings: "设置", rules: "设置", safety: "设置" };
+  const group = NAV_GROUPS.find(([, ids]) => ids.includes(s.view))?.[0] || managementGroup[s.view];
+  return `<header class="topbar"><div class="row grow"><button class="ui-icon-button icon-button mobile-menu" data-action="open-nav" aria-label="打开导航" aria-expanded="${s.mobileNav}" aria-controls="primary-navigation">${icon("Menu", 19)}</button><nav class="breadcrumb" aria-label="面包屑"><a class="project-name truncate" href="#overview" title="${e(project)}">${e(project)}</a><span aria-hidden="true">/</span>${group ? `<span>${e(group)}</span><span aria-hidden="true">/</span>` : ""}<span class="breadcrumb-current" aria-current="page">${e(pages[s.view].title)}</span></nav></div>${isV20(s) ? `<a class="v20-legacy-link" href="./index.html${s.mode === "demo" ? "?demo=1" : ""}#${e(s.view)}" title="返回旧版界面">旧版界面 ${icon("ArrowUpRight", 13)}</a>` : ""}</header>`;
 }

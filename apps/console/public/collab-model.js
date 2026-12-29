@@ -59,7 +59,7 @@ export function initialCollabState(snapshot) {
     rooms: [], agents: [], runs: [], messagesByRoom: {},
     selectedRoom: "", selectedDm: "", selectedAgent: "",
     drafts: new Map(), mentionsByRoom: new Map(), errorsByRoom: new Map(),
-    roomsLoaded: false,
+    openProgress: new Set(), roomsLoaded: false,
     pairing: null, configAgent: "", config: null, usage: null, busy: "",
   };
 }

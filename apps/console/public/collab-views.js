@@ -23,9 +23,13 @@ function agentName(c, id) {
   return c.agents.find((a) => a.id === id)?.name || id;
 }
 
-function messageRow(c, m) {
+function messageRow(c, m, groupChat) {
   const label = messageTypeLabel(m.type);
   const sender = m.sender === "system" ? "系统" : agentName(c, m.sender);
+  if (groupChat && m.type === "progress")
+    return `<details class="collab-progress" data-progress="${e(m.id)}"${c.openProgress.has(m.id) ? " open" : ""}>
+      <summary id="progress-${e(m.id)}"><b>Thinking</b> · 运行进展 <time datetime="${e(m.createdAt)}">${e(time(m.createdAt))}</time></summary>
+      <p><b>${e(sender)}</b> ${e(m.text)}</p></details>`;
   return `<div class="collab-msg is-${e(m.type)}">
     <div class="collab-msg-head"><b>${e(sender)}</b>${label ? `<span class="collab-tag">${e(label)}</span>` : ""}<time>${e(time(m.createdAt))}</time></div>
     <p>${e(m.text)}</p></div>`;
@@ -40,7 +44,7 @@ function composer(c, room) {
     ${chips ? `<div class="collab-chips" aria-label="派活给">${chips}</div>` : ""}
     <div class="collab-composer-row">
       <input id="collab-draft" name="text" autocomplete="off" maxlength="2000"
-        value="${e(c.drafts.get(roomId) || "")}" placeholder="发消息，点上方 @Agent 即派活" aria-label="消息内容" />
+        value="${e(c.drafts.get(roomId) || "")}" placeholder="发消息，@Agent 派活" aria-label="消息内容" />
       <button class="btn btn-primary" type="submit" ${c.busy || c.error ? "disabled" : ""}>发送</button>
     </div></form>`;
 }
@@ -69,14 +73,17 @@ function roomPane(c, rooms, selectedId, selectAction) {
   const list = rooms.map((r) =>
     `<button type="button" class="collab-room ${room && r.id === room.id ? "is-on" : ""}" data-action="${selectAction}" data-id="${e(r.id)}">
       <span>${e(r.name)}</span><small>${r.type === "dm" ? "私聊" : r.type === "task" ? "任务" : "群聊"}</small></button>`).join("");
+  const groupChat = selectAction === "collab-room-select";
   const error = room && c.errorsByRoom.get(room.id);
   const messages = room && c.messagesByRoom[room.id];
-  const history = messages?.length ? messages.map((m) => messageRow(c, m)).join("")
+  const history = messages?.length ? messages.map((m) => messageRow(c, m, groupChat)).join("")
     : error ? "" : empty(messages ? "暂无消息" : "正在读取消息…");
   return `<div class="collab-layout ${c.selectedAgent ? "has-drawer" : ""}">
     <nav class="collab-rooms" aria-label="房间列表">${list || empty("暂无房间", "Agent 接入后会自动进群")}</nav>
     <section class="collab-thread" aria-label="消息">
-      ${room ? `<div class="collab-messages" data-room="${e(room.id)}">${error ? retryNotice(error) : ""}${history}</div>${composer(c, room)}` : empty("选择一个房间")}
+      ${error ? retryNotice(error) : ""}
+      ${room ? `<div class="collab-messages" data-room="${e(room.id)}" role="region" aria-label="${e(room.name)}消息" tabindex="0">
+        ${history}</div>${composer(c, room)}` : empty("选择一个房间")}
     </section>${agentDrawer(c)}</div>`;
 }
 
@@ -102,7 +109,7 @@ export function renderRoomsPage(s) {
   if (notice) return notice;
   const rooms = c.rooms.filter((r) => r.type !== "dm");
   const online = c.agents.filter((a) => a.status !== "offline");
-  return `<div class="collab-page">
+  return `<div class="collab-page collab-chat">
     <div class="collab-bar"><span>${online.length} 个 Agent 在线</span>${streamNote(c)}
       <span class="collab-bar-agents">${online.map((a) => `<button type="button" class="collab-chip" data-action="collab-agent-open" data-id="${e(a.id)}">${dot(a.status)}${e(a.name)}</button>`).join("")}</span></div>
     ${roomPane(c, rooms, c.selectedRoom, "collab-room-select")}</div>`;

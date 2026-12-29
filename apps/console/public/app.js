@@ -159,7 +159,7 @@ const workbenchController = createWorkbenchController({
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
-const collabController = createCollabController({ state, api, render, toast, requireAuthentication, go });
+const collabController = createCollabController({ state, api, render, toast, requireAuthentication: expireCollabSession, go });
 const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, requireAuthentication, go, runMutation });
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
   onSelectRun: () => void workbenchController.sync() });
@@ -251,7 +251,9 @@ function render() {
   const expandedBuildTasks = state.view === "overview"
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
     : null;
+  const restoreThread = chatFocusView() && collabController.preserveThread(app);
   app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  if (restoreThread) restoreThread();
   taskController.afterRender();
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
@@ -632,6 +634,13 @@ function setSnapshot(next) {
   state.snapshot = next;
   state.error = "";
   return true;
+}
+function expireCollabSession(error) {
+  loadSequence += 1;
+  abortController?.abort();
+  api.invalidateReads();
+  state.loading = state.refreshing = false;
+  requireAuthentication(error);
 }
 function requireAuthentication(error) {
   resetWorkspaceData();
