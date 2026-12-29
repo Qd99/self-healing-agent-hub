@@ -4,7 +4,11 @@ import { createWorkspaceContext } from "./workspace97-controller.js";
 /** R&D #98 controller: trace-quality + advanced jobs reads, rerun enqueue. */
 export function createRnd98Controller(options) {
   const { state, api, render, toast, runMutation, onSelectRun } = options;
-  const { reset, get, isCurrent, handleError } = createWorkspaceContext(options, "rnd98", initialRnd98State);
+  const { reset, get, isCurrent, handleError } = createWorkspaceContext(options, "rnd98", () => {
+    const r = initialRnd98State();
+    if (state.consoleRoute?.view === "tests") r.resultFilter = state.consoleRoute.testResult;
+    return r;
+  });
   let jobRequest = 0;
   let listRequest = 0;
 

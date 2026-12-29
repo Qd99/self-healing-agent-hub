@@ -15,6 +15,7 @@ async function sidebar(t) {
   });
   const globals = {
     location: { hash: "#overview", search: "?demo=1" },
+    history: { state: null },
     Element: class {},
     localStorage: memoryStorage(),
     window: win,
@@ -50,14 +51,15 @@ async function sidebar(t) {
       win.dispatchEvent(new Event("hashchange"));
       assert.equal(root.dataset.view, view);
     },
-    drag(clientX) {
+    drag(clientX, { button = 0, isPrimary = true, end = "pointerup" } = {}) {
       listeners.get("pointerdown")({
         target: handle,
+        pointerId: 1, button, isPrimary,
         clientX: Number.parseInt(style.get("--sidebar"), 10),
         preventDefault() {},
       });
-      for (const type of ["pointermove", "pointerup"])
-        win.dispatchEvent(Object.assign(new Event(type), { clientX }));
+      for (const type of ["pointermove", end])
+        win.dispatchEvent(Object.assign(new Event(type), { clientX, pointerId: 1 }));
     },
     click() {
       const button = { dataset: { action: "sidebar-toggle" } };
@@ -75,6 +77,16 @@ async function sidebar(t) {
     },
   };
 }
+
+test("secondary and cancelled drags never change the saved sidebar width", async (t) => {
+  const nav = await sidebar(t);
+  nav.drag(220);
+  nav.check(220);
+  for (const options of [{ button: 2 }, { isPrimary: false }, { end: "pointercancel" }]) {
+    nav.drag(80, options);
+    nav.check(220);
+  }
+});
 
 for (const view of ["rooms", "dm"]) {
   for (const action of ["click", "dblclick"]) {

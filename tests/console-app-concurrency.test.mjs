@@ -1,5 +1,9 @@
+import { firstPendingApprovalId } from "../apps/console/public/approval-views.js";
+import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
+import { projectScope } from "../apps/console/public/v20/shared/project-scope.js";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
 import test from "node:test";
+import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "../apps/console/public/console-route.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
@@ -107,6 +111,7 @@ function harness(fetch, { realTasks = false } = {}) {
   const resets = [];
   const scoped = (name) => () => ({ ...controller(), sync() {}, deferRender() { return false; }, reset() { resets.push(name); } });
   const context = {
+    parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
     createTaskController: realTasks ? createTaskController : controller,
@@ -121,6 +126,7 @@ function harness(fetch, { realTasks = false } = {}) {
     createJenkinsWorkspaceController,
     createTracePipelines,
     canImportJenkinsBuild,
+    firstPendingApprovalId,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
@@ -1237,3 +1243,72 @@ test("all workspace caches reset before a project, repository or login can be re
   app.requireAuthentication(new Error("expired"));
   assert.deepEqual(app.resets.splice(0).sort(),expected);
 });
+
+function approvalSnapshot() {
+  const value = snapshot();
+  const make = (id, project = value.project) => ({
+    task: { id, payload: { repo: project.repo }, metadata: { createdAt: "2025-01-01T00:00:00Z" } },
+    deliveryBinding: { projectScope: projectScope(project) },
+    status: { status: "pending" }, title: "Local " + id, trace: [], diff: [],
+    reviewState: "pending",
+    approvalFlow: {
+      source: "server", schemaVersion: 1, round: 1, status: "pending", history: [],
+      gates: createApprovalGates(),
+      checks: Object.fromEntries(["plan", "quality", "safety"].map(key => [key, { status: "completed" }])),
+    },
+  });
+  const incomplete = make("incomplete");
+  delete incomplete.approvalFlow.checks.quality;
+  const future = make("future");
+  future.task.metadata.createdAt = "2099-01-01T00:00:00Z";
+  const closed = make("closed");
+  closed.reviewState = closed.approvalFlow.status = "cancelled";
+  const legacy = make("legacy");
+  delete legacy.deliveryBinding;
+  const otherRepo = make("other-repo", { ...value.project, repo: "fixture/other" });
+  delete otherRepo.deliveryBinding;
+  value.tasks = [
+    make("other-project", { ...value.project, id: "elsewhere" }),
+    otherRepo, incomplete, future, closed, make("first"), legacy, make("last"),
+  ];
+  return value;
+}
+
+function approvalApp(value) {
+  const requests = [];
+  const app = harness(async path => {
+    requests.push(path);
+    return json({ source: "local-inbox", projectId: value.project.id, repo: value.project.repo, items: [] });
+  }, { realTasks: true });
+  app.setSnapshot(value);
+  app.state.loading = false;
+  const page = () => renderShell(app.state);
+  function click(pattern) {
+    const button = page().match(pattern)?.[0];
+    assert.ok(button, String(pattern));
+    const dataset = Object.fromEntries([...button.matchAll(/data-(\w+)="([^"]+)"/g)].map(([,k,v]) => [k,v]));
+    app.listeners.get("click")({
+      target: { closest: selector => selector === "[data-action]" ? { dataset } : null },
+      preventDefault() {},
+    });
+  }
+  return { app, click, page, requests };
+}
+
+const overviewCount = /<button[^>]*data-view="approvals"[^>]*>\s*<span>待审批<\/span><strong>3<\/strong>/;
+for (const previous of ["pending", "all"]) {
+  test("overview opens only pending approvals for its project after " + previous, () => {
+    const { app, click, page, requests } = approvalApp(approvalSnapshot());
+    app.state.approvalFilter = previous;
+    app.state.approvalTaskId = "closed";
+    app.state.approvalComment = "previous draft";
+    click(overviewCount);
+    assert.equal(app.state.approvalFilter, "pending");
+    const rows = [...page().matchAll(/<button[^>]*class="af-request [^>]*data-id="([^"]+)"[^>]*>/g)]
+      .filter(([button]) => !button.includes(" hidden")).map(([, id]) => id);
+    assert.deepEqual(rows, ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    assert.doesNotMatch(page(), /previous draft|data-id="other-(project|repo)"/);
+    assert.deepEqual(requests, []);
+  });
+}

@@ -576,6 +576,7 @@ test("the real console shell routes input, a group chip, navigation and DM submi
   install(t, "window", win);
   install(t, "Element", class {});
   install(t, "location", location);
+  install(t, "history", { state: null });
   install(t, "localStorage", memoryStorage());
   install(t, "FormData", FormValues);
   install(t, "EventSource", undefined);

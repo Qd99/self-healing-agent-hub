@@ -1,5 +1,7 @@
 import {
   DEFAULT_TASK_FILTERS,
+  TASK_SORTS,
+  TASK_VIEWS,
   getTaskList,
   taskListSource,
   planBulkAction,
@@ -47,6 +49,9 @@ export function createTaskController({
     selectedTaskIds: [],
     taskFilterOpen: false,
     taskDisplayOpen: false,
+    taskFullList: false,
+    taskViewMode: "list",
+    taskCollapsedGroups: new Set(),
     taskDensity: preferences.density === "compact" ? "compact" : "comfortable",
     taskColumns: Object.fromEntries(
       ["engine", "duration", "created"].map((k) => [
@@ -60,6 +65,7 @@ export function createTaskController({
     bulkResult: null,
   });
   let bulkReturnSelector = "";
+  let boardLeft = 0;
   const list = () =>
     getTaskList(taskListSource(state), {
       filters: state.taskFilters,
@@ -124,6 +130,7 @@ export function createTaskController({
     }
     const hadSelection = state.selectedTaskIds.length > 0;
     state.taskFilters = { ...state.taskFilters, ...patch };
+    state.taskCollapsedGroups.clear();
     state.taskPage = 1;
     state.selectedTaskIds = [];
     state.taskRowMenu = "";
@@ -302,6 +309,25 @@ export function createTaskController({
       return false;
     }
     switch (action) {
+      case "task-view-mode": {
+        const mode = button.dataset.mode;
+        if (!Object.hasOwn(TASK_VIEWS, mode)) return true;
+        state.taskViewMode = mode;
+        redraw(`[data-action="task-view-mode"][data-mode="${mode}"]`);
+        break;
+      }
+      case "task-group-toggle": {
+        const group = button.dataset.status;
+        const collapsed = state.taskCollapsedGroups;
+        if (collapsed.has(group)) collapsed.delete(group);
+        else collapsed.add(group);
+        redraw(selectorFor(button));
+        break;
+      }
+      case "task-layout-toggle":
+        state.taskFullList = !state.taskFullList;
+        redraw('[data-action="task-layout-toggle"]');
+        break;
       case "task-filter-toggle":
         state.taskFilterOpen = !state.taskFilterOpen;
         redraw();
@@ -330,12 +356,7 @@ export function createTaskController({
         redraw('.tl-page-button[aria-current="page"]');
         break;
       case "task-sort":
-        state.taskSort = [
-          "created-desc",
-          "created-asc",
-          "priority-desc",
-          "duration-desc",
-        ].includes(button.dataset.sort)
+        state.taskSort = Object.hasOwn(TASK_SORTS, button.dataset.sort)
           ? button.dataset.sort
           : "created-desc";
         state.taskPage = 1;
@@ -353,7 +374,7 @@ export function createTaskController({
         break;
       case "task-clear-selection":
         state.selectedTaskIds = [];
-        redraw('[data-action="task-select-page"]');
+        redraw(state.taskFullList ? '[data-action="task-select-page"]' : "#task-search");
         break;
       case "task-row-menu":
         state.taskRowMenu = state.taskRowMenu === id ? "" : id;
@@ -452,12 +473,7 @@ export function createTaskController({
       return true;
     }
     if (el.id === "task-sort") {
-      state.taskSort = [
-        "created-desc",
-        "created-asc",
-        "priority-desc",
-        "duration-desc",
-      ].includes(el.value)
+      state.taskSort = Object.hasOwn(TASK_SORTS, el.value)
         ? el.value
         : "created-desc";
       state.taskPage = 1;
@@ -572,6 +588,7 @@ export function createTaskController({
       }
       closeBulk();
       state.taskHistoryScope = true;
+      state.taskCollapsedGroups.clear();
       state.taskFilters = {
         ...DEFAULT_TASK_FILTERS,
         days: dimension === "all" && days === 0
@@ -590,12 +607,27 @@ export function createTaskController({
       return true;
     },
     reconcile() {
+      boardLeft = state.taskViewMode === "board"
+        ? document.querySelector(".tp-board")?.scrollLeft || 0 : 0;
       const ids = new Set(taskListSource(state).map((t) => t.task.id));
       state.selectedTaskIds = state.selectedTaskIds.filter((id) => ids.has(id));
       if (state.snapshot && state.view === "tasks")
         state.taskPage = list().page;
     },
     afterRender() {
+      if (state.view === "tasks" && !document.getElementById("task-layouts-css")) {
+        const link = document.createElement("link");
+        link.id = "task-layouts-css";
+        link.rel = "stylesheet";
+        link.href = new URL("./task-layouts.css", import.meta.url).href;
+        document.head.append(link);
+      }
+      const board = document.querySelector(".tp-board");
+      if (board) board.scrollLeft = boardLeft;
+      const active = document.querySelector('.tp-tabs [aria-pressed="true"]');
+      const tabs = active?.parentElement;
+      if (tabs)
+        tabs.scrollLeft = active.offsetLeft + active.offsetWidth / 2 - tabs.clientWidth / 2;
       for (const el of document.querySelectorAll("input[data-indeterminate]"))
         el.indeterminate = el.dataset.indeterminate === "true";
       if (bulkDialog.open && state.bulkPlan)
@@ -609,6 +641,7 @@ export function createTaskController({
       state.bulkResult = null;
       state.taskPage = 1;
       if (sourceChanged) {
+        state.taskCollapsedGroups.clear();
         state.taskHistoryScope = false;
         state.taskFilters = { ...DEFAULT_TASK_FILTERS };
       }

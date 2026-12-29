@@ -83,6 +83,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     return true;
   }
   const current = () => state.jenkinsWorkspace;
+  const demoView = () => state.view === "jenkins" && state.mode === "demo";
   function binding(catalog = false) {
     if (state.view !== "jenkins" || state.mode !== "live" || state.authRequired || state.authPending ||
         state.pendingAction === "session-logout" || !state.snapshot?.project) return null;
@@ -113,6 +114,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     for (const key of requests.keys()) stop(key);
     scope = undefined;
     state.jenkinsWorkspace = null;
+    state.jenkinsDemoTab = null;
   }
   function read(key, invoke, receive, unavailable) {
     stop(key);
@@ -333,7 +335,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
   function sync(force = false) {
     const key = binding()?.key;
     if (!key) {
-      if (current()) reset();
+      if (current() || (state.jenkinsDemoTab && !demoView())) reset();
       return;
     }
     const fresh = scope !== key;
@@ -368,6 +370,13 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
   }
   function handleClick(event, button) {
     const work = current();
+    if (demoView() && button?.dataset.action === "jenkins-workspace-tab" && !button.disabled) {
+      const { tab } = button.dataset;
+      if (!Object.hasOwn(jenkinsTabs, tab) || tab === (state.jenkinsDemoTab ?? "overview")) return true;
+      state.jenkinsDemoTab = tab;
+      render();
+      return true;
+    }
     if (state.view === "jenkins" && button?.dataset.action === "ci-import-open" && !canImportJenkinsBuild(state)) {
       event.preventDefault?.();
       return true;

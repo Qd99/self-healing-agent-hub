@@ -170,6 +170,39 @@ function periodHint(tasks, days, now) {
   </div>`;
 }
 
+export function reportTrend({ days, week, weekSuccessRate }) {
+  const peak = Math.max(1, ...days.map(day => day.total));
+  const segments = [];
+  const bars = days.map((day, index) => {
+    const rate = day.successRate;
+    if (rate !== null) {
+      if (!index || days[index - 1].successRate === null) segments.push([]);
+      segments.at(-1).push([((index + 0.5) * 560) / days.length, 100 - rate]);
+    }
+    const label = `${day.key} 共 ${day.total} · 完成 ${day.completed} · 失败 ${day.failed} · 成功率 ${percentLabel(rate)}`;
+    const tick = days.length <= 7 || index % 6 === 2;
+    return `<div class="ws97-day" tabindex="0" role="img" aria-label="${e(label)}" title="${e(label)}">
+      <span class="ws97-day-bars"><i style="height:${100 * day.total / peak}%"></i></span>
+      ${tick ? `<small>${e(day.label)}</small><b>${day.total} · ${percentLabel(rate)}</b>` : ""}
+      <span class="ws97-day-tip" aria-hidden="true">${e(label)}</span>
+    </div>`;
+  }).join("");
+  const lines = segments.map(points =>
+    (points.length > 1 ? `<polyline points="${points.join(" ")}"/>` : "") +
+    points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.5"/>`).join("")
+  ).join("");
+  return `<figure class="ws97-card ws97-trend" aria-label="周期任务趋势">
+    <h2>近 ${days.length} 天任务量与成功率</h2>
+    <p class="ws97-hint">近 ${days.length} 天共 ${week.total} 项 · 完成 ${week.completed} · 失败 ${week.failed} · 成功率 ${percentLabel(weekSuccessRate)}</p>
+    <div class="ws97-plot">
+      <div class="ws97-days" data-days="${days.length}">${bars}</div>
+      <svg viewBox="0 0 560 100" preserveAspectRatio="none" aria-hidden="true">${lines}</svg>
+    </div>
+    <figcaption class="ws97-hint">柱为任务量 · 线为成功率（0–100%，完成 ÷ 已完成与失败任务）
+      ${weekSuccessRate === null ? week.total ? " · 暂无已完成或失败任务" : " · 暂无任务" : ""}</figcaption>
+  </figure>`;
+}
+
 function volumeChart(analytics) {
   const { daily, metrics, days } = analytics;
   const maximum = Math.max(0, ...daily.map((day) => day.total));

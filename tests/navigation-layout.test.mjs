@@ -8,6 +8,7 @@ import {
 } from "../apps/console/public/navigation.js";
 import { pages } from "../apps/console/public/views.js";
 
+const publicHash = view => "#" + (view === "ai-evaluations" ? "eval" : view);
 const routes = [...NAV_GROUPS.flatMap(([, ids]) => ids), "settings"];
 
 test("each sidebar route is the sole current link and the collapsed project keeps its name", () => {
@@ -22,7 +23,7 @@ test("each sidebar route is the sole current link and the collapsed project keep
     );
     const current = html.match(/<a [^>]*aria-current="page"[^>]*>/g);
     assert.equal(current?.length, 1);
-    assert.ok(current[0].includes(`href="#${view}"`));
+    assert.ok(current[0].includes(`href="${publicHash(view)}"`));
     assert.match(html, /aria-label="当前项目：long-&quot;name&quot;&amp;more"/);
   }
 });
@@ -86,7 +87,7 @@ if (process.env.NAV_BROWSER) {
       const result = await side.evaluate(measure);
       t.diagnostic(`${width}x${height} ${view} ${JSON.stringify(result)}`);
       assert.deepEqual(result.errors, []);
-      assert.equal(result.width, collapsed ? 64 : width <= 650 ? 224 : 200);
+      assert.equal(result.width, collapsed ? 58 : width <= 650 ? width : 204);
       for (const id of routes) {
         const item = side.locator(`[data-nav="${id}"]`);
         await item.focus();
@@ -132,7 +133,7 @@ if (process.env.NAV_BROWSER) {
       const tip = await last.locator(".nav-tooltip").boundingBox();
       const row = await last.boundingBox();
       t.diagnostic(JSON.stringify({ tip, row }));
-      assert.ok(tip && tip.x >= 64 && tip.y >= 0 && tip.y + tip.height <= 480);
+      assert.ok(tip && tip.x >= 58 && tip.y >= 0 && tip.y + tip.height <= 480);
       assert.equal(tip.y + tip.height / 2, row.y + row.height / 2);
     });
     await t.test("shrinking the rail keeps the active route visible", async () => {
@@ -165,8 +166,13 @@ if (process.env.NAV_BROWSER) {
       await check(390, 640, false, "radar");
       for (const view of routes) {
         await side.locator(`[data-nav="${view}"]`).click();
-        await side.waitFor({ state: "hidden" });
-        assert.equal(new URL(page.url()).hash, `#${view}`);
+        await page.locator(".sidebar:not(.mobile-open)").waitFor({ state: "attached" });
+        assert.equal(await side.getAttribute("aria-modal"), null);
+        assert.equal(await open.getAttribute("aria-expanded"), "false");
+        assert.equal(await side.boundingBox(), null);
+        assert.equal((await page.locator(".shell").boundingBox()).x, 0);
+        assert.equal((await page.locator(".mobile-groups").boundingBox()).height, 66);
+        assert.equal(new URL(page.url()).hash, publicHash(view));
         await open.click();
         await afterLayout();
         const current = side.locator('[aria-current="page"]');
@@ -210,6 +216,49 @@ if (process.env.NAV_BROWSER) {
       await afterLayout();
       assert.ok(await active.evaluate(hitTest));
     });
+    await t.test("mobile report controls and task actions remain reachable", async () => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto(`${origin}/healing/?demo=1#overview`);
+      await page.locator("#report-open").click();
+      const pause = page.locator("#report-pause");
+      await pause.click();
+      assert.equal(await pause.innerText(), "恢复刷新");
+      await pause.click();
+      assert.equal(await pause.innerText(), "暂停刷新");
+      await page.locator("#report-close").click();
+      await page.locator("#report-open").waitFor();
+      await open.click();
+      await page.locator('[data-nav="tasks"]').click();
+      for (const action of ["refresh", "ci-import-open", "new-task"]) {
+        const button = page.locator(`.page-heading [data-action="${action}"]`);
+        assert.ok(await button.isVisible(), action);
+        assert.ok(await button.evaluate(hitTest), action);
+      }
+    });
+    await t.test("mobile filter selection stays visible after the view is rebuilt", async (filters) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      for (const [view, selector] of [
+        ["trace", ".r98-chips button"],
+        ["activity", "[data-action=ops99-action-kind]"],
+        ["knowledge", ".k100-chips [data-action=kr100-stage]"],
+        ["radar", "[data-action=kr100-decision-filter]"],
+      ]) {
+        await filters.test(view, async () => {
+          await page.goto(`${origin}/healing/?demo=1${publicHash(view)}`);
+          const choices = page.locator(selector);
+          for (const selected of [choices.last(), choices.first()]) {
+            await selected.click();
+            await afterLayout();
+            assert.equal(await selected.getAttribute("aria-pressed"), "true");
+            assert.ok(await selected.evaluate(button => {
+              const item = button.getBoundingClientRect();
+              const bar = button.parentElement.getBoundingClientRect();
+              return item.left >= bar.left - 1 && item.right <= bar.right + 1;
+            }), "the selected filter must be inside the horizontal list");
+          }
+        });
+      }
+    });
     assert.deepEqual(errors, []);
   });
 }
@@ -230,7 +279,8 @@ function measure(side) {
   const scroll = get(".sidebar-scroll");
   const frame = rect(scroll);
   const width = rect(side).width;
-  const collapsed = width === 64;
+  const collapsed = width === 58;
+  const mobile = side.classList.contains("mobile-open");
   const range = side.ownerDocument.createRange();
   range.selectNodeContents(get(".brand-copy").firstChild);
   const textTop = range.getBoundingClientRect().top;
@@ -251,7 +301,7 @@ function measure(side) {
   const settings = rect(items.at(-1)).top;
   const iconX = center(rect(get(".nav-item svg")));
   if (collapsed && iconX !== width / 2) errors.push("rail center");
-  if (center(rect(get(".sidebar-theme"))) !== iconX)
+  if (!mobile && center(rect(get(".sidebar-theme"))) !== iconX)
     errors.push("theme alignment");
   if (collapsed && center(rect(get(".project-avatar"))) !== iconX)
     errors.push("avatar");
@@ -260,6 +310,11 @@ function measure(side) {
     const row = rect(item);
     if (icon.y + icon.height / 2 !== row.y + row.height / 2)
       errors.push("icon alignment");
+    if (mobile && item.dataset.nav === "settings") {
+      if (!hitTestHeader(item) || center(icon) !== center(row))
+        errors.push("settings alignment");
+      continue;
+    }
     const label = rect(item.querySelector(".nav-copy"));
     if (
       center(icon) !== iconX ||
@@ -280,23 +335,47 @@ function measure(side) {
     style(current).backgroundColor === "rgba(0, 0, 0, 0)"
   )
     errors.push("active background");
-  if (
-    rect(get(".project-switch")).bottom > frame.top ||
-    rect(get(".brand")).bottom > rect(get(".project-switch")).top ||
-    rect(items.at(-1)).bottom > rect(get(".sidebar-tools")).top
-  )
-    errors.push("overlap");
-  if (
-    frame.bottom > settings ||
-    rect(get(".sidebar-tools")).bottom > rect(side).bottom
-  )
-    errors.push("footer overlap");
-  if (
-    settings - frame.bottom < 6 ||
-    rect(side).bottom - rect(get(".sidebar-tools")).bottom < 6
-  )
-    errors.push("footer spacing");
-  if (rect(side).height >= 768 && width !== 224 && last > frame.bottom)
+  function hitTestHeader(node) {
+    const r = rect(node);
+    return r.top >= 0 && r.bottom <= frame.top && r.width >= 44 && r.height >= 44 &&
+      node.contains(node.ownerDocument.elementFromPoint(center(r), r.y + r.height / 2));
+  }
+  if (mobile) {
+    const controls = [get(".brand a"), get(".project-switch"), items.at(-1), get(".sidebar-theme"), get(".sidebar-close")];
+    for (const [index, control] of controls.entries()) {
+      const r = rect(control);
+      if (r.bottom > frame.top || (index && r.left < rect(controls[index - 1]).right))
+        errors.push("header overlap");
+    }
+    if (!hitTestHeader(get(".sidebar-theme")) || !hitTestHeader(get(".sidebar-close")))
+      errors.push("header controls");
+    const footer = rect(get(".mobile-groups"));
+    if (frame.x || frame.width !== width || frame.top !== 52 || frame.bottom !== footer.top ||
+        footer.height !== 66 || footer.bottom !== rect(side).bottom)
+      errors.push("menu bounds");
+    const tabs = [...get(".mobile-groups").children];
+    if (tabs.length !== 5 || tabs.some((tab) => rect(tab).height < 44 ||
+        rect(tab).top - footer.top < 6 || footer.bottom - rect(tab).bottom < 6))
+      errors.push("footer spacing");
+  } else {
+    if (
+      rect(get(".project-switch")).bottom > frame.top ||
+      rect(get(".brand")).bottom > rect(get(".project-switch")).top ||
+      rect(items.at(-1)).bottom > rect(get(".sidebar-tools")).top
+    )
+      errors.push("overlap");
+    if (
+      frame.bottom > settings ||
+      rect(get(".sidebar-tools")).bottom > rect(side).bottom
+    )
+      errors.push("footer overlap");
+    if (
+      settings - frame.bottom < 6 ||
+      rect(side).bottom - rect(get(".sidebar-tools")).bottom < 6
+    )
+      errors.push("footer spacing");
+  }
+  if (rect(side).height >= 768 && !mobile && last > frame.bottom)
     errors.push("last clipped");
   if (scroll.scrollWidth > scroll.clientWidth || side.scrollWidth > width)
     errors.push("horizontal overflow");

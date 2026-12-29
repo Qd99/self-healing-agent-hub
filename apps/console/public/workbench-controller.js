@@ -46,7 +46,7 @@ function checkMonitoringResult(tab, query, data) {
   }
 }
 
-export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,now=Date.now}){
+export function createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot,restoreFilters,now=Date.now}){
   let generation=0,request;
   const projectKey=()=>workbenchScope(state);
   const usable=()=>state.mode==="live"&&Boolean(state.snapshot)&&!state.authRequired;
@@ -61,7 +61,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     const scope = projectKey();
     if(state.workbench?.view!==state.view||state.workbench?.scope!==scope){
       reset();
-      state.workbench={...initialWorkbench(state.view),scope};
+      state.workbench={...initialWorkbench(state.view),
+        ...(state.consoleRoute?.view === state.view ? state.consoleRoute.workbench : {}), scope};
+      Object.assign(state.workbench, restoreFilters?.(state.workbench));
     }
     return state.workbench;
   }
@@ -134,15 +136,28 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         if (isCurrent(w,g)) w.data = data;
       } else if(isAdvanced(w.tab)){
         const config=await api.readAdvanced("profiles",{},{signal:controller.signal});if(!isCurrent(w,g))return;
-        if (w.view === "metrics" && typeof config.enabled !== "boolean") throw new Error("无法确认高级监控是否启用。");
+        if ((w.view === "metrics" || w.view === "ai-metrics") && typeof config.enabled !== "boolean") throw new Error("无法确认高级监控是否启用。");
         w.advancedProfiles=config;
-        if(!config.enabled){w.data=null;return;}
+        if(!config.enabled){w.data=null;w.advancedDetail=null;return;}
         const kind=["advanced-jobs","advanced-evaluations","advanced-radar"].includes(w.tab)?"jobs":w.tab.slice(9);
         const params=kind==="trace"?{workflow:w.advancedWorkflow,after:w.advancedAfter,until:w.advancedUntil}:{page:w.page};
         const data=await api.readAdvanced(kind,params,{signal:controller.signal});if(!isCurrent(w,g))return;
         if (w.view === "metrics") checkMonitoringResult(w.tab, params, data);
+        if (w.view === "ai-metrics" && !Array.isArray(data?.items))
+          throw new Error("未取得评测作业列表。");
         w.data=data;
-        if(kind==="jobs"&&w.advancedDetail?.id){const detail=await api.readAdvanced("job",{id:w.advancedDetail.id},{signal:controller.signal});if(!isCurrent(w,g))return;w.advancedDetail=detail;}
+        if (kind === "jobs" && w.advancedDetail?.id) {
+          const id = w.advancedDetail.id;
+          if (w.view === "ai-metrics" && !data.items.some(job => job.id === id && job.kind === "evaluation")) {
+            w.advancedDetail = null;
+          } else {
+            const detail = await api.readAdvanced("job", { id }, { signal: controller.signal });
+            if (!isCurrent(w,g)) return;
+            if (detail.id !== id || (w.view === "ai-metrics" && detail.kind !== "evaluation"))
+              throw new Error("读取的作业与选择不符。");
+            w.advancedDetail = detail;
+          }
+        }
       }else if(w.view==="requirements"){
         readingGithub = "list";
         const reuse = reuseGithubList && w.githubReadError?.part !== "list" &&
@@ -228,6 +243,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         const params=kind==="records"?{kind:w.tab,page:w.page,pageSize:20,...(w.historyKey?{key:w.historyKey,history:1}:{})}:{page:w.page};
         const data=await read(kind,params);
         if(!isCurrent(w,g))return;
+        if (w.view === "ai-evaluations" && (!Array.isArray(data?.items) ||
+            data.items.some(row => row?.kind !== "evaluation" || !Array.isArray(row.payload?.samples) ||
+              row.payload.samples.some(sample => !sample || typeof sample !== "object"))))
+          throw new Error("评测记录响应格式不符。");
         w.data=data;
         if(recordTabs.has(w.tab)){
           const selected=(data.items||[]).find(x=>recordIdentity(x)===w.selected)||(data.items||[])[0];
@@ -239,6 +258,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if (taskTrace && error.code === "ADVANCED_DISABLED") {
         w.data = null;
         return;
+      }
+      if (w.view === "ai-metrics" || w.view === "ai-evaluations") {
+        w.data = null;
+        w.advancedDetail = null;
+        clearSelection(w);
       }
       if (readingGithub) flagGithubReadError(w, error, readingGithub);
       w.error=error.message||"读取未完成。";
@@ -375,6 +399,7 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if(dirty(w))return true;
       const maxPage = w.view === "requirements" ? githubWorkspace.maxPage : 100000;
       w.page=Math.min(maxPage,Math.max(1,Number(button.dataset.page)||1));clearSelection(w);
+      if (w.view === "ai-metrics") w.advancedDetail = null;
       if((w.view==="trace"&&!isAdvanced(w.tab))||w.tab==="alerts")render();else{w.data=null;void sync(true);}
     }else if(action==="wb-comment-page"){
       if(dirty(w))return true;
@@ -446,6 +471,11 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleChange(event){
     const w=ensure();if(!w)return false;
     const id=event.target?.id,value=event.target?.value;
+    if (w.view === "ai-metrics" && id === "worker-usage-range" && ["all", "1", "7"].includes(value)) {
+      w.workerDays = value;
+      render();
+      return true;
+    }
     if(isAdvanced(w.tab)&&id?.startsWith("adv-")){
       if(id==="adv-profile"){w.advancedDraft.profile=value;w.advancedRequestId=null;render();}
       else if(id==="adv-task"){w.advancedDraft.taskId=value;w.advancedRequestId=null;}
@@ -608,8 +638,20 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     else if(action==="adv-case-page"){w.advancedCasePage=Math.max(1,Number(b.dataset.page)||1);render();}
     else if(action==="adv-radar-pick"){w.advancedRadarIndex=Number(b.dataset.index);w.advancedDraft={};render();}
     else if(action==="adv-job"){
+      const id = b.dataset.id;
+      if (w.view === "ai-metrics" && !w.data?.items.some(job => job.id === id && job.kind === "evaluation")) return;
+      w.advancedDetail = null;
       const g=++generation;request?.abort();const ctrl=new AbortController();request=ctrl;w.loading=true;w.error="";w.advancedDraft={};w.advancedCasePage=1;w.advancedRadarIndex=null;render();
-      void api.readAdvanced("job",{id:b.dataset.id},{signal:ctrl.signal}).then(data=>{if(isCurrent(w,g))w.advancedDetail=data;}).catch(err=>{if(isCurrent(w,g))w.error=err.message;}).finally(()=>{if(isCurrent(w,g)){w.loading=false;render();}});
+      void api.readAdvanced("job",{id},{signal:ctrl.signal}).then(data=>{
+        if (!isCurrent(w,g)) return;
+        if (data.id !== id || (w.view === "ai-metrics" && data.kind !== "evaluation"))
+          throw new Error("读取的作业与选择不符。");
+        w.advancedDetail=data;
+      }).catch(err=>{
+        if (!isCurrent(w,g)) return;
+        if (err.status === 401) { requireAuthentication(err); render(); }
+        else w.error=err.message;
+      }).finally(()=>{if(isCurrent(w,g)){w.loading=false;render();}});
     }
   }
   async function advancedSubmit(w,form){

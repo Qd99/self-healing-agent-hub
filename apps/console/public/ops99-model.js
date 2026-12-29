@@ -1,7 +1,7 @@
 // Pure helpers for the ops group (HUB-UI-07-C / #99): metrics cost,
 // healing findings, engines model/key, activity audit. Existing APIs only;
 // unknown facts stay unknown (no budget / cost is invented).
-import { describeActivity, filterActivities } from "./administration-model.js";
+import { activityDateKey, describeActivity, filterActivities } from "./administration-model.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 
 export const OPS99_VIEWS = Object.freeze(["metrics", "healing", "engines", "activity"]);
@@ -14,6 +14,7 @@ export function initialOps99State() {
     superState: "idle", superError: "",
     // metrics
     rangeDays: 7,
+    costView: "chart",
     // healing findings
     findings: null, findingsState: "idle", findingsError: "",
     findingId: "", findingFilter: "all", dispatchAgent: "", dispatchNote: "",
@@ -28,14 +29,14 @@ export function initialOps99State() {
 export const RANGE_DAYS = Object.freeze([[1, "今天"], [7, "近 7 天"], [30, "近 30 天"]]);
 
 const DAY = 86_400_000;
-const finite = (v) => (Number.isFinite(v) ? v : 0);
+const measured = value => Number.isFinite(value) && value >= 0;
 
 /** Runs inside the last `days` (inclusive of today), by createdAt. */
 export function runsInRange(runs, days, now = Date.now()) {
-  const start = now - Math.max(1, days) * DAY;
+  const firstDay = activityDateKey(new Date(now - (Math.max(1, days) - 1) * DAY).toISOString());
   return (runs || []).filter((run) => {
     const at = Date.parse(run.createdAt || "");
-    return Number.isFinite(at) && at >= start && at <= now + DAY;
+    return Number.isFinite(at) && at <= now && activityDateKey(run.createdAt) >= firstDay;
   });
 }
 
@@ -48,18 +49,22 @@ export function costSeries(runs, days, now = Date.now()) {
   const count = Math.max(1, Math.min(30, days));
   const buckets = Array.from({ length: count }, (_, i) => {
     const at = new Date(now - (count - 1 - i) * DAY);
-    return { date: at.toISOString().slice(0, 10), cost: 0, runs: 0 };
+    return { date: activityDateKey(at.toISOString()), cost: 0, runs: 0, reported: 0 };
   });
   const byDate = new Map(buckets.map((b) => [b.date, b]));
   for (const run of runsInRange(runs, count, now)) {
-    const bucket = byDate.get(String(run.createdAt).slice(0, 10));
+    const bucket = byDate.get(activityDateKey(run.createdAt));
     if (!bucket) continue;
-    bucket.cost += finite(run.cost);
+    if (measured(run.cost)) {
+      bucket.cost += run.cost;
+      bucket.reported++;
+    }
     bucket.runs += 1;
   }
   const total = buckets.reduce((sum, b) => sum + b.cost, 0);
   const max = buckets.reduce((m, b) => Math.max(m, b.cost), 0);
-  return { buckets, total, max, runCount: buckets.reduce((n, b) => n + b.runs, 0) };
+  return { buckets, total, max, reported: buckets.reduce((n, b) => n + b.reported, 0),
+    runCount: buckets.reduce((n, b) => n + b.runs, 0) };
 }
 
 /** Agent cost ranking inside the range (name + cost + runs). */
@@ -68,16 +73,19 @@ export function agentRanking(agents, runs, days, now = Date.now()) {
   const rows = new Map();
   for (const run of runsInRange(runs, days, now)) {
     const row = rows.get(run.agentId) || {
-      agentId: run.agentId, name: names.get(run.agentId) || run.agentId, cost: 0, runs: 0,
+      agentId: run.agentId, name: names.get(run.agentId) || run.agentId, cost: 0, runs: 0, reported: 0,
     };
-    row.cost += finite(run.cost);
+    if (measured(run.cost)) {
+      row.cost += run.cost;
+      row.reported++;
+    }
     row.runs += 1;
     rows.set(run.agentId, row);
   }
   // Agents with a lifetime costTotal but no Run in range still show, at 0.
   for (const agent of agents || [])
     if (!rows.has(agent.id))
-      rows.set(agent.id, { agentId: agent.id, name: agent.name || agent.id, cost: 0, runs: 0 });
+      rows.set(agent.id, { agentId: agent.id, name: agent.name || agent.id, cost: 0, runs: 0, reported: 0 });
   return [...rows.values()].sort((a, b) => b.cost - a.cost || b.runs - a.runs || a.name.localeCompare(b.name));
 }
 
@@ -87,15 +95,16 @@ export function agentRanking(agents, runs, days, now = Date.now()) {
  * exceeded at >=100% (server rejects dispatch past the daily budget).
  */
 export function budgetState(usage, config) {
-  const dailySpend = finite(usage?.dailySpend);
+  const dailySpend = measured(usage?.dailySpend) ? usage.dailySpend : null;
   const budgetDaily = usage?.budgetDaily ?? config?.budgetDaily ?? null;
   const budgetPerRun = usage?.budgetPerRun ?? config?.budgetPerRun ?? null;
-  const ratio = Number.isFinite(budgetDaily) && budgetDaily > 0 ? dailySpend / budgetDaily : null;
-  return {
-    dailySpend, budgetDaily, budgetPerRun, ratio,
-    level: ratio === null ? "none" : ratio >= 1 ? "exceeded" : ratio >= 0.8 ? "warning" : "ok",
-    keyStatus: config?.keyStatus || "none",
-  };
+  const ratio = dailySpend !== null && Number.isFinite(budgetDaily) && budgetDaily > 0 ? dailySpend / budgetDaily : null;
+  const budgetKnown = usage?.budgetDaily !== undefined || config?.budgetDaily !== undefined;
+  let level = "unknown";
+  if (budgetKnown && budgetDaily === null) level = "none";
+  else if (dailySpend !== null && budgetDaily === 0) level = dailySpend > 0 ? "exceeded" : "zero-limit";
+  else if (ratio !== null) level = ratio >= 1 ? "exceeded" : ratio >= 0.8 ? "warning" : "ok";
+  return { dailySpend, budgetDaily, budgetPerRun, ratio, level, keyStatus: config?.keyStatus || "none" };
 }
 
 export const FINDING_FILTERS = Object.freeze([

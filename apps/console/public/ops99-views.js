@@ -6,6 +6,8 @@ import { escapeHtml as e } from "./model.js";
 import { icon } from "./icons.js";
 import { uiButton, uiEmpty, uiStatus } from "./ui.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
+import { workbenchScope } from "./workbench-model.js";
+import { table } from "./workbench-view-kit.js";
 import { renderActivityPage, renderRulesPage } from "./administration-views.js";
 import {
   describeActivity, describeRuleConditions, describeRuleProcessor,
@@ -57,52 +59,105 @@ function superNote(s, o) {
 
 /* ---------------- Metrics ---------------- */
 
-function budgetBar(agent, o) {
-  const usage = o.usageByAgent[agent.id];
-  const config = o.configByAgent[agent.id];
-  const b = budgetState(usage, config);
-  const pct = b.ratio === null ? 0 : Math.min(100, Math.round(b.ratio * 100));
-  const label = b.level === "none" ? `今日 ${money(b.dailySpend)} · 未设每日预算`
-    : `今日 ${money(b.dailySpend)} / ${money(b.budgetDaily)} · ${pct}%`;
-  const tone = b.level === "exceeded" ? "error" : b.level === "warning" ? "warning" : "success";
+const budgetLabels = {
+  unknown: ["预算用量未采集", "neutral"], none: ["未设预算", "neutral"],
+  "zero-limit": ["每日预算为 0", "neutral"], ok: ["预算正常", "success"],
+  warning: ["预算告警 ≥80%", "warning"], exceeded: ["预算已超支", "error"],
+};
+
+function budgetRow({ agent, config, budget: b }, asTable) {
+  const [label, tone] = budgetLabels[b.level];
+  const badge = uiStatus({ label, tone });
+  const name = e(agent.name || agent.id);
+  const spend = b.dailySpend === null ? "未采集" : money(b.dailySpend);
+  const limit = b.level === "none" ? "未设" : money(b.budgetDaily);
+  const pct = b.ratio === null ? null : Math.round(b.ratio * 100);
+  const detail = [
+    b.budgetPerRun != null && `单 Run 上限 ${money(b.budgetPerRun)}`,
+    b.keyStatus === "revoked" && "Key 已撤销，停派活",
+  ].filter(Boolean).join(" · ");
+  if (asTable) {
+    const model = [config?.provider, config?.model].filter(Boolean).join(" · ");
+    return [name, e(model || "未采集"), spend, limit, pct === null ? "—" : pct + "%",
+      badge + (detail ? `<small>${e(detail)}</small>` : ""), e(agentStatusLabel(agent.status))];
+  }
   return `<div class="o99-budget">
-    <div class="o99-rowline"><span>${e(agent.name)}</span>
-      ${uiStatus({ label: b.level === "exceeded" ? "预算已超支" : b.level === "warning" ? "预算告警 ≥80%" : b.level === "none" ? "未设预算" : "预算正常", tone: b.level === "none" ? "neutral" : tone })}</div>
-    <div class="o99-track" role="img" aria-label="${e(agent.name)} ${e(label)}"><i class="is-${b.level}" style="width:${pct}%"></i></div>
-    <small>${e(label)}${b.budgetPerRun !== null && b.budgetPerRun !== undefined ? ` · 单 Run 上限 ${money(b.budgetPerRun)}` : ""}${b.keyStatus === "revoked" ? " · Key 已撤销，停派活" : ""}</small>
+    <div class="o99-rowline"><span>${name}</span>
+      ${pct === null ? "" : `<div class="o99-track"><i class="is-${b.level}" style="width:${Math.min(100, pct)}%"></i></div><strong>${pct}%</strong>`}
+      ${badge}
+    </div>
+    <small>今日 ${spend} / ${limit}${detail ? " · " + e(detail) : ""}</small>
+  </div>`;
+}
+
+function costToolbar(s, o) {
+  return `<div class="o99-cost-tools">
+    <h2>成本与预算</h2>
+    ${chips(RANGE_DAYS, o.rangeDays, "ops99-range")}
+    <div class="o99-switch" role="group" aria-label="成本与预算视图">
+      ${[["chart", "图表"], ["table", "表格"]].map(([value, label]) =>
+        `<button type="button" id="ops99-${value}" data-action="ops99-cost-view"
+          data-value="${value}" aria-pressed="${o.costView === value}">${label}</button>`).join("")}
+    </div>
+    ${uiButton({ label: "刷新", action: "refresh", icon: "RefreshCw", loading: s.refreshing })}
+    ${uiButton({ label: "Prometheus / Grafana", action: "ops99-monitor", attrs: 'aria-controls="ops99-monitor"' })}
   </div>`;
 }
 
 export function renderMetrics99(s) {
+  // A matching timestamp may survive a refresh even when the whole window went blank.
+  const w = s.workbench;
+  if (w?.view === "metrics" && w.tab === "metrics" && w.sampleIndex !== null &&
+      w.scope === workbenchScope(s) && w.data && !w.data.points.some(([, value]) => Number.isFinite(value))) {
+    w.sampleIndex = null;
+  }
   const o = ops(s);
   const series = costSeries(o.runs, o.rangeDays);
   const ranking = agentRanking(o.agents, o.runs, o.rangeDays);
   const inRange = runsInRange(o.runs, o.rangeDays);
-  const alerts = o.agents.filter((a) =>
-    ["warning", "exceeded"].includes(budgetState(o.usageByAgent[a.id], o.configByAgent[a.id]).level));
+  const budgets = o.agents.map(agent => {
+    const config = o.configByAgent[agent.id];
+    return { agent, config, budget: budgetState(o.usageByAgent[agent.id], config) };
+  });
+  const alerts = budgets.filter(({ budget }) => ["warning", "exceeded"].includes(budget.level));
   const note = superNote(s, o);
-  const chart = series.runCount
-    ? `<div class="o99-chart" role="img" aria-label="近 ${o.rangeDays} 天每日成本">
-        ${series.buckets.map((b) => `<div class="o99-bar" title="${e(b.date)} · 成本 ${money(b.cost)} · ${b.runs} 个 Run">
-          <i style="height:${series.max ? Math.max(2, Math.round((b.cost / series.max) * 100)) : 2}%"></i>
+  const ready = s.mode === "live" && o.superState === "ready";
+  const budgetsKnown = budgets.every(({ budget }) => budget.level !== "unknown");
+  const cost = row => row.runs && !row.reported ? "未采集" : money(row.cost);
+  const chart = series.reported
+    ? `<div class="o99-chart" tabindex="0" role="group" aria-label="近 ${o.rangeDays} 天每日成本">
+        ${series.buckets.map((b) => `<div class="o99-bar" title="${e(b.date)} · 账本成本 ${cost(b)} · ${b.reported}/${b.runs} 条含成本">
+          <b>${cost(b)}</b>
+          <i style="height:${series.max ? Math.round((b.cost / series.max) * 100) : 0}%"></i>
           <small>${e(b.date.slice(5))}</small></div>`).join("")}</div>
-       <p class="ui-section-note">成本为 Run 自报 cost 按创建日汇总；无 Run 的日子为 0，不插值。单位与预算配置一致。</p>`
-    : empty("该范围内暂无 Run 成本", "Agent 执行并上报 cost 后显示。");
-  return `<div class="o99-page">
-    ${card("完整性能监控", "Activity", renderWorkbenchPage(s))}
+       <p class="ui-section-note">按北京时间的创建日汇总 Run 账本中的成本。无 Run 的日期为 0。</p>`
+    : empty("该范围内暂无 Run 成本", "账本含成本字段时显示。");
+  const asTable = o.costView === "table";
+  const budgetContent = note || (!budgets.length ? empty("暂无 Agent", "接入 Agent 并配置预算后显示预算条。")
+    : asTable ? table(["Agent", "当前模型", "今日成本", "每日预算", "用量", "预算状态", "Agent 状态"],
+      budgets.map(row => budgetRow(row, true)), true)
+    : budgets.map(row => budgetRow(row, false)).join(""));
+  const budgetPanel = card("各 Agent 预算用量 · 今日 UTC", "ShieldCheck", budgetContent,
+    uiButton({ label: "调整预算", action: "navigate", attrs: 'data-view="engines"' }));
+  return `<div class="o99-page o99-metrics">
+    ${costToolbar(s, o)}
+    ${asTable ? budgetPanel : `<div class="o99-cost-grid">
+      ${card("每日成本趋势", "Activity", note || chart)}
+      ${budgetPanel}
+    </div>`}
     ${kpis([
-      ["范围成本", money(series.total), `近 ${o.rangeDays} 天 · ${series.runCount} 个 Run`],
-      ["Agent", String(o.agents.length), `${o.agents.filter((a) => a.status !== "offline").length} 个在线`],
-      ["预算告警", String(alerts.length), alerts.length ? alerts.map((a) => a.name).join("、") : "无 ≥80% 预算"],
-      ["进行中 Run", String(inRange.filter((r) => ["queued", "dispatched", "running", "waiting_approval"].includes(r.status)).length), "范围内"],
+      ["范围成本", ready && (!series.runCount || series.reported) ? money(series.total) : "未采集", ready ? `近 ${o.rangeDays} 天 · ${series.reported}/${series.runCount} 条含成本` : "等待用量数据"],
+      ["Agent", ready ? String(o.agents.length) : "未采集", ready ? `${o.agents.filter((a) => a.status !== "offline").length} 个在线` : ""],
+      ["预算告警", ready && budgetsKnown ? String(alerts.length) : "未采集", ready && alerts.length ? alerts.map(({ agent }) => agent.name).join("、") : ready && budgetsKnown ? "无 ≥80% 预算" : "预算用量未完整读取"],
+      ["进行中 Run", ready ? String(inRange.filter((r) => ["queued", "dispatched", "running", "waiting_approval"].includes(r.status)).length) : "未采集", "范围内"],
     ])}
-    ${card("成本趋势", "Activity", `${chips(RANGE_DAYS, o.rangeDays, "ops99-range")}${note || chart}`)}
-    ${card("预算", "ShieldCheck", note || (o.agents.length
-      ? o.agents.map((a) => budgetBar(a, o)).join("")
-      : empty("暂无 Agent", "接入 Agent 并配置预算后显示预算条。")))}
+    <section id="ops99-monitor" tabindex="-1" aria-labelledby="ops99-monitor-title">
+      <h2 id="ops99-monitor-title">完整性能监控</h2>
+      ${renderWorkbenchPage(s)}
+    </section>
     ${card("Agent 成本排行", "ListChecks", note || (ranking.length
       ? ranking.map((row, i) => `<div class="o99-rowline o99-rank"><span>${i + 1}. ${e(row.name)}</span>
-          <small>${row.runs} 个 Run</small><strong>${money(row.cost)}</strong></div>`).join("")
+          <small>${row.reported}/${row.runs} 条含成本</small><strong>${cost(row)}</strong></div>`).join("")
       : empty("暂无排行数据")))}
     ${mobileBar([["刷新", "refresh"], ["自愈", "navigate", 'data-view="healing"'], ["执行器", "navigate", 'data-view="engines"']])}
   </div>`;
@@ -238,7 +293,7 @@ export function renderEngines99(s, legacy) {
         const cfg = o.configByAgent[agent.id];
         const b = budgetState(o.usageByAgent[agent.id], cfg);
         return `<button type="button" class="o99-row" data-action="ops99-config-open" data-id="${e(agent.id)}">
-          <span class="o99-row-name">${e(agent.name)}<small>${cfg ? `${e(cfg.provider || "")} / ${e(cfg.model || "")} · Key ${e(cfg.keyMasked || b.keyStatus)}` : "未配置模型"} · 今日 ${money(b.dailySpend)}${b.budgetDaily ? ` / ${money(b.budgetDaily)}` : ""}</small></span>
+          <span class="o99-row-name">${e(agent.name)}<small>${cfg ? `${e(cfg.provider || "")} / ${e(cfg.model || "")} · Key ${e(cfg.keyMasked || b.keyStatus)}` : "未配置模型"} · 今日 ${money(b.dailySpend)}${b.budgetDaily !== null ? ` / ${money(b.budgetDaily)}` : ""}</small></span>
           ${uiStatus({ label: agentStatusLabel(agent.status), tone: agent.status === "offline" ? "neutral" : "success" })}
         </button>`;
       }).join("") : empty("暂无 Agent", "接入 Agent 后配置模型与 Key。")))}

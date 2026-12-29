@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
-import { createJsonReader } from "./bounded-json.mjs";
+import { createJsonReader, upstreamError } from "./bounded-json.mjs";
 import {
   githubWorkspace,
   isGithubWorkspaceRepo,
@@ -74,6 +74,24 @@ function githubPageRows(data) {
     fail(502, "UPSTREAM_FORMAT", "GitHub 返回的记录数超出当前页范围。");
   return rows;
 }
+function matchesIssue(x, repo, base) {
+  const matches = (value, expected) =>
+    value === undefined ||
+    (typeof value === "string" && value.toLowerCase() === expected.toLowerCase());
+  return !x.pull_request &&
+    matches(x.repository?.full_name, repo) &&
+    matches(x.repository_url, base) &&
+    matches(x.url, `${base}/issues/${x.number}`) &&
+    matches(x.html_url, `https://github.com/${repo}/issues/${x.number}`);
+}
+function milestoneDueAt(value) {
+  if (typeof value !== "string" ||
+      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value))
+    return null;
+  // Date rolls impossible days into the next month. Check before applying the offset.
+  const day = value.slice(0, 10);
+  return new Date(day).toJSON()?.startsWith(day) ? new Date(value).toJSON() : null;
+}
 export function createWorkbenchConnectors({
   env = process.env,
   fetchImpl = globalThis.fetch,
@@ -109,7 +127,7 @@ export function createWorkbenchConnectors({
     observedAt: new Date(clock()).toISOString(),
     ...data,
   });
-  function github(snapshot, maxTimeoutMs) {
+  function github(snapshot, maxTimeoutMs, request = fetchImpl) {
     if (env.HUB_GITHUB_READ_ENABLED !== "1") unavailable();
     const repo = snapshot.project.repo;
     if (!isGithubWorkspaceRepo(repo)) invalid();
@@ -122,7 +140,7 @@ export function createWorkbenchConnectors({
     const reader = createJsonReader({
       origin: "https://api.github.com",
       headers,
-      fetchImpl,
+      fetchImpl: request,
       maxBytes: githubMaxBytes,
       maxTimeoutMs,
       classifyHttpStatus: (status) => [401, 403, 404, 429].includes(status),
@@ -130,6 +148,7 @@ export function createWorkbenchConnectors({
     let quota = null,
       rateError;
     return {
+      repo,
       base: "https://api.github.com/repos/" + repo,
       close: reader.close,
       async get(url, options) {
@@ -200,9 +219,10 @@ export function createWorkbenchConnectors({
       state = p.get("state") || "open";
     if (!["all", "open", "closed"].includes(state)) invalid();
     const issues = kind === "issue";
-    const { base, get, close, describe } = github(
+    const { repo, base, get, close, describe } = github(
       snapshot,
       issues ? githubWorkspace.issueListReadTimeoutMs : undefined,
+      issues ? fetchIssue : fetchImpl,
     );
     try {
       const url = endpoint(base, kind === "pr" ? "/pulls" : "/issues");
@@ -221,6 +241,8 @@ export function createWorkbenchConnectors({
       if (notModified) return describe(cached.value);
       // GitHub issues pages include PRs. Do not claim filtered totals.
       const rows = githubPageRows(data);
+      if (issues && rows.some(row => !row?.pull_request && (!row || !matchesIssue(row, repo, base))))
+        fail(502, "UPSTREAM_FORMAT", "GitHub 需求与当前仓库不一致。");
       const value = {
         page,
         pageSize: githubWorkspace.pageSize,
@@ -270,10 +292,10 @@ export function createWorkbenchConnectors({
   }
   async function issueSource(snapshot, number) {
     number = pos(number);
-    const { base, get, close } = github(snapshot);
+    const { repo, base, get, close } = github(snapshot, undefined, fetchIssue);
     try {
       const { data } = await get(endpoint(base, "/issues/" + number));
-      if (data?.number !== number || data.pull_request)
+      if (data?.number !== number || !matchesIssue(data, repo, base))
         fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求。");
       if (
         typeof data.title !== "string" ||
@@ -285,10 +307,22 @@ export function createWorkbenchConnectors({
       close();
     }
   }
-  async function issue(snapshot, number, page = 1, kind = "issue") {
-    number = pos(number);
+  async function fetchIssue(url, options) {
+    const response = await fetchImpl(url, options);
+    if (response.ok && response.url && response.url !== url) {
+      void response.body?.cancel().catch(() => {});
+      throw upstreamError();
+    }
+    return response;
+  }
+  async function issue(snapshot, number, page = 1, kind = "issue", maxNumber) {
+    number = pos(number, maxNumber);
     page = pos(page, githubWorkspace.maxPage);
-    const { base, get, close, describe } = github(snapshot);
+    const { repo, base, get, close, describe } = github(
+      snapshot,
+      undefined,
+      kind === "issue" ? fetchIssue : fetchImpl,
+    );
     const pageSize = githubWorkspace.pageSize;
     // Only use Link as a coverage hint. Requests always use local paths.
     const firstPage = async (path) => {
@@ -314,7 +348,7 @@ export function createWorkbenchConnectors({
       const { data: x } = await get(
         endpoint(base, (kind === "pr" ? "/pulls/" : "/issues/") + number),
       );
-      if (x?.number !== number || (kind === "issue" && x.pull_request))
+      if (x?.number !== number || (kind === "issue" && !matchesIssue(x, repo, base)))
         fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求或 PR。");
       if (
         typeof x.title !== "string" ||
@@ -352,7 +386,14 @@ export function createWorkbenchConnectors({
             }
           : {}),
       };
-      if (kind === "pr") {
+      if (kind === "issue") {
+        item.assignees = (Array.isArray(x.assignees) ? x.assignees : [])
+          .slice(0, 40)
+          .map((a) => clean(a?.login, 100).trim())
+          .filter(Boolean);
+        item.labels = item.labels.filter((label) => label.trim());
+        item.milestoneDueAt = milestoneDueAt(x.milestone?.due_on);
+      } else if (kind === "pr") {
         const reviews = await optional(async () => {
           const { rows, hasMore } = await firstPage(`/pulls/${number}/reviews`);
           return {
@@ -777,6 +818,7 @@ export function createWorkbenchConnectors({
           p.get("number"),
           p.get("page") || 1,
           kind === "github-pr" ? "pr" : "issue",
+          kind === "github-issue" ? Number.MAX_SAFE_INTEGER : undefined,
         );
       if (kind === "zentao") return zentao(p);
       if (["metrics", "alerts", "panels", "alert-rules"].includes(kind))

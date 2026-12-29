@@ -54,6 +54,11 @@ function render(tasks, state = {}) {
 }
 
 const count = (html, pattern) => [...html.matchAll(pattern)].length;
+function traceInspector(html) {
+  const inspectors = html.match(/<aside class="trace-inspector"[^>]*>[\s\S]*?<\/aside>/g);
+  assert.equal(inspectors?.length, 1, "expected one complete trace inspector");
+  return inspectors[0];
+}
 const spanButtons = (html) =>
   [...html.matchAll(/<button[^>]*data-action="trace-span"[^>]*>/g)].map(
     ([tag]) => tag,
@@ -64,7 +69,7 @@ test("the full trace route renders recent run records and one timeline mark per 
   const entry = task();
   const other = task("d31cea02-run-2", []);
   const html = render([entry, other]);
-  assert.equal(pages.trace.title, "全链路");
+  assert.equal(pages.trace.title, "链路追踪");
   assert.ok(
     html.includes('class="trace-page"'),
     "expected the dedicated 全链路 page",
@@ -191,7 +196,7 @@ test("selecting a span opens the inspector with the exact event from that attemp
   );
   assert.equal(selected.length, 1);
   assert.ok(selected[0].includes(`data-id="${ids[1]}"`));
-  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  const inspector = traceInspector(html);
   assert.ok(inspector.includes("模型调用"));
   assert.ok(inspector.includes("起始偏移"));
   assert.match(inspector, /<dd[^>]*>2s<\/dd>/);
@@ -236,7 +241,7 @@ test("the model inspector binds usage and process samples to the selected attemp
     }),
   ]);
   const html = render([entry], { traceSpan: "current:model:4" });
-  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  const inspector = traceInspector(html);
   assert.match(inspector, /输入 Token<\/dt><dd[^>]*>589/);
   assert.match(inspector, /缓存 Token<\/dt><dd[^>]*>0/);
   assert.match(inspector, /合计 Token<\/dt><dd[^>]*>665/);
@@ -256,9 +261,11 @@ test("a single Worker sample is a point and a missing metric is not drawn as zer
     }),
   ]);
   const html = render([entry], { traceSpan: "one:worker-resource:1" });
-  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  const inspector = traceInspector(html);
   assert.match(inspector, /RSS 内存.*1 个采样点/);
-  assert.equal(count(inspector, /<circle\b/g), 2); // one dot + one hit target
+  assert.equal(count(inspector, /<circle\b/g), 2);
+  assert.equal(count(inspector, /<circle class="trace-resource-dot"/g), 1);
+  assert.equal(count(inspector, /<circle class="trace-resource-point"/g), 1);
   assert.match(inspector, /cx="120(\.0)?" cy="24(\.0)?"/);
   assert.doesNotMatch(inspector, /<polyline\b|NaN|Infinity|0 ms/);
 });
@@ -277,7 +284,7 @@ test("model usage aggregation ignores missing fields across multiple calls in on
     }),
   ]);
   const html = render([entry], { traceSpan: "mixed:model:1" });
-  const inspector = html.slice(html.indexOf('class="trace-inspector"'));
+  const inspector = traceInspector(html);
   assert.match(inspector, /本次尝试 2 次调用累计/);
   assert.match(inspector, /输入 Token<\/dt><dd[^>]*>12/);
   assert.match(inspector, /合计 Token<\/dt><dd[^>]*>20/);

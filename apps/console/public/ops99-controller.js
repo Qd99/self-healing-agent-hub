@@ -9,8 +9,11 @@ import { createWorkspaceContext } from "./workspace97-controller.js";
 export function createOps99Controller(options) {
   const { state, api, render, toast } = options;
   const namespace = (s) => s.snapshot?.monitoring?.namespaces?.[0];
-  const { reset, get, isCurrent, handleError, watch } =
-    createWorkspaceContext(options, "ops99", initialOps99State, namespace);
+  const { reset, get, isCurrent, handleError, watch } = createWorkspaceContext(options, "ops99", () => {
+    const o = initialOps99State();
+    if (state.consoleRoute?.view === "metrics") o.rangeDays = state.consoleRoute.costDays;
+    return o;
+  }, namespace);
   let configRequest = 0;
 
   async function loadSuper(o) {
@@ -27,8 +30,8 @@ export function createOps99Controller(options) {
         watch(o, api.superagentUsage(agent.id)), watch(o, api.superagentModelConfig(agent.id)),
       ]);
       if (!isCurrent(o) || previous !== o.configByAgent[agent.id]) return;
-      if (usage.status === "fulfilled") o.usageByAgent[agent.id] = usage.value.usage;
-      if (config.status === "fulfilled") o.configByAgent[agent.id] = config.value.config;
+      o.usageByAgent[agent.id] = usage.status === "fulfilled" ? usage.value.usage : null;
+      o.configByAgent[agent.id] = config.status === "fulfilled" ? config.value.config : null;
     }));
   }
 
@@ -146,7 +149,13 @@ export function createOps99Controller(options) {
     const id = button.dataset.id || "";
     const value = button.dataset.value || "";
     if (action === "ops99-range") o.rangeDays = [1, 7, 30].includes(Number(value)) ? Number(value) : 7;
-    else if (action === "ops99-finding-filter") o.findingFilter = value || "all";
+    else if (action === "ops99-cost-view" && ["chart", "table"].includes(value)) o.costView = value;
+    else if (action === "ops99-monitor") {
+      const panel = document.getElementById("ops99-monitor");
+      panel.focus({ preventScroll: true });
+      panel.scrollIntoView({ block: "start" });
+      return true;
+    } else if (action === "ops99-finding-filter") o.findingFilter = value || "all";
     else if (action === "ops99-finding") { o.findingId = id; o.dispatchNote = ""; }
     else if (action === "ops99-finding-close") o.findingId = "";
     else if (action === "ops99-actor") o.actor = value || "all";
