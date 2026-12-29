@@ -2,8 +2,9 @@
 // Everything derives from the existing snapshot and agent/run summaries.
 import { getDashboardAnalytics } from "./analytics-model.js";
 import { filterTasks } from "./model.js";
-import { projectTasks } from "./task-model.js";
+import { projectTasks, taskCost } from "./task-model.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
+import { projectScope } from "./v20/shared/project-scope.js";
 import { getApprovalFlow } from "./approvals.js";
 
 // refreshWorkspace renders before sync. Keep ownership out of the view data and DOM.
@@ -43,20 +44,25 @@ export const displayStatus = (item) =>
 
 const tasksOf = (snapshot) => (Array.isArray(snapshot?.tasks) ? snapshot.tasks : []);
 const measured = (v) => Number.isFinite(v) && v >= 0;
-const taskCost = (item) => item.result?.cost ?? item.cost;
-function costReadings(rows, select) {
-  const values = rows.map(select).filter(measured);
-  const amount = values.length
+function costAmount(values) {
+  return values.length
     ? values.reduce((sum, n) => sum + n, 0).toLocaleString("zh-CN", { maximumFractionDigits: 6 })
     : "未采集";
-  return { amount, reported: values.length, total: rows.length };
 }
-function summedCost(rows, select) {
-  const { amount, reported, total } = costReadings(rows, select);
+// Agent and Run balances start at zero, even before a cost is reported.
+function ledgerCost(rows, select) {
+  const values = rows.map(select).filter(measured);
+  if (!values.length) return "未采集";
+  return `${costAmount(values)}（${values.length < rows.length ? "部分" : ""}账面值）`;
+}
+function taskCostReadings(tasks) {
+  const values = tasks.map(taskCost).filter(measured);
+  return { amount: costAmount(values), reported: values.length, total: tasks.length };
+}
+export function reportedTaskCost(tasks) {
+  const { amount, reported, total } = taskCostReadings(tasks);
   return reported ? `${amount}（已上报 ${reported}/${total}）` : amount;
 }
-
-export const reportedTaskCost = tasks => summedCost(tasks, taskCost);
 
 export const isBlocked = (item) =>
   item?.status?.status === "failed" || item?.reconciliation?.status === "required";
@@ -85,10 +91,21 @@ export function approvalHistory(snapshot, limit = 8) {
   return rows.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0)).slice(0, limit);
 }
 
+function hasEnabledTrigger(triggers) {
+  return triggers?.manual?.enabled === true || triggers?.webhooks?.enabled === true ||
+    ["healthCheck", "qualityScan", "dependencyAudit"].some(name => triggers?.cron?.[name]?.enabled === true);
+}
+
 /** Six-ring signal completeness from snapshot evidence (not a server score). */
 export function sixRings(snapshot) {
   const tasks = tasksOf(snapshot);
   const any = (fn) => tasks.some(fn);
+  const scope = projectScope(snapshot?.project);
+  const boundPr = scope && any(item => {
+    const pr = item.result?.changes?.pr;
+    return Number.isSafeInteger(pr) && pr > 0 && item.deliveryBinding?.projectScope === scope &&
+      item.task?.payload?.repo === snapshot.project.repo;
+  });
   const ring = (name, checks) => ({
     name,
     score: Math.round((checks.filter(Boolean).length / checks.length) * 100),
@@ -101,12 +118,11 @@ export function sixRings(snapshot) {
       (snapshot?.rules || []).length > 0, any((t) => t.diff?.length)]),
     ring("测试", [(snapshot?.safety?.requiredChecks || []).length > 0,
       any((t) => t.evidence || t.result?.evidence), any((t) => t.status?.status === "completed")]),
-    ring("上线", [Boolean(snapshot?.capabilities?.approve),
-      any((t) => t.deliveryBinding || t.result?.changes?.pr), any((t) => t.approvalFlow)]),
+    ring("上线", [Boolean(snapshot?.capabilities?.approve), boundPr, any((t) => t.approvalFlow)]),
     ring("修复", [any((t) => t.trace?.length), any((t) => t.approvalFlow),
       any((t) => t.status?.status === "completed")]),
     ring("监控", [(snapshot?.monitoring?.namespaces || []).length > 0,
-      (snapshot?.activity || []).length > 0, (snapshot?.triggers || []).length > 0]),
+      (snapshot?.activity || []).length > 0, hasEnabledTrigger(snapshot?.triggers)]),
   ];
 }
 
@@ -114,8 +130,8 @@ export function costSummary(snapshot, collab) {
   const agents = collab?.loaded ? collab.agents || [] : [];
   const runs = collab?.loaded ? collab.runs || [] : [];
   return {
-    agentCost: summedCost(agents, agent => agent.costTotal),
-    runCost: summedCost(runs, run => run.cost),
+    agentCost: ledgerCost(agents, agent => agent.costTotal),
+    runCost: ledgerCost(runs, run => run.cost),
     taskCost: reportedTaskCost(projectTasks(snapshot)),
     blockedRuns: collab?.loaded ? runs.filter(run => run.status === "blocked").length : null,
     waitingRuns: collab?.loaded ? runs.filter(run => run.status === "waiting_approval").length : null,
@@ -244,7 +260,7 @@ export function overviewStats(snapshot, collab, now = Date.now(), period = 7) {
   return {
     worker: workerSummary(report.tasks, Number.isFinite(captured) ? Math.min(captured, now) : now),
     decision: decisionSummary(scoped, collab),
-    today: costReadings(filterTasks(report.tasks, { days: 1, now }), taskCost),
+    today: taskCostReadings(filterTasks(report.tasks, { days: 1, now })),
     queue: priorityQueue(scoped),
     activity: recentActivity(scoped, 10),
     days: report.daily.map(day => ({

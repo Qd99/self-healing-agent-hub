@@ -225,7 +225,7 @@ function fitFlowCanvas(canvas) {
 }
 
 let panelOwner = null;
-function render() {
+function render(manualRefresh = false) {
   if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
@@ -290,6 +290,7 @@ function render() {
   }
   if (restoreThread) restoreThread();
   taskController.afterRender();
+  workspace97Controller.syncIssues(app, manualRefresh);
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
   const sidebar = document.querySelector(".sidebar"),
@@ -317,6 +318,17 @@ function render() {
   if (state.view === "jenkins" && state.jenkinsWorkspace?.following) {
     const output = document.getElementById("jenkins-log-output");
     if (output) output.scrollTop = output.scrollHeight;
+  }
+  if (mobileViewport.matches) {
+    const selected = ':is(.r98-chips, .o99-chips, .k100-chips) > [aria-pressed="true"]';
+    for (const chip of app.querySelectorAll(selected)) {
+      const row = chip.parentElement;
+      if (row.scrollWidth <= row.clientWidth) continue;
+      const bounds = row.getBoundingClientRect();
+      const item = chip.getBoundingClientRect();
+      if (item.left < bounds.left) row.scrollLeft += Math.floor(item.left - bounds.left);
+      if (item.right > bounds.right) row.scrollLeft += Math.ceil(item.right - bounds.right);
+    }
   }
   if (focusId && !active?.isConnected) {
     const replacement = document.getElementById(focusId) ?? (
@@ -418,7 +430,7 @@ function refreshCreate() {
   if (createDialog.open) createDialog.innerHTML = renderCreate(state);
 }
 function refreshWorkspace({ manualRefresh = false } = {}) {
-  render();
+  render(manualRefresh);
   refreshDetail();
   refreshCreate();
   void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);

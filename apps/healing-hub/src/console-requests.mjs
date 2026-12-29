@@ -1,10 +1,38 @@
+import { isGithubWorkspaceRepo } from "../../../packages/contract/src/validate.mjs";
+import { projectOf } from "./workbench-records.mjs";
 import {
   commandFingerprint,
   copy,
+  exactFields,
   fail,
+  integer,
+  invalid,
   object,
   text,
 } from "./console-domain.mjs";
+
+export function triggerIssueNumber(input, project) {
+  if (!Object.hasOwn(input, "issueBinding")) return;
+  const binding = input.issueBinding;
+  exactFields(binding, ["projectId", "repo", "number"]);
+  if (
+    binding.projectId !== project.id ||
+    binding.repo !== project.repo ||
+    !isGithubWorkspaceRepo(binding.repo) ||
+    integer(binding.number) < 1
+  )
+    invalid();
+  return binding.number;
+}
+
+export function retryReplayKey(state, project, action, items) {
+  if (action !== "retry") return;
+  const ids = new Set(items.map((item) => item.id));
+  const bound = state.tasks.some(
+    ({ task }) => ids.has(task.id) && task.payload.context.issueNumber !== undefined,
+  );
+  if (bound) return projectOf(project);
+}
 
 export function previousRequest(state, id, identity) {
   return state.requests.find(

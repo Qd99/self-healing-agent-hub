@@ -3,12 +3,15 @@ import { renderWorkspaceExecutionInline, renderWorkspacePager, renderWorkspaceTa
 import { icon } from "./icons.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { uiButton, uiEmpty, uiStatus } from "./ui.js";
+import { taskTypes as typeNames } from "./v20/api/contract.generated.js";
+import { taskIssuePlan } from "./task-issue.js";
 import { priorityLabel } from "./workspace97-model.js";
 import {
   DEFAULT_TASK_FILTERS,
   TASK_SORTS,
   TASK_VIEWS,
   taskCost,
+  durationMs,
   getTaskDisplayStatus,
   getTaskFilterOptions,
   getTaskList,
@@ -25,19 +28,6 @@ const statusNames = {
   completed: "已完成",
   cancelled: "已取消",
   skipped: "已跳过",
-};
-const typeNames = {
-  "lint-error": "Lint 错误",
-  "format-error": "代码格式",
-  "type-error": "类型错误",
-  "unit-test-failure": "单元测试",
-  "e2e-test-failure": "端到端测试",
-  "architecture-violation": "架构检查",
-  "security-issue": "安全检查",
-  "ci-failure": "CI 失败",
-  "doc-outdated": "文档同步",
-  "dependency-issue": "依赖检查",
-  "performance-regression": "性能回归",
 };
 const typeIcons = {
   "lint-error": "Wrench",
@@ -274,16 +264,8 @@ function renderStatus(entry) {
 function renderDuration(entry) {
   if (safeStatus(entry) === "running")
     return `<span class="tl-running-duration">进行中</span>`;
-  let duration = entry.result?.timings?.durationMs;
-  if (
-    duration == null &&
-    entry.status?.startedAt &&
-    entry.status?.completedAt
-  ) {
-    duration =
-      Date.parse(entry.status.completedAt) - Date.parse(entry.status.startedAt);
-  }
-  return `<span class="tl-duration-value">${e(formatDuration(duration))}</span>`;
+  const duration = durationMs(entry);
+  return `<span class="tl-duration-value">${duration == null ? "未设置" : formatDuration(duration)}</span>`;
 }
 
 function renderCreated(value) {
@@ -341,7 +323,8 @@ function renderTaskRow(entry, state, index, list, selected, columns) {
     .filter(Boolean)
     .join(" · ");
   return `<tr class="tl-task-row ${isSelected ? "is-selected" : ""} ${state.taskRowMenu === id ? "has-open-menu" : ""}" data-task-id="${e(id)}"><td class="tl-col-check"><input class="tl-checkbox" type="checkbox" ${taskAction("task-select", id)} aria-label="选择任务 ${e(id)}：${e(entry.title)}" ${isSelected ? "checked" : ""}></td><td class="tl-col-task"><div class="tl-task-cell"><span class="tl-task-icon" aria-hidden="true">${icon(typeIcons[type] || "ListChecks", 16)}</span><div class="tl-task-copy"><button type="button" class="tl-task-title" ${taskAction("open-task", id)} title="${e(entry.title)}
-${e(context)}"><span class="tl-task-title-text">${e(entry.title)}</span>${icon("ArrowUpRight", 13)}</button><div class="tl-task-meta" title="${e(context)}"><span class="tl-task-id">${e(id)}</span><span class="tl-meta-dot" aria-hidden="true">·</span><span class="tl-task-type">${e(typeNames[type] || type)}</span>${elevated ? `<span class="tl-priority tl-priority-${priority}" role="img" aria-label="${e(priorityLabel)}" title="${e(priorityLabel)}">${icon("ArrowUp", 10)}</span>` : ""}</div>${isV20(state) ? renderWorkspaceExecutionInline(entry, state) : ""}</div></div></td><td class="tl-col-status">${renderStatus(entry)}${isV20(state) ? renderWorkspaceTaskProgress(entry, state) : ""}</td>${columns.engine ? `<td class="tl-col-engine"><span class="tl-engine">${e(engineName(entry.engineId))}</span></td>` : ""}${columns.duration ? `<td class="tl-col-duration">${renderDuration(entry)}</td>` : ""}${columns.created ? `<td class="tl-col-created">${renderCreated(entry.task.metadata?.createdAt)}</td>` : ""}<td class="tl-col-actions">${renderRowMenu(entry, state, index, selected.size, index >= list.items.length - 2)}</td></tr>`;
+${e(context)}"><span class="tl-task-title-text">${e(entry.title)}</span>${icon("ArrowUpRight", 13)}</button><div class="tl-task-meta" title="${e(context)}"><span class="tl-task-id">${e(id)}</span><span class="tl-meta-dot" aria-hidden="true">·</span><span class="tl-task-type">${e(typeNames[type] || type)}</span>${elevated ? `<span class="tl-priority tl-priority-${priority}" role="img" aria-label="${e(priorityLabel)}" title="${e(priorityLabel)}">${icon("ArrowUp", 10)}</span>` : ""}</div>${isV20(state) ? renderWorkspaceExecutionInline(entry, state) : ""}
+  ${taskIssuePlan(state, entry)}</div></div></td><td class="tl-col-status">${renderStatus(entry)}${isV20(state) ? renderWorkspaceTaskProgress(entry, state) : ""}</td>${columns.engine ? `<td class="tl-col-engine"><span class="tl-engine">${e(engineName(entry.engineId))}</span></td>` : ""}${columns.duration ? `<td class="tl-col-duration">${renderDuration(entry)}</td>` : ""}${columns.created ? `<td class="tl-col-created">${renderCreated(entry.task.metadata?.createdAt)}</td>` : ""}<td class="tl-col-actions">${renderRowMenu(entry, state, index, selected.size, index >= list.items.length - 2)}</td></tr>`;
 }
 
 function renderTable(state, list, ids, columns) {
@@ -355,7 +338,7 @@ function renderTable(state, list, ids, columns) {
   const createdSort = ["created-desc", "created-asc"].includes(
     state.taskSort || "created-desc",
   );
-  return `<div class="tl-table-region"><table class="ui-table tl-table" aria-label="任务列表"><colgroup><col class="tl-col-check"><col class="tl-col-task"><col class="tl-col-status">${columns.engine ? '<col class="tl-col-engine">' : ""}${columns.duration ? '<col class="tl-col-duration">' : ""}${columns.created ? '<col class="tl-col-created">' : ""}<col class="tl-col-actions"></colgroup><thead><tr><th scope="col" class="tl-col-check"><input type="checkbox" id="task-select-page" class="tl-checkbox" ${action("task-select-page")} data-indeterminate="${mixed}" aria-checked="${mixed ? "mixed" : allOnPage}" aria-label="选择当前页的 ${list.items.length} 项任务" ${allOnPage ? "checked" : ""}></th><th scope="col" class="tl-col-task">任务</th><th scope="col" class="tl-col-status">状态</th>${columns.engine ? '<th scope="col" class="tl-col-engine">执行引擎</th>' : ""}${columns.duration ? '<th scope="col" class="tl-col-duration">耗时</th>' : ""}${columns.created ? `<th scope="col" class="tl-col-created" aria-sort="${createdSort ? (ascending ? "ascending" : "descending") : "none"}"><button type="button" class="tl-sort-heading ${createdSort ? "is-active" : ""}" ${action("task-sort", `data-sort="${ascending ? "created-desc" : "created-asc"}"`)} aria-label="按创建时间${ascending ? "从新到旧" : "从旧到新"}排序">创建时间<span class="${ascending ? "" : "tl-sort-down"}">${icon("ArrowUp", 12)}</span></button></th>` : ""}<th scope="col" class="tl-col-actions"><span class="sr-only">操作</span></th></tr></thead><tbody>${list.items.map((entry, index) => renderTaskRow(entry, state, index, list, selected, columns)).join("")}</tbody></table></div>`;
+  return `<div class="tl-table-region"><table class="ui-table tl-table" aria-label="任务列表"><colgroup><col class="tl-col-check"><col class="tl-col-task"><col class="tl-col-status">${columns.engine ? '<col class="tl-col-engine">' : ""}${columns.duration ? '<col class="tl-col-duration">' : ""}${columns.created ? '<col class="tl-col-created">' : ""}<col class="tl-col-actions"></colgroup><thead><tr><th scope="col" class="tl-col-check"><input type="checkbox" id="task-select-page" class="tl-checkbox" ${action("task-select-page")} data-indeterminate="${mixed}" aria-checked="${mixed ? "mixed" : allOnPage}" aria-label="选择当前页的 ${list.items.length} 项任务" ${allOnPage ? "checked" : ""}></th><th scope="col" class="tl-col-task">任务</th><th scope="col" class="tl-col-status">状态</th>${columns.engine ? '<th scope="col" class="tl-col-engine">执行引擎</th>' : ""}${columns.duration ? '<th scope="col" class="tl-col-duration">实际耗时</th>' : ""}${columns.created ? `<th scope="col" class="tl-col-created" aria-sort="${createdSort ? (ascending ? "ascending" : "descending") : "none"}"><button type="button" class="tl-sort-heading ${createdSort ? "is-active" : ""}" ${action("task-sort", `data-sort="${ascending ? "created-desc" : "created-asc"}"`)} aria-label="按创建时间${ascending ? "从新到旧" : "从旧到新"}排序">创建时间<span class="${ascending ? "" : "tl-sort-down"}">${icon("ArrowUp", 12)}</span></button></th>` : ""}<th scope="col" class="tl-col-actions"><span class="sr-only">操作</span></th></tr></thead><tbody>${list.items.map((entry, index) => renderTaskRow(entry, state, index, list, selected, columns)).join("")}</tbody></table></div>`;
 }
 
 function renderEmpty(state, hasTasks) {
@@ -453,7 +436,7 @@ function taskLinks(item) {
   </span>`;
 }
 
-function taskFields(item, status) {
+function taskFields(state, item, status) {
   const { priority, type, metadata } = item.task;
   const cost = taskCost(item);
   const worker = item.execution?.workerId;
@@ -462,6 +445,7 @@ function taskFields(item, status) {
     ...(status ? [["状态", `<span class="tp-state">${status}</span>`]] : []),
     ["优先级", `<span class="tp-priority" data-level="${e(priority)}"><i></i><i></i><i></i></span> ${e(priorityLabel(priority))}`],
     ["类型", `<span class="tp-tag">${e(typeNames[type] || type || "未上报")}</span>`],
+    ["实际耗时", taskInterval(item, workspaceExecution(item, state)).text],
     ["成本", cost === null ? "未采集" : String(cost)],
     ["引擎", e(item.engineId || "未分配")],
     ["创建时间", renderCreated(metadata.createdAt)],
@@ -484,16 +468,18 @@ function groupedPage(state, items, selected, board) {
         <h3>${heading}</h3>
         ${members.map(item => `<article class="tp-tile">
           <div class="tp-identity">${taskIdentity(item, selected)}</div>
-          <div class="tp-meta">${taskFields(item).map(([name, value]) =>
+          ${taskIssuePlan(state, item)}
+          <div class="tp-meta">${taskFields(state, item).map(([name, value]) =>
             `<span>${name} ${value}</span>`).join("")}</div>
           ${taskLinks(item)}
         </article>`).join("")}
       </section>`;
     }
     const open = !state.taskCollapsedGroups?.has(key);
-    const fields = open && members.map(item => taskFields(item, label));
+    const fields = open && members.map(item => taskFields(state, item, label));
     const rows = open && members.map((item, index) => `<tr data-status="${key}">
-      <td><div class="tp-identity">${taskIdentity(item, selected)}</div></td>
+      <td><div class="tp-identity">${taskIdentity(item, selected)}</div>
+        ${taskIssuePlan(state, item)}</td>
       ${fields[index].map(([name, value]) =>
         `<td data-label="${name}"><span>${value}</span></td>`).join("")}
       <td>${taskLinks(item)}</td></tr>`);
@@ -526,7 +512,10 @@ function taskInterval(item, execution) {
     ? item.result?.timings : null;
   const from = result ? result.startedAt : startedAt;
   const to = result ? result.completedAt : ongoing ? execution.observedAt : completedAt;
-  if (from == null || to == null) return { text: "起止未上报" };
+  if (from == null || to == null) {
+    const elapsed = item.status?.status === "running" ? null : durationMs(item);
+    return { text: elapsed == null ? "未设置（起止未上报）" : formatDuration(elapsed) };
+  }
   const start = typeof from === "string" ? Date.parse(from) : NaN;
   const end = typeof to === "string" ? Date.parse(to) : NaN;
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
@@ -557,8 +546,9 @@ function renderTaskWaterfall(state, items, selected) {
     return `<div class="tp-line" data-status="${e(getTaskDisplayStatus(item))}">
       <div class="tp-identity">${taskIdentity(item, selected)}</div>
       <div class="tp-track">${bar}</div>
-      <div class="tp-span">${e(status)} · ${text}${progress == null ? "" : " · " + progress + "%"}</div>
+      <div class="tp-span">${e(status)} · 实际耗时 ${text}${progress == null ? "" : " · " + progress + "%"}</div>
       ${taskLinks(item)}
+      ${taskIssuePlan(state, item)}
     </div>`;
   });
   return `<section class="tp-waterfall tp-frame" aria-label="任务瀑布">
