@@ -1,3 +1,5 @@
+import { expandedWidth, railWidth } from "../apps/console/public/navigation.js";
+import { createWorkspace97Controller } from "../apps/console/public/workspace97-controller.js";
 import { getApprovalFlow } from "../apps/console/public/approvals.js";
 import { firstPendingApprovalId } from "../apps/console/public/approval-views.js";
 import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
@@ -122,13 +124,13 @@ function harness(fetch, { realTasks = false, realRender = false } = {}) {
     createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
     createCollabController: scoped("Collab"),
-    createWorkspace97Controller: scoped("Workspace97"),
+    createWorkspace97Controller: realRender ? createWorkspace97Controller : scoped("Workspace97"),
     createRnd98Controller: scoped("Rnd98"),
     createOps99Controller: scoped("Ops99"),
     createKr100Controller: scoped("Kr100"),
     createMonitoringController: controller,
     createDeliveryCanvasController, changeDeliverySelection, paintDeliveryCanvas, rememberDeliveryPopover,
-    paintConsoleWithPanel, renderShell,
+    paintConsoleWithPanel, renderShell, expandedWidth, railWidth,
     createCiController,
     createJenkinsWorkspaceController,
     createTracePipelines,
