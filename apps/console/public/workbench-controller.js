@@ -3,6 +3,7 @@ import { initialWorkbench,isWorkbench,workbenchTabs,recordTabs,workbenchScope,is
 import { selectedRecord,recordIdentity } from "./workbench-record-views.js";
 import { githubWorkspace } from "./v20/api/contract.generated.js";
 import { boundActivity, decisionBinding, decisionOf } from "./requirement-lifecycle-model.js";
+import { poolGroups, poolViews } from "./requirement-pool.js";
 import { batchCandidates, batchRequest, checkBatchReceipt } from "./requirement-batch.js";
 import { checkFindings, repairBlock, repairReceipt } from "./monitoring-findings.js";
 
@@ -323,6 +324,17 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     else w.error = "请先保存或取消当前录入。";
     render();
   }
+  // A presentation change repaints the page. The two task forms keep their drafts in the DOM.
+  function renderPoolChange(w) {
+    const inputs = globalThis.document?.querySelectorAll?.(".req-pool .ws97-convert [name]") || [];
+    render();
+    if (state.workbench !== w || w.scope !== projectKey()) return;
+    for (const field of inputs) {
+      const form = document.getElementById(field.form.id);
+      if (form && form.dataset.number === field.form.dataset.number)
+        form.elements.namedItem(field.name).value = field.value;
+    }
+  }
   async function readRelatedPull(w, item, number) {
     if (!Number.isSafeInteger(number) || number < 1) return;
     const result = {issue:item.number,number,loading:true};
@@ -348,9 +360,19 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     if(action==="adv-open-workflow"&&state.view==="trace"){const w=ensure();w.tab="advanced-trace";w.advancedWorkflow=button.dataset.id;w.advancedAfter=0;w.advancedUntil=null;w.data=null;void sync(true);return true;}
     if(action?.startsWith("adv-")){const w=ensure();if(w&&isAdvanced(w.tab)&&!button.disabled){event.preventDefault?.();advancedClick(w,action,button);}return true;}
     if(!action?.startsWith("wb-")||action==="wb-open-trace")return false;
+    const previous = state.workbench;
     const w=ensure();if(!w||button.disabled)return true;
     event.preventDefault?.();
-    if (action === "wb-batch-open") {
+    if (action === "wb-req-view" || action === "wb-req-filter") {
+      if (w !== previous || state.view !== "requirements" || w.tab !== "github-issues") return true;
+      const key = button.dataset.value;
+      if (action === "wb-req-view" && Object.hasOwn(poolViews, key)) w.reqView = key;
+      if (action === "wb-req-filter" && (key === "all" || Object.hasOwn(poolGroups, key))) {
+        w.reqFilter = key;
+        w.reqClosed?.delete(key);
+      }
+      renderPoolChange(w);
+    } else if (action === "wb-batch-open") {
       const rows = batchCandidates(state, w);
       if (rows.length && !dirty(w)) w.batchDraft = { rows, selected: [], note: "" };
       render();
@@ -358,7 +380,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if (!state.pendingAction) { w.batchDraft = null; void sync(true); }
     } else if (action === "wb-mobile-back") {
       w.mobileDetail=false; render();
-      if (typeof document !== "undefined") document.getElementById("rw-result-" + w.selected)?.focus();
+      if (typeof document !== "undefined") {
+        const target = w.fromPool && document.getElementById("req-open-" + w.selected);
+        (target || document.getElementById("rw-result-" + w.selected))?.focus();
+      }
     } else if (action === "wb-mobile-action") {
       w.requirementSection="document";render();document.querySelector(".rw-decision")?.focus();
     } else if (action === "wb-permission-refresh") {
@@ -488,9 +513,12 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
       if(dirty(w)){notifyUnsaved(w);return true;}
       clearSelection(w);w.selected=button.dataset.id;w.mobileDetail=true;
       if(w.view==="requirements"){
+        w.fromPool = state.view === "requirements" && button.id === "req-open-" + w.selected;
         void sync(true, { reuseGithubList: true });
         if (typeof document !== "undefined" && globalThis.matchMedia?.("(max-width: 700px)").matches)
           document.getElementById("wb-mobile-back")?.focus();
+        else if (w.fromPool && typeof document !== "undefined")
+          document.querySelector(".rw-surface")?.scrollIntoView({ block: "start" });
       }else render();
     }else if(action==="wb-detail-filter"){
       w.detailFilter=button.dataset.value;w.detailPage=1;render();
@@ -522,6 +550,13 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
   function handleToggle({ target }) {
     const hash = target.dataset?.findingGroup;
     const w = state.workbench;
+    const group = target.dataset?.reqGroup;
+    if (group && target.isConnected && state.view === "requirements" &&
+        w?.tab === "github-issues" && w.scope === projectKey() && Object.hasOwn(poolGroups, group)) {
+      if (target.open) w.reqClosed?.delete(group);
+      else (w.reqClosed ??= new Set()).add(group);
+      return;
+    }
     if (!target.isConnected || w?.tab !== "findings" || w.scope !== projectKey()) return;
     const id = target.dataset?.findingHistory;
     if (id && w.data?.items.some(row => row.id === id)) {
@@ -533,8 +568,15 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
     else (w.closedFindingGroups ??= new Set()).add(hash);
   }
   function handleInput(event){
+    const previous = state.workbench;
     const w=ensure();if(!w)return false;
     const id=event.target?.id,value=event.target?.value;
+    if (id === "wb-req-search" && state.view === "requirements" && w.tab === "github-issues") {
+      if (w !== previous) return true;
+      w.query = String(value || "").slice(0, 300);
+      if (!event.isComposing) renderPoolChange(w);
+      return true;
+    }
     if (id === "wb-batch-note" && w.batchDraft && !w.batchDraft.body) { w.batchDraft.note=String(value || "").slice(0,500); return true; }
     if (id === "wb-decision-note" && w.decisionDraft) { w.decisionDraft.note=String(value || "").slice(0,500); return true; }
     if (id === "wb-finding-build" && w.findingDraft) {

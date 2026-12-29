@@ -7,10 +7,11 @@ import { DEFAULT_TASK_FILTERS, getTaskFilterOptions, getTaskList, planBulkAction
 import { renderTaskPage } from "./task-views.js";
 import { renderStudioDashboard } from "./dashboard.js";
 import { renderRequirements } from "./workbench-requirements.js";
+import { renderPool } from "./requirement-pool.js";
 import { initialWorkbench, workbenchScope } from "./workbench-model.js";
 import {
   approvalHistory, blockedList, blockedReason, decisionSummary, displayStatus,
-  overviewStats, pendingApprovals, priorityLabel, priorityQueue, recentActivity, requirementTree,
+  overviewStats, pendingApprovals, priorityLabel, priorityQueue, recentActivity,
   statusLabel97, currentWorkspace, workspaceSummary,
 } from "./workspace97-model.js";
 
@@ -301,34 +302,10 @@ export function renderRequirements97(s) {
   const current = s.workbench?.view === "requirements" && s.workbench.scope === workbenchScope(s);
   const w = current ? s.workbench : initialWorkbench("requirements");
   const items = w.tab === "github-prs" ? [] : (w.data?.items || []);
-  const tree = requirementTree(items, w.detail?.item);
   const ws = currentWorkspace(s, "workspace97") || {};
   const convertItem = items.find((i) => i.number === ws.convertNumber);
-  return `<div class="ws97-page">
-    ${renderRequirements(s, w)}
-    <details class="rw-task-approval-entry"${ws.taskApprovalOpen ? " open" : ""}><summary>任务审批入口</summary>${approvalEntry(s)}</details>
-    <section class="ws97-card" aria-label="需求拆解">
-      <div class="ws97-card-head"><h2>需求（按优先级）</h2>
-        <button type="button" class="btn" data-action="ws97-requirement-new">${ws.newOpen ? "收起" : "新建需求"}</button></div>
-      ${s.mode === "demo" ? empty("演示模式不读取 GitHub 需求", "切到真实服务后查看")
-        : w.error && !w.data ? empty("需求读取失败", w.error)
-        : w.loading && !w.data ? empty("正在读取需求…")
-        : tree.length ? tree.map(({ item, priority, subtasks }) => `<div class="ws97-req">
-            <div class="ws97-row">
-              <button type="button" class="ws97-row-main" data-action="wb-select" data-id="${e(item.number)}">
-                <span class="ws97-row-title">#${e(item.number)} ${e(item.title)}</span>
-                <small>${e(item.state || "")} · ${(item.labels || []).map(e).join(" · ") || "无标签"}</small></button>
-              <span class="ws97-status">${e(priority.label)}</span>
-              <button type="button" class="btn" data-action="ws97-requirement-convert" data-id="${e(item.number)}"
-                ${s.snapshot.capabilities?.trigger && !s.pendingAction ? "" : "disabled"}>转任务</button>
-            </div>
-            ${subtasks.length ? `<ul class="ws97-tree">${subtasks.map((t) =>
-              `<li style="margin-left:${t.depth * 18}px">${t.done ? "☑" : "☐"} ${e(t.title)}</li>`).join("")}</ul>`
-              : Number(w.selected) === item.number
-                ? `<p class="ws97-hint">正文无 checklist 子任务；拆解后在正文用 - [ ] 列出即可成树。</p>` : ""}
-          </div>`).join("")
-        : empty("本页暂无需求", "完整工作区可翻页/切换 open-closed")}
-      ${convertItem ? `<form id="ws97-convert-form" class="ws97-convert" data-number="${e(convertItem.number)}">
+  const createButton = `<button type="button" class="btn" data-action="ws97-requirement-new">${ws.newOpen ? "收起" : "新建需求"}</button>`;
+  const convertForm = convertItem ? `<form id="ws97-convert-form" class="ws97-convert" data-number="${e(convertItem.number)}">
         <p>确认把需求 #${e(convertItem.number)}「${e(convertItem.title)}」转成 Hub 任务？</p>
         <label>优先级<select name="priority">
           ${["low", "medium", "high", "urgent"].map((p) =>
@@ -336,8 +313,13 @@ export function renderRequirements97(s) {
         </select></label>
         <div class="ws97-row-actions">
           <button type="button" class="btn" data-action="ws97-requirement-convert-cancel">取消</button>
-          <button type="submit" class="btn btn-primary" ${s.pendingAction ? "disabled" : ""}>确认转任务</button>
-        </div></form>` : ""}
+          <button type="submit" class="btn btn-primary" ${s.snapshot.capabilities?.trigger && !s.pendingAction ? "" : "disabled"}>确认转任务</button>
+        </div></form>` : "";
+  return `<div class="ws97-page">
+    ${renderRequirements(s, w)}
+    <details class="rw-task-approval-entry"${ws.taskApprovalOpen ? " open" : ""}><summary>任务审批入口</summary>${approvalEntry(s)}</details>
+    <section class="${w.tab === "github-issues" ? "req-pool" : "ws97-card"}" aria-label="需求拆解">
+      ${w.tab === "github-issues" ? renderPool(s, w, createButton, convertItem, convertForm) : createButton}
       ${ws.newOpen ? `<form id="ws97-new-form" class="ws97-convert">
         <p class="ws97-hint">新建需求先落为 Hub 任务（GitHub Issue 需在完整工作区编辑/发布，控制台无直接建 Issue 接口）。</p>
         <label>标题<input name="title" required maxlength="160" autocomplete="off"></label>
