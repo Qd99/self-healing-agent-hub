@@ -6,6 +6,11 @@ import { createTaskController } from "./task-controller.js";
 import { createAdministrationController } from "./administration-controller.js";
 import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
+import { createCollabController } from "./collab-controller.js";
+import { createWorkspace97Controller } from "./workspace97-controller.js";
+import { createRnd98Controller } from "./rnd98-controller.js";
+import { createOps99Controller } from "./ops99-controller.js";
+import { createKr100Controller } from "./kr100-controller.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
 import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
@@ -46,6 +51,19 @@ const readSidebar = () => {
     return false;
   }
 };
+const readSidebarWidth = () => {
+  try {
+    const width = Number(localStorage.getItem("heal-sidebar-width"));
+    return width >= 160 && width <= 360 ? width : 200;
+  } catch {
+    return 200;
+  }
+};
+// Chat focus (#113): rooms/dm auto-collapse the main nav to an icon rail;
+// every module stays one click away, the toggle expands it back.
+const chatFocusView = () => state.view === "rooms" || state.view === "dm";
+const sidebarEffectivelyCollapsed = () =>
+  state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
 const state = {
@@ -84,6 +102,8 @@ const state = {
   reconciliationSuccess: "",
   mobileNav: false,
   sidebarCollapsed: readSidebar(),
+  sidebarWidth: readSidebarWidth(),
+  navExpandedInChat: false,
   approvalTaskId: "",
   approvalNodeId: "",
   approvalTab: "flow",
@@ -139,6 +159,22 @@ const workbenchController = createWorkbenchController({
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
+const collabController = createCollabController({ state, api, render, toast, requireAuthentication, go });
+const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, requireAuthentication, go, runMutation });
+const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
+  onSelectRun: () => void workbenchController.sync() });
+const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
+const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+function resetWorkspaceData() {
+  jenkinsController.reset();
+  workbenchController.reset();
+  collabController.reset();
+  workspace97Controller.reset();
+  rnd98Controller.reset();
+  ops99Controller.reset();
+  kr100Controller.reset();
+  resetTrace();
+}
 app.addEventListener("toggle", workbenchController.handleToggle, true);
 for (const type of ["pointerdown", "compositionstart"])
   app.addEventListener(type, jenkinsController.holdPicker, true);
@@ -158,7 +194,7 @@ function fitFlowCanvas(canvas) {
 }
 
 function render() {
-  if (jenkinsController.deferRender()) return;
+  if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -199,10 +235,18 @@ function render() {
   monitoringController.reconcile();
   document.documentElement.dataset.theme = state.theme;
   document.documentElement.dataset.view = state.view;
-  document.documentElement.dataset.sidebar =
-    state.sidebarCollapsed && !mobileViewport.matches
-      ? "collapsed"
-      : "expanded";
+  if (!chatFocusView()) state.navExpandedInChat = false;
+  const navCollapsed = sidebarEffectivelyCollapsed() && !mobileViewport.matches;
+  document.documentElement.dataset.sidebar = navCollapsed
+    ? "collapsed"
+    : "expanded";
+  if (mobileViewport.matches)
+    document.documentElement.style.removeProperty("--sidebar");
+  else
+    document.documentElement.style.setProperty(
+      "--sidebar",
+      navCollapsed ? "64px" : `${state.sidebarWidth}px`,
+    );
   state.consoleUpdated = api.consoleUpdated;
   const expandedBuildTasks = state.view === "overview"
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
@@ -340,6 +384,11 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);
   void tracePipelines.sync(manualRefresh);
   jenkinsController.sync(manualRefresh);
+  collabController.sync();
+  void workspace97Controller.sync();
+  void rnd98Controller.sync(manualRefresh);
+  void ops99Controller.sync(manualRefresh);
+  void kr100Controller.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -565,9 +614,12 @@ function setSnapshot(next) {
     state.authRequired = false;
     state.authError = "";
   } else demoSnapshot = next;
-  const projectChanged =
-    state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
-  if (projectChanged) {
+  const ownershipChanged = state.snapshot && (
+    state.snapshot.project.id !== next.project.id ||
+    state.snapshot.project.repo !== next.project.repo ||
+    state.snapshot.csrfToken !== next.csrfToken
+  );
+  if (ownershipChanged) {
     taskController.reset(true);
     administrationController.reset();
     closeDetail();
@@ -575,18 +627,14 @@ function setSnapshot(next) {
     state.createDraft = null;
     state.approvalComment = "";
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.snapshot = next;
   state.error = "";
   return true;
 }
 function requireAuthentication(error) {
-  workbenchController.reset();
-  jenkinsController.reset();
-  resetTrace();
+  resetWorkspaceData();
   state.authRequired = true;
   state.authError = error?.message || "登录已过期，请重新输入管理令牌。";
   state.resumeCreate = createDialog.open || state.resumeCreate;
@@ -612,9 +660,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     state.approvalComment = "";
     state.createDraft = null;
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.mode = mode;
   state.loading = !state.snapshot;
@@ -754,6 +800,11 @@ document.addEventListener("click", (event) => {
   if (taskController.handleClick(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
+  if (collabController.handleClick(event, button)) return;
+  if (workspace97Controller.handleClick(event, button)) return;
+  if (rnd98Controller.handleClick(event, button)) return;
+  if (ops99Controller.handleClick(event, button)) return;
+  if (kr100Controller.handleClick(event, button)) return;
   if (!button || button.disabled) return;
   if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
     const { job, build } = button.dataset;
@@ -778,14 +829,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "sidebar-toggle") {
-    state.sidebarCollapsed = !state.sidebarCollapsed;
-    try {
-      localStorage.setItem(
-        "heal-sidebar-collapsed",
-        state.sidebarCollapsed ? "1" : "0",
-      );
-    } catch {}
-    render();
+    toggleSidebar();
     document
       .querySelector('[data-action="sidebar-toggle"]')
       ?.focus({ preventScroll: true });
@@ -992,9 +1036,7 @@ document.addEventListener("click", (event) => {
         state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
-    jenkinsController.reset();
-        workbenchController.reset();
-        resetTrace();
+        resetWorkspaceData();
         closeDetail();
         closeCreate();
         taskController.reset(true);
@@ -1152,6 +1194,11 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (collabController.handleSubmit(event)) return;
+  if (workspace97Controller.handleSubmit(event)) return;
+  if (rnd98Controller.handleSubmit(event)) return;
+  if (ops99Controller.handleSubmit(event)) return;
+  if (kr100Controller.handleSubmit(event)) return;
   if(workbenchController.handleSubmit(event))return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();
@@ -1463,6 +1510,64 @@ for (const dialog of [detailDialog, createDialog, bulkDialog])
     )
       dialog.close();
   });
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  if (chatFocusView()) state.navExpandedInChat = !collapsed;
+  try {
+    localStorage.setItem("heal-sidebar-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
+function toggleSidebar() {
+  // Chat toggles stay local unless expanding a saved desktop collapse.
+  if (chatFocusView() && !state.sidebarCollapsed)
+    state.navExpandedInChat = !state.navExpandedInChat;
+  else setSidebarCollapsed(!state.sidebarCollapsed);
+  render();
+}
+// Drag the sidebar edge to resize; dragging narrow collapses to the icon
+// rail, double-click toggles. Width persists across sessions.
+document.addEventListener("pointerdown", (event) => {
+  const handle = event.target.closest?.("[data-sidebar-resize]");
+  if (!handle || mobileViewport.matches) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startWidth = sidebarEffectivelyCollapsed() ? 64 : state.sidebarWidth;
+  let moved = false;
+  document.body.classList.add("sidebar-resizing");
+  const move = (e) => {
+    const width = Math.round(startWidth + e.clientX - startX);
+    if (Math.abs(e.clientX - startX) > 3) moved = true;
+    if (width < 132) {
+      document.documentElement.dataset.sidebar = "collapsed";
+      document.documentElement.style.setProperty("--sidebar", "64px");
+    } else {
+      state.sidebarWidth = Math.min(360, Math.max(160, width));
+      document.documentElement.dataset.sidebar = "expanded";
+      document.documentElement.style.setProperty(
+        "--sidebar",
+        `${state.sidebarWidth}px`,
+      );
+    }
+  };
+  const up = (e) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    document.body.classList.remove("sidebar-resizing");
+    if (!moved) return;
+    const width = Math.round(startWidth + e.clientX - startX);
+    setSidebarCollapsed(width < 132);
+    try {
+      localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
+    } catch {}
+    render();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
+document.addEventListener("dblclick", (event) => {
+  if (!event.target.closest?.("[data-sidebar-resize]")) return;
+  toggleSidebar();
+});
 mobileViewport.addEventListener("change", () => {
   if (!mobileViewport.matches) state.mobileNav = false;
   render();

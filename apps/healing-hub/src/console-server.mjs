@@ -7,14 +7,16 @@ import { createSuperagentService } from "./superagent-service.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConsoleError } from "./console-config.mjs";
 import { createConsoleAuth } from "./console-auth.mjs";
 import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
-import { readSecretFile } from "./secrets.mjs";
+import { readSecret, readSecretFile } from "./secrets.mjs";
 import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
 import {
   canonicalPath,
@@ -43,6 +45,31 @@ function consoleRevision(root) {
     if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+// Old nodes have no project identity. Only an explicit operator binding may adopt them.
+async function collaborationRoot(root, identity, scope, binding) {
+  const legacy = join(root, "superagent");
+  const scoped = join(root, "projects", scope);
+  const directory = await lstat(legacy).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!directory) return scoped;
+  if (!directory.isDirectory()) throw new ConsoleError(409, "LEGACY_SCOPE_INVALID", "旧节点目录无效。");
+  const marker = join(legacy, "owner.sha256");
+  if (binding === identity) {
+    await writeFile(marker, scope, { flag: "wx", mode: 0o600 }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  const owner = await readFile(marker, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    throw new ConsoleError(409, "LEGACY_SCOPE_REQUIRED", "请管理员确认旧节点所属项目与管理员后再使用协作。");
+  });
+  if (!/^[a-f0-9]{64}$/.test(owner))
+    throw new ConsoleError(409, "LEGACY_SCOPE_INVALID", "请核对旧节点的项目归属。");
+  return owner === scope ? root : scoped;
 }
 
 /** Same-origin management service. Execution is performed only by authenticated Agents. */
@@ -95,11 +122,34 @@ export function createConsoleServer({
     sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
   });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
-  const superagent = createSuperagentService({
-    dataDir: storageRoot,
-    clock,
-    sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
-  });
+  const collaboration = new Map();
+  const streams = new Set();
+  const masterKey = readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY");
+  let currentScope;
+  async function forProject() {
+    // The console has one configured administrator. Pairing, runs and SSE share that project scope.
+    const { id, repo } = await service.advancedProject();
+    const identity = JSON.stringify([id, repo, consoleToken ? actor : "本机管理员"]);
+    const scope = createHash("sha256").update(identity).digest("hex");
+    const dataDir = await collaborationRoot(storageRoot, identity, scope,
+      integrationsEnv.HEALING_LEGACY_SUPERAGENT_SCOPE);
+    if (scope !== currentScope) {
+      for (const stream of streams) stream.end();
+      currentScope = scope;
+    }
+    if (!collaboration.has(scope)) {
+      collaboration.set(scope, createSuperagentService({
+        dataDir,
+        clock,
+        sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
+        masterKey,
+      }));
+    }
+    return collaboration.get(scope);
+  }
+  function closeCollaboration() {
+    return Promise.all([...collaboration.values()].map((client) => client.close()));
+  }
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
   const advancedMetrics=createAdvancedMetrics({service,env:integrationsEnv,rootDir:resolve(rootDir),integrationsConfig,fetchImpl:integrationsFetch,clock});
@@ -148,15 +198,40 @@ export function createConsoleServer({
         return;
       }
       if(await advancedRoutes.machine(route,request,response))return;
+      const superagentNodeReport = /^\/superagent\/node\/runs\/([a-z0-9-]{8,64})\/report$/.exec(route);
+      if (route === "/superagent/node/claim" || superagentNodeReport) {
+        requireMethod(request, "POST");
+        const body = await readBody(request);
+        const projectAgent = await forProject();
+        json(
+          response,
+          200,
+          superagentNodeReport
+            ? await projectAgent.reportRun(body?.nodeCredential, superagentNodeReport[1], body)
+            : await projectAgent.claimRuns(body?.nodeCredential),
+        );
+        return;
+      }
+      if (route === "/superagent/node/model-config") {
+        requireMethod(request, "GET");
+        request.resume();
+        // Sole plaintext exit for a model key: the owning node's daemon,
+        // authenticated by its per-node credential (Bearer), HTTPS in prod.
+        const credential = /^Bearer\s+(.+)$/.exec(request.headers.authorization ?? "")?.[1];
+        const projectAgent = await forProject();
+        json(response, 200, await projectAgent.nodeModelConfig(credential));
+        return;
+      }
       if (route === "/superagent/register" || route === "/superagent/heartbeat") {
         requireMethod(request, "POST");
         const body = await readBody(request);
+        const projectAgent = await forProject();
         json(
           response,
           route === "/superagent/register" ? 201 : 200,
           route === "/superagent/register"
-            ? await superagent.registerRuntime(body)
-            : await superagent.heartbeat(body?.nodeCredential),
+            ? await projectAgent.registerRuntime(body)
+            : await projectAgent.heartbeat(body?.nodeCredential),
         );
         return;
       }
@@ -219,6 +294,7 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      const superagent = route.startsWith("/superagent/") ? await forProject() : null;
       if (route === "/superagent/pairing-codes") {
         requireMethod(request, "POST");
         auth.assertWrite(request, identity);
@@ -231,12 +307,147 @@ export function createConsoleServer({
         json(response, 200, await superagent.listAgents());
         return;
       }
+      const superagentModelConfig = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/model-config$/.exec(route);
+      if (superagentModelConfig) {
+        if (request.method === "PUT") {
+          auth.assertWrite(request, identity);
+          json(response, 200, await superagent.putModelConfig(superagentModelConfig[1], await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.getModelConfig(superagentModelConfig[1]));
+        }
+        return;
+      }
+      const superagentKeyRotate = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/key\/rotate$/.exec(route);
+      if (superagentKeyRotate) {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        json(response, 200, await superagent.rotateModelKey(superagentKeyRotate[1], await readBody(request), identity.actor));
+        return;
+      }
+      const superagentKey = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/key$/.exec(route);
+      if (superagentKey) {
+        requireMethod(request, "DELETE");
+        auth.assertWrite(request, identity);
+        request.resume();
+        json(response, 200, await superagent.revokeModelKey(superagentKey[1], identity.actor));
+        return;
+      }
+      const superagentUsage = /^\/superagent\/agents\/([a-z0-9-]{8,64})\/usage$/.exec(route);
+      if (superagentUsage) {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await superagent.agentUsage(superagentUsage[1]));
+        return;
+      }
       const superagentRevoke = /^\/superagent\/runtimes\/([a-z0-9-]{8,64})\/revoke$/.exec(route);
       if (superagentRevoke) {
         requireMethod(request, "POST");
         auth.assertWrite(request, identity);
         request.resume();
         json(response, 200, await superagent.revokeRuntime(superagentRevoke[1]));
+        return;
+      }
+      if (route === "/superagent/runs") {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.createRun(await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.listRuns());
+        }
+        return;
+      }
+      if (route === "/superagent/rooms") {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.createRoom(await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.listRooms());
+        }
+        return;
+      }
+      const superagentMessages = /^\/superagent\/rooms\/([a-z0-9-]{8,64})\/messages$/.exec(route);
+      if (superagentMessages) {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.postMessage(superagentMessages[1], await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          const cursor = new URL(request.url, "http://localhost").searchParams.get("since");
+          const since = cursor === null ? undefined : Number(cursor);
+          if (since !== undefined && (!Number.isSafeInteger(since) || since < 0))
+            throw new ConsoleError(400, "INVALID_REQUEST", "消息游标无效。");
+          json(response, 200, await superagent.listMessages(superagentMessages[1], since));
+        }
+        return;
+      }
+      if (route === "/superagent/plans") {
+        if (request.method === "POST") {
+          auth.assertWrite(request, identity);
+          json(response, 201, await superagent.createPlan(await readBody(request), identity.actor));
+        } else {
+          requireMethod(request, "GET");
+          request.resume();
+          json(response, 200, await superagent.listPlans());
+        }
+        return;
+      }
+      const superagentPlanNode = /^\/superagent\/plans\/([a-z0-9-]{8,64})\/nodes\/([a-z0-9][a-z0-9-]{0,63})$/.exec(route);
+      if (superagentPlanNode) {
+        requireMethod(request, "PATCH");
+        auth.assertWrite(request, identity);
+        json(response, 200, await superagent.patchPlanNode(superagentPlanNode[1], superagentPlanNode[2], await readBody(request), identity.actor));
+        return;
+      }
+      const superagentPlan = /^\/superagent\/plans\/([a-z0-9-]{8,64})$/.exec(route);
+      if (superagentPlan) {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await superagent.getPlan(superagentPlan[1]));
+        return;
+      }
+      if (route === "/superagent/events") {
+        requireMethod(request, "GET");
+        request.resume();
+        const since = Number(new URL(request.url, "http://localhost").searchParams.get("since") ?? 0) || 0;
+        json(response, 200, await superagent.listEvents(since));
+        return;
+      }
+      if (route === "/superagent/events/stream") {
+        requireMethod(request, "GET");
+        request.resume();
+        // SSE over the existing Node http server: no new dependency, and
+        // Last-Event-ID/since replay makes reconnect lossless because the
+        // persisted event log (seq) is the source of truth.
+        const params = new URL(request.url, "http://localhost").searchParams;
+        const since = Number(request.headers["last-event-id"] ?? params.get("since") ?? 0) || 0;
+        response.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-store",
+          Connection: "keep-alive",
+        });
+        streams.add(response);
+        const send = (event) => {
+          if (response.writableEnded || response.destroyed) return;
+          try { auth.authenticate(request); }
+          catch { response.end(); return; }
+          response.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        };
+        let lastSent = since;
+        const unsubscribe = superagent.subscribe((event) => {
+          if (event.seq > lastSent) { lastSent = event.seq; send(event); }
+        });
+        const ping = setInterval(() => response.write(": ping\n\n"), 25000);
+        response.on("close", () => { clearInterval(ping); unsubscribe(); streams.delete(response); });
+        const replay = await superagent.listEvents(since, 10000);
+        for (const event of replay.events)
+          if (event.seq > lastSent) { lastSent = event.seq; send(event); }
         return;
       }
       if (route === "/monitoring/findings") {
@@ -487,17 +698,18 @@ export function createConsoleServer({
   server.on("listening", () => service.reportObservation.start(assertSafeStorage));
   server.on("close", () => {
     clearInterval(sampleTimer);
-    void Promise.all([closeService(), issueDrafts.close(), superagent.close()]).catch(() => {});
+    void Promise.all([closeService(), issueDrafts.close(), closeCollaboration()]).catch(() => {});
   });
   server.shutdown = () =>
     (shutdownPromise ||= (async () => {
+      for (const stream of streams) stream.end();
       if (server.listening) {
         await new Promise((resolveClose, reject) => {
           server.close((error) => (error ? reject(error) : resolveClose()));
           server.closeIdleConnections?.();
         });
       }
-      await Promise.all([closeService(), issueDrafts.close(), superagent.close()]);
+      await Promise.all([closeService(), issueDrafts.close(), closeCollaboration()]);
     })());
   return server;
 }

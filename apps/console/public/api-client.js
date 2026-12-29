@@ -240,7 +240,7 @@ export function createApiClient({
     publishIssueDraft: (body,editorToken)=>request(existingOperations.issuePublish.path,{method:"POST",body,editorToken,operationId:"issuePublish"}).then(value=>validateExisting("issuePublish",value)),
     reconcileIssueDraft: (requestId,editorToken)=>checkedRead("issuePublicationRead",{requestId},{editorToken}),
     readAdvanced(kind,params={},options={}){
-      if(!["profiles","trace","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
+      if(!["profiles","trace","trace-quality","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
       return request("/api/healing/advanced/"+kind+"?"+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString(),options);
     },
     writeAdvanced(kind,body){
@@ -310,5 +310,20 @@ export function createApiClient({
       }),
     checkMonitoring: () =>
       request("/api/healing/monitoring/check", { method: "POST", body: {} }),
+    superagentRooms: () => request("/api/healing/superagent/rooms", { acceptSnapshot: () => false }),
+    superagentCreateRoom: (body) => request("/api/healing/superagent/rooms", { method: "POST", body, acceptSnapshot: () => false }),
+    superagentMessages: (roomId) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { acceptSnapshot: () => false }),
+    superagentPostMessage: (roomId, body) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { method: "POST", body, acceptSnapshot: () => false }),
+    superagentAgents: () => request("/api/healing/superagent/agents", { acceptSnapshot: () => false }),
+    superagentRuns: () => request("/api/healing/superagent/runs", { acceptSnapshot: () => false }),
+    superagentCreateRun: (body) => request("/api/healing/superagent/runs", { method: "POST", body, acceptSnapshot: () => false }),
+    superagentEvents: (since = 0) => request(`/api/healing/superagent/events?since=${since}`, { acceptSnapshot: () => false }),
+    superagentPairingCode: (body) => request("/api/healing/superagent/pairing-codes", { method: "POST", body, acceptSnapshot: () => false }),
+    superagentRevokeRuntime: (id) => request(`/api/healing/superagent/runtimes/${encodeURIComponent(id)}/revoke`, { method: "POST", body: {}, acceptSnapshot: () => false }),
+    superagentModelConfig: (id) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/model-config`, { acceptSnapshot: () => false }),
+    superagentPutModelConfig: (id, body) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/model-config`, { method: "PUT", body, acceptSnapshot: () => false }),
+    superagentRotateKey: (id, body) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/key/rotate`, { method: "POST", body, acceptSnapshot: () => false }),
+    superagentRevokeKey: (id) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/key`, { method: "DELETE", body: {}, acceptSnapshot: () => false }),
+    superagentUsage: (id) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/usage`, { acceptSnapshot: () => false }),
   };
 }

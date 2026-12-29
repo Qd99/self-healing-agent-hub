@@ -1,0 +1,137 @@
+import {
+  bindWorkspace, currentWorkspace, initialWorkspace97State, liveWorkspace, workspaceSummary,
+} from "./workspace97-model.js";
+import { workbenchScope } from "./workbench-model.js";
+
+// Each reset replaces the local state, even when the next login opens the same project.
+export function createWorkspaceContext({ state, render, requireAuthentication }, name, initial, source) {
+  function reset() {
+    state[name] = bindWorkspace(state, initial(), source);
+  }
+  reset();
+
+  function get() {
+    if (!currentWorkspace(state, name)) reset();
+    return state[name];
+  }
+  const isCurrent = (owner) => owner === get() && liveWorkspace(state);
+
+  function handleError(owner, error, report) {
+    if (!isCurrent(owner)) return;
+    if (error?.status !== 401) return report?.(error);
+    if (requireAuthentication) requireAuthentication(error);
+    else {
+      state.authRequired = true;
+      state.authError = error.message;
+    }
+    if (state[name] === owner) reset();
+    render();
+  }
+
+  // Observe each rejection, including a 401 after a sibling already failed.
+  function watch(owner, request) {
+    return Promise.resolve(request).catch((error) => {
+      handleError(owner, error);
+      throw error;
+    });
+  }
+
+  return { reset, get, isCurrent, handleError, watch };
+}
+
+/** Workspace #97 controller: drawer/convert/new + collab cost/online sync. */
+export function createWorkspace97Controller(options) {
+  const { state, api, render, toast, go, runMutation } = options;
+  function clearApproval() {
+    state.approvalComment = "";
+    state.approvalError = "";
+  }
+  const { reset, get, isCurrent, watch } = createWorkspaceContext(options, "workspace97", () => {
+    clearApproval();
+    return initialWorkspace97State();
+  });
+
+  async function sync() {
+    const ws = get();
+    if (!["overview", "tasks", "requirements"].includes(state.view)) return;
+    if (!isCurrent(ws) || workspaceSummary(state) || ws.loading) return;
+    ws.loading = true;
+    try {
+      const [agents, runs] = await Promise.all([
+        watch(ws, api.superagentAgents()), watch(ws, api.superagentRuns()),
+      ]);
+      if (!isCurrent(ws)) return;
+      ws.summary = { loaded: true, agents: agents.agents || [], runs: runs.runs || [] };
+      render();
+    } catch { /* decision line falls back to engine counts */ }
+    finally { ws.loading = false; }
+  }
+
+  function createTask(ws, title, priority) {
+    if (state.mode !== "live") { toast("演示模式请用「发起巡检」创建模拟任务"); return; }
+    if (!isCurrent(ws)) return;
+    const branch = state.snapshot.project.defaultBranch;
+    void runMutation("trigger", () => api.triggerTask({
+      title: title.slice(0, 160), type: "architecture-violation",
+      priority, branch,
+    }), {
+      isCurrent: () => isCurrent(ws),
+      onSuccess() {
+        if (!isCurrent(ws)) return false;
+        ws.convertNumber = null; ws.newOpen = false;
+        toast("已转成 Hub 任务", "success");
+        go("tasks");
+      },
+      onError(error) { if (isCurrent(ws)) toast(error.message, "error"); },
+    });
+  }
+
+  function handleClick(event, button) {
+    const action = button?.dataset?.action || "";
+    if (!action.startsWith("ws97-")) return false;
+    const ws = get();
+    const id = button.dataset.id || "";
+    if (action === "ws97-task-open") { ws.drawerTaskId = id; render(); }
+    else if (action === "ws97-task-close") { ws.drawerTaskId = ""; render(); }
+    else if (action === "ws97-approval-select") {
+      ws.approvalTaskId = id;
+      clearApproval();
+      render();
+    } else if (action === "ws97-requirement-convert") {
+      ws.convertNumber = Number(id); render();
+    } else if (action === "ws97-requirement-convert-cancel") {
+      ws.convertNumber = null; render();
+    } else if (action === "ws97-requirement-new") {
+      ws.newOpen = !ws.newOpen; render();
+    }
+    return true;
+  }
+
+  function handleSubmit(event) {
+    const form = event.target;
+    const ws = get();
+    if (form.id === "ws97-convert-form") {
+      event.preventDefault();
+      const number = Number(form.dataset.number);
+      const w = state.workbench;
+      if (!isCurrent(ws) || ws.convertNumber !== number || w?.view !== "requirements" ||
+          w.scope !== workbenchScope(state) || w.tab !== "github-issues") return true;
+      const item = w.data?.items?.find((i) => i.number === number);
+      if (!item) { toast("需求已不在当前页，请刷新后重试", "error"); return true; }
+      createTask(ws, `需求 #${number}：${item.title}`,
+        String(new FormData(form).get("priority") || "medium"));
+      return true;
+    }
+    if (form.id === "ws97-new-form") {
+      event.preventDefault();
+      if (!ws.newOpen) return true;
+      const data = new FormData(form);
+      const title = String(data.get("title") || "").trim();
+      if (title) createTask(ws, title, String(data.get("priority") || "medium"));
+      return true;
+    }
+    return false;
+  }
+
+  return { reset, sync, handleClick, handleSubmit };
+}

@@ -4,6 +4,7 @@ import { escapeHtml as e } from "./model.js";
 
 export const NAV_GROUPS = Object.freeze([
   ["工作区", ["overview", "tasks", "requirements"]],
+  ["协作", ["rooms", "agents", "dm"]],
   ["研发", ["trace", "tests", "delivery", "jenkins"]],
   ["运维", ["metrics", "healing", "engines", "activity"]],
   ["其他", ["knowledge", "radar"]],
@@ -60,6 +61,9 @@ export function renderSidebar(s, pages) {
   const project = s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
   const projectLabel = e(`当前项目：${project}`);
   const initial = (s.snapshot?.project?.id || project).slice(0, 1).toUpperCase();
+  const collapsed =
+    s.sidebarCollapsed ||
+    ((s.view === "rooms" || s.view === "dm") && !s.navExpandedInChat);
   const groups = NAV_GROUPS.map(
     ([label, ids]) =>
       `<div class="nav-group-label">${e(label)}</div><nav class="nav-list" aria-label="${e(label)}">${ids.map(navItem).join("")}</nav>`,
@@ -68,7 +72,8 @@ export function renderSidebar(s, pages) {
     <div class="brand"><a href="#overview" aria-label="heal 工作台"><span class="brand-mark">${icon("Layers", 19)}</span><span class="brand-copy">heal<span class="brand-dot">.</span></span></a><button class="ui-icon-button icon-button sidebar-close" data-action="close-nav" aria-label="关闭导航">${icon("X", 18)}</button></div>
     <button class="project-switch" type="button" aria-label="${projectLabel}" title="${projectLabel}"><span class="project-avatar">${e(initial)}</span><span class="project-copy"><b>${e(project)}</b><small>工作空间</small></span>${icon("ChevronDown", 15)}</button>
     <heal-nav-scroll class="sidebar-scroll">${groups}</heal-nav-scroll>
-    <div class="sidebar-bottom"><nav class="nav-list sidebar-utilities" aria-label="设置">${navItem("settings")}</nav><div class="sidebar-tools"><button class="ui-icon-button icon-button sidebar-theme" data-action="theme" data-theme="${s.theme === "dark" ? "light" : "dark"}" aria-label="切换${s.theme === "dark" ? "浅色" : "深色"}主题" title="切换${s.theme === "dark" ? "浅色" : "深色"}主题">${icon(s.theme === "dark" ? "Moon" : "Sun", 17)}</button><button class="sidebar-collapse ui-icon-button icon-button" data-action="sidebar-toggle" aria-label="${s.sidebarCollapsed ? "展开" : "收起"}侧边栏" aria-expanded="${!s.sidebarCollapsed}" aria-controls="primary-navigation" title="${s.sidebarCollapsed ? "展开" : "收起"}侧边栏">${icon(s.sidebarCollapsed ? "PanelLeftOpen" : "PanelLeftClose", 17)}</button></div></div>
+    <div class="sidebar-bottom"><nav class="nav-list sidebar-utilities" aria-label="设置">${navItem("settings")}</nav><div class="sidebar-tools"><button class="ui-icon-button icon-button sidebar-theme" data-action="theme" data-theme="${s.theme === "dark" ? "light" : "dark"}" aria-label="切换${s.theme === "dark" ? "浅色" : "深色"}主题" title="切换${s.theme === "dark" ? "浅色" : "深色"}主题">${icon(s.theme === "dark" ? "Moon" : "Sun", 17)}</button><button class="sidebar-collapse ui-icon-button icon-button" data-action="sidebar-toggle" aria-label="${collapsed ? "展开" : "收起"}侧边栏" aria-expanded="${!collapsed}" aria-controls="primary-navigation" title="${collapsed ? "展开" : "收起"}侧边栏">${icon(collapsed ? "PanelLeftOpen" : "PanelLeftClose", 17)}</button></div></div>
+    <div class="sidebar-resize" data-sidebar-resize role="separator" aria-orientation="vertical" aria-label="拖拽调整侧边栏宽度" title="拖拽调整宽度，双击折叠"></div>
   </aside><div class="sidebar-backdrop ${s.mobileNav ? "open" : ""}" data-action="close-nav" aria-hidden="true"></div>`;
 }
 

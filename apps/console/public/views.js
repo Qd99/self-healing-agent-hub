@@ -1,14 +1,10 @@
 import { repairAssociations, repairStates } from "./v20/shared/repair-associations.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { renderWorkerObservations } from "./v20/domains/workers/index.js";
-import { renderWorkbenchPage } from "./workbench-views.js";
-import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
 import { isV20, workspaceExecution } from "./workspace-model.js";
 import { table, time as repairTime } from "./workbench-view-kit.js";
-import { renderDeliveryPage } from "./delivery-views.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
 import { icon } from "./icons.js";
-import { renderStudioDashboard } from "./dashboard.js";
 import {
   managementPages,
   renderConnectionSettings,
@@ -16,12 +12,14 @@ import {
 } from "./connection-views.js";
 import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
-import { renderTaskPage } from "./task-views.js";
-import { renderTracePage } from "./trace-views.js";
 import { renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
+import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
+import { renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
+import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
+import { renderActivity99, renderEngines99, renderHealing99, renderMetrics99 } from "./ops99-views.js";
+import { renderKnowledge100, renderRadar100 } from "./kr100-views.js";
 import {
-  renderActivityPage,
   renderRulesPage,
   renderRoutingDetail,
 } from "./administration-views.js";
@@ -43,6 +41,9 @@ export const pages = {
   tasks: { title: "任务", icon: "ListChecks" },
   jenkins: { title: "Jenkins", icon: "Workflow" },
   requirements: {title:"需求与审批",icon:"GitPullRequestArrow"},
+  rooms: { title: "群聊", icon: "Bot" },
+  agents: { title: "Agents", icon: "Cpu" },
+  dm: { title: "私聊", icon: "Bot" },
   trace: {title:"全链路",icon:"GitBranch"},
   tests: {title:"测试",icon:"FlaskConical"},
   delivery: { title: "交付", icon: "PackageCheck" },
@@ -145,27 +146,30 @@ function renderPage(s) {
       header +
       `<div role="status" aria-label="正在读取配置" class="skeleton-block">${Array.from({ length: 4 }, () => `<div class="loading-row"><div class="loading-line"></div><div class="loading-line"></div></div>`).join("")}</div>`
     );
-  if (!s.snapshot && !["settings", "monitoring", "activity"].includes(s.view))
+  if (!s.snapshot && !["settings", "monitoring", "activity", "rooms", "agents", "dm"].includes(s.view))
     return header + connectionError(s);
   const views = {
-    overview: renderStudioDashboard,
+    overview: renderOverview97,
     approvals: renderApprovalPage,
-    jenkins: renderJenkinsWorkspace,
-    requirements:renderWorkbenchPage,
-    trace: renderTracePage,
-    tests:renderWorkbenchPage,
-    delivery: renderDeliveryPage,
-    metrics:renderWorkbenchPage,
-    healing: renderHealingPage,
-    knowledge:renderWorkbenchPage,
-    radar:renderWorkbenchPage,
-    tasks: renderTaskPage,
-    engines,
+    jenkins: renderJenkins98,
+    requirements: renderRequirements97,
+    trace: renderTrace98,
+    tests: renderTests98,
+    delivery: renderDelivery98,
+    metrics: renderMetrics99,
+    healing: (s) => renderHealing99(s, renderHealingPage),
+    knowledge: renderKnowledge100,
+    radar: renderRadar100,
+    tasks: renderTasks97,
+    engines: (s) => renderEngines99(s, engines),
     rules: renderRulesPage,
     safety,
-    activity: renderActivityPage,
+    activity: renderActivity99,
     monitoring: renderMonitoringPage,
     settings: renderConnectionSettings,
+    rooms: renderRoomsPage,
+    agents: renderAgentsPage,
+    dm: renderDmPage,
   };
   const stale =
     s.error && s.snapshot
