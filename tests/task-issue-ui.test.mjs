@@ -286,3 +286,25 @@ test("request concurrency and retained results stay bounded, with no queued read
   paint(true);
   assert.equal(calls.length, total);
 });
+
+test("list attribution is checked before the conversion can construct a local binding", async t => {
+  const { createWorkbenchConnectors } = await import("../apps/healing-hub/src/workbench-connectors.mjs");
+  const { state, writes, submit } = forms(t);
+  for (const repo of ["other/repo", project.repo]) {
+    const connector = createWorkbenchConnectors({
+      env: { HUB_GITHUB_READ_ENABLED: "1" },
+      fetchImpl: async () => Response.json([{
+        number: 7, title: "sample", state: "open",
+        repository_url: "https://api.github.com/repos/" + repo,
+        html_url: "https://github.com/" + repo + "/issues/7",
+      }]),
+    });
+    const read = connector.read("github-issues", state.snapshot);
+    state.workbench.data = null;
+    if (repo === project.repo) state.workbench.data = await read;
+    else await assert.rejects(read, { code: "UPSTREAM_FORMAT" });
+    submit("convert", 7, "lint-error");
+    assert.equal(writes.length, Number(repo === project.repo));
+  }
+  assert.deepEqual(writes[0].issueBinding, { projectId: project.id, repo: project.repo, number: 7 });
+});

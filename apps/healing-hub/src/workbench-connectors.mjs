@@ -219,9 +219,10 @@ export function createWorkbenchConnectors({
       state = p.get("state") || "open";
     if (!["all", "open", "closed"].includes(state)) invalid();
     const issues = kind === "issue";
-    const { base, get, close, describe } = github(
+    const { repo, base, get, close, describe } = github(
       snapshot,
       issues ? githubWorkspace.issueListReadTimeoutMs : undefined,
+      issues ? fetchIssue : fetchImpl,
     );
     try {
       const url = endpoint(base, kind === "pr" ? "/pulls" : "/issues");
@@ -240,6 +241,8 @@ export function createWorkbenchConnectors({
       if (notModified) return describe(cached.value);
       // GitHub issues pages include PRs. Do not claim filtered totals.
       const rows = githubPageRows(data);
+      if (issues && rows.some(row => !row?.pull_request && (!row || !matchesIssue(row, repo, base))))
+        fail(502, "UPSTREAM_FORMAT", "GitHub 需求与当前仓库不一致。");
       const value = {
         page,
         pageSize: githubWorkspace.pageSize,
@@ -289,10 +292,10 @@ export function createWorkbenchConnectors({
   }
   async function issueSource(snapshot, number) {
     number = pos(number);
-    const { base, get, close } = github(snapshot);
+    const { repo, base, get, close } = github(snapshot, undefined, fetchIssue);
     try {
       const { data } = await get(endpoint(base, "/issues/" + number));
-      if (data?.number !== number || data.pull_request)
+      if (data?.number !== number || !matchesIssue(data, repo, base))
         fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求。");
       if (
         typeof data.title !== "string" ||
