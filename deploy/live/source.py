@@ -48,6 +48,17 @@ def gate(sha):
     return run[0]["id"]
 
 
+def compressed_bundle(files, sha):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", pax_headers={"comment": sha}) as output:
+        for name, mode, data in files:
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            item.mode = mode
+            output.addfile(item, io.BytesIO(data))
+    return gzip.compress(out.getvalue(), mtime=0)
+
+
 def package(archive, manifest, sha, tree):
     check(manifest["tree"] and manifest["sha"]==tree and not manifest["truncated"],"incomplete tree")
     wanted={row["path"]:row for row in manifest["tree"] if row["type"]!="tree"
@@ -55,8 +66,8 @@ def package(archive, manifest, sha, tree):
     check(EXAMPLES.union({"apps/console/public/index.html","apps/healing-hub/src/index.mjs"})<=wanted.keys(),
           "missing runtime files")
     check(sum(item.get("size",0) for item in wanted.values())<=7000000,"runtime size limit")
-    out=io.BytesIO()
-    with tarfile.open(archive,"r:gz") as source,tarfile.open(fileobj=out,mode="w",pax_headers={"comment":sha}) as output:
+    files = []
+    with tarfile.open(archive,"r:gz") as source:
         check(source.pax_headers.get("comment")==sha,"archive commit mismatch")
         prefix="self-healing-agent-hub-"+sha+"/"
         for name,row in sorted(wanted.items()):
@@ -68,11 +79,12 @@ def package(archive, manifest, sha, tree):
             data=source.extractfile(src).read()
             check(hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==row["sha"],
                   "Git blob identity mismatch")
-            item=tarfile.TarInfo(name)
-            item.size=len(data)
-            item.mode=int(row["mode"][-3:],8)
-            output.addfile(item,io.BytesIO(data))
-    result=gzip.compress(out.getvalue(),mtime=0)
+            files.append((name, int(row["mode"][-3:], 8), data))
+    result = compressed_bundle(files, sha)
+    # Preserve existing digests. Only regroup verified files if path order exceeds the cap.
+    if len(result) > MAX_ARCHIVE_BYTES:
+        files.sort(key=lambda file: (Path(file[0]).suffix, file[0]))
+        result = compressed_bundle(files, sha)
     check(len(result)<=MAX_ARCHIVE_BYTES,"bundle too large")
     return result
 
