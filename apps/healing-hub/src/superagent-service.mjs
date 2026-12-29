@@ -517,8 +517,7 @@ export function createSuperagentService({
   }
 
   /** Verify a per-node credential; returns the runtime or throws 401. */
-  async function authenticateNode(credential) {
-    const state = await store.read();
+  function pairedRuntime(state, credential) {
     const runtime = state.runtimes.find(
       (candidate) =>
         candidate.pairingStatus === "paired" &&
@@ -526,7 +525,11 @@ export function createSuperagentService({
     );
     if (!runtime)
       throw new HealingError(401, "NODE_AUTH_REQUIRED", "节点凭据无效或已被撤销。");
-    return publicRuntime(runtime);
+    return runtime;
+  }
+
+  async function authenticateNode(credential) {
+    return publicRuntime(pairedRuntime(await store.read(), credential));
   }
 
   async function heartbeat(credential) {
@@ -575,8 +578,11 @@ export function createSuperagentService({
             ) &&
             ["queued", "dispatched", "running", "waiting_approval", "blocked"].includes(run.status)
           ) {
-            run.status = "blocked";
+            // 已领取的任务可能已产生副作用，只有从未交付的排队项能安全改派。
+            run.status = run.status === "queued" && !run.claimedAt ? "cancelled" : "blocked";
             run.updatedAt = iso(now);
+            emit("run.status", { runId: run.id, agentId: run.agentId, status: run.status });
+            syncPlanFromRun(state, emit, run);
           }
       }
       emit("runtime.revoked", { runtimeId });
@@ -612,9 +618,9 @@ export function createSuperagentService({
 
   /** Daemon pulls queued runs for its agents; queued -> dispatched. */
   async function claimRuns(credential) {
-    const runtime = await authenticateNode(credential);
     const claimed = [];
     await transactWithEvents((state, emit) => {
+      const runtime = pairedRuntime(state, credential);
       const agentIds = new Set(
         state.agents.filter((a) => a.runtimeId === runtime.id).map((a) => a.id),
       );
@@ -622,6 +628,7 @@ export function createSuperagentService({
         if (!agentIds.has(run.agentId) || run.status !== "queued") continue;
         run.status = assertRunTransition(run.status, "dispatched");
         run.updatedAt = iso(clock());
+        run.claimedAt = run.updatedAt;
         claimed.push(publicRun(run));
         emit("run.status", { runId: run.id, agentId: run.agentId, status: run.status });
         broadcastRun(state, emit, run, "progress", `任务已派发：${run.task}`);
@@ -633,10 +640,10 @@ export function createSuperagentService({
 
   /** Daemon reports progress / status for a run it owns. */
   async function reportRun(credential, runId, body) {
-    const runtime = await authenticateNode(credential);
-    const input = validateRunReport(body ?? {});
     let updated;
     await transactWithEvents((state, emit) => {
+      const runtime = pairedRuntime(state, credential);
+      const input = validateRunReport(body ?? {});
       const run = state.runs.find((candidate) => candidate.id === runId);
       const agent = run && state.agents.find((a) => a.id === run.agentId);
       if (!run || !agent || agent.runtimeId !== runtime.id)
@@ -869,8 +876,8 @@ export function createSuperagentService({
    * Returns only that node's own Agent config.
    */
   async function nodeModelConfig(credential) {
-    const runtime = await authenticateNode(credential);
     const state = await store.read();
+    const runtime = pairedRuntime(state, credential);
     const agent = state.agents.find((a) => a.runtimeId === runtime.id);
     if (!agent) throw new HealingError(404, "AGENT_NOT_FOUND", "该节点尚无 Agent。");
     const config = modelConfigOf(state, agent.id);
