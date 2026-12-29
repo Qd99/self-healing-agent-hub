@@ -29,6 +29,6 @@ export function renderDeliveryPage(s) {
   return `<section class="ui-card" aria-labelledby="delivery-verification-title">
     <header class="ui-section-header"><h2 id="delivery-verification-title">${icon("PackageCheck", 17)}PR 与 CI 核验记录</h2></header>
     ${cells.length ? table(["任务", "PR 编号", "提交", "CI 核验状态"], cells) : uiEmpty({ icon: "PackageCheck", title: "暂无 PR 与 CI 核验记录" })}
-    <p class="ui-section-note">任务快照未接可信部署回执、实际版本或制品；PR/CI 通过不代表部署完成。</p>
+    <p class="ui-section-note">PR 合并不等于业务交付。任务快照未接可信部署回执、实际版本或制品；PR/CI 通过不代表部署完成。</p>
   </section>`;
 }

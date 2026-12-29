@@ -3,12 +3,16 @@ import { deliveryList } from "../shared/delivery-model.js";
 
 export function rememberDeliveryPopover(root) {
   const canvas = root.querySelector(".delivery-canvas");
+  const tabId = canvas?.querySelector(".dc-tabs input:checked")?.id;
   const opened = canvas?.querySelector("[popover]:popover-open");
-  if (!opened) return;
+  if (!opened && !tabId) return;
   const context = canvas.dataset.deliveryContext;
-  const id = opened.id, scroll = opened.scrollTop;
+  const id = opened?.id, scroll = opened?.scrollTop;
   const focusId = root.ownerDocument.activeElement?.id;
   return () => {
+    const tab = tabId && root.ownerDocument.getElementById(tabId);
+    if (tab) tab.checked = true;
+    if (!id) return;
     const replacement = root.ownerDocument.getElementById(id);
     if (!replacement || !context || replacement.closest(".delivery-canvas")?.dataset.deliveryContext !== context) return;
     replacement.showPopover();
