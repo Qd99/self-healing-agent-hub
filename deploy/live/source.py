@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPO = "Qd99/self-healing-agent-hub"
 ROOT = Path(__file__).resolve().parent
+MAX_ARCHIVE_BYTES = 700 * 1024  # Match the compressed input bound in activate.unpack.
 GATES = ["npm ci --ignore-scripts --no-audit --no-fund", "npm run lint",
          "node scripts/generate-contract.mjs --check", "npm run build",
          "Exercise paired behavior gate offline", "npm test"]
@@ -72,7 +73,7 @@ def package(archive, manifest, sha, tree):
             item.mode=int(row["mode"][-3:],8)
             output.addfile(item,io.BytesIO(data))
     result=gzip.compress(out.getvalue(),mtime=0)
-    check(len(result)<=620000,"bundle too large")
+    check(len(result)<=MAX_ARCHIVE_BYTES,"bundle too large")
     return result
 
 

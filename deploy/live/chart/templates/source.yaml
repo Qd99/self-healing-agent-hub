@@ -1,4 +1,4 @@
-{{- if or (ne .Release.Name "healing-hub-live") (ne .Release.Namespace "argocd") (not (regexMatch "^[a-f0-9]{64}$" .Values.bundle)) }}
+{{- if or (not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.runtimeDigest)) (ne .Release.Name "healing-hub-live") (ne .Release.Namespace "argocd") (not (regexMatch "^[a-f0-9]{64}$" .Values.bundle)) }}
 {{- fail "Invalid Hub release coordinates" }}
 {{- end }}
 apiVersion: v1
@@ -47,7 +47,6 @@ metadata:
   name: hub-input
   namespace: healing-hub-live
 binaryData:
-  runtime.tgz: HUB_VERIFIED_ARCHIVE
   release.tgz: {{ .Values.chartData | quote }}
 data:
   index.yaml: |
@@ -112,7 +111,7 @@ spec:
             - |
               const read = path => require('node:fs').readFileSync('/data/' + path);
               const hash = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
-              const chart = read('release.tgz'), bundle = read('runtime.tgz');
+              const chart = read('release.tgz'), bundle = require('node:fs').readFileSync('/runtime/runtime.tgz');
               if (hash(chart) !== '{{ .Values.chartHash }}' || hash(bundle) !== '{{ .Values.bundle }}') process.exit(1);
               const files = new Map([
                 ['/runtime.tgz',bundle],
@@ -130,6 +129,11 @@ spec:
             periodSeconds: 3
           volumeMounts:
             - {name: source, mountPath: /data, readOnly: true}
+            - {name: runtime, mountPath: /runtime, readOnly: true}
       volumes:
         - name: source
           configMap: {name: hub-input}
+        - name: runtime
+          image:
+            reference: "127.0.0.1:30500/healing-hub/runtime@{{ .Values.runtimeDigest }}"
+            pullPolicy: IfNotPresent
