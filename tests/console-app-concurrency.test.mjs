@@ -1395,3 +1395,20 @@ test("zero overview approvals never falls back to another project or a gate with
   assert.equal(page().includes('id="approval-decision-form"'), false);
   assert.deepEqual(requests, []);
 });
+
+for (const previous of ["pending", "all"]) {
+  test("overview opens only pending approvals for its project after " + previous, () => {
+    const { app, click, page, requests } = approvalApp(approvalSnapshot());
+    app.state.approvalFilter = previous;
+    app.state.approvalTaskId = "closed";
+    app.state.approvalComment = "previous draft";
+    click(overviewCount);
+    assert.equal(app.state.approvalFilter, "pending");
+    const rows = [...page().matchAll(/<button[^>]*class="af-request [^>]*data-id="([^"]+)"[^>]*>/g)]
+      .filter(([button]) => !button.includes(" hidden")).map(([, id]) => id);
+    assert.deepEqual(rows, ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    assert.doesNotMatch(page(), /previous draft|data-id="other-(project|repo)"/);
+    assert.deepEqual(requests, []);
+  });
+}
