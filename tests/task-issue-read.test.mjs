@@ -151,3 +151,27 @@ test("PR, issue list and publication source keep their original shape", async ()
   }
   assert.equal(source.item.contractHash, digest([issue.title, issue.body, issue.state]));
 });
+
+test("issue lists keep compatible rows and filter GitHub PRs before projecting planning data", async () => {
+  const page = await fixture([
+    { ...issue, number: 9, pull_request: {}, html_url: "https://github.com/owner/repo/pull/9" },
+    issue,
+    { ...issue, number: 8, repository_url: base, html_url: "https://github.com/Owner/Repo/issues/8" },
+  ]).connector.read("github-issues", snapshot);
+  assert.deepEqual(page.items.map(item => item.number), [7, 8]);
+  assert.equal(page.sync.sourceInstanceId, "github:owner/repo");
+});
+
+for (const fields of [
+  { repository_url: "https://api.github.com/repos/other/repo" },
+  { html_url: "https://github.com/other/repo/issues/7" },
+  { repository: { full_name: "other/repo" } },
+  { url: base + "/issues/17" },
+]) {
+  test("conflicting " + Object.keys(fields)[0] + " cannot enter the bound issue list or draft", async () => {
+    const foreign = { ...issue, ...fields };
+    const list = fixture([foreign]).connector;
+    await assert.rejects(list.read("github-issues", snapshot), { code: "UPSTREAM_FORMAT" });
+    await assert.rejects(fixture(foreign).connector.issueSource(snapshot, 7), { code: "WORKBENCH_NOT_FOUND" });
+  });
+}
