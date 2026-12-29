@@ -110,6 +110,8 @@ export const existingOperations = Object.freeze({
   testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
+  grafanaPanelCatalogRead: read("/workbench/panels", "panel-catalog"),
+  alertRulesRead: read("/workbench/alert-rules"),
   alertHistoryRead: read("/advanced/alerts", "alert-history"),
   profilesRead: read("/advanced/profiles", "profiles"),
   jobsRead: read("/advanced/jobs"),
@@ -364,6 +366,8 @@ export function isJenkinsInput(name, value) {
 
 export function validEvidenceFields(detail) {
   const { part, state, data, page, pages, publicOrigin } = detail;
+  if (detail.stageFinished !== undefined && (part !== "logs" || typeof detail.stageFinished !== "boolean" ||
+      !["ready", "partial", "not-collected"].includes(state))) return false;
   if (publicOrigin !== undefined && !isJenkinsPublicOrigin(publicOrigin)) return false;
   if (page !== undefined || pages !== undefined) {
     if (part !== "logs" || !["ready", "partial", "not-collected"].includes(state) ||
@@ -688,6 +692,13 @@ export function validateExisting(action, value) {
       break;
     case "github-detail":
       githubDetail(value);
+      break;
+    case "panel-catalog":
+      check(nonempty(value.namespace) && record(value.dashboard) && nonempty(value.dashboard.uid) &&
+        Array.isArray(value.dashboards) && value.dashboards.includes(value.dashboard.uid) &&
+        Array.isArray(value.datasources) && Array.isArray(value.panels) &&
+        value.panels.every(p => record(p) && Number.isSafeInteger(p.id) &&
+          p.id > 0 && text(p.title) && typeof p.canEmbed === "boolean"));
       break;
     case "series":
       check(

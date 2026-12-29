@@ -13,13 +13,14 @@ import {
 } from "./administration-model.js";
 import { agentStatusLabel } from "./collab-model.js";
 import { findingEvents } from "./monitoring-findings.js";
+import { currentWorkspace } from "./workspace97-model.js";
 import {
   FINDING_FILTERS, RANGE_DAYS, activityFacets, agentRanking, budgetState,
   costSeries, initialOps99State, money, opsActivityRows, repairReplay,
   runsInRange, visibleFindings,
 } from "./ops99-model.js";
 
-const ops = (s) => s.ops99 || initialOps99State();
+const ops = (s) => currentWorkspace(s, "ops99") || initialOps99State();
 const time = (value) => {
   const d = new Date(value);
   return Number.isNaN(+d) ? "—" : new Intl.DateTimeFormat("zh-CN", {
@@ -29,8 +30,8 @@ const time = (value) => {
 };
 const empty = (title, description = "") =>
   `<div class="o99-empty">${uiEmpty({ icon: "Inbox", title, description })}</div>`;
-const more = (label, body, route = "") =>
-  `<details class="ui-card ui-fold o99-fold" ${route}><summary>${e(label)}</summary><div class="ui-fold-content">${body}</div></details>`;
+const more = (label, body) =>
+  `<details class="ui-card ui-fold o99-fold"><summary>${e(label)}</summary><div class="ui-fold-content">${body}</div></details>`;
 const chips = (items, current, action) => `<div class="o99-chips" role="group">
   ${items.map(([value, label]) => `<button type="button" class="o99-chip ${String(value) === String(current) ? "is-on" : ""}"
     data-action="${action}" data-value="${e(value)}" aria-pressed="${String(value) === String(current)}">${e(label)}</button>`).join("")}</div>`;
@@ -92,6 +93,7 @@ export function renderMetrics99(s) {
        <p class="ui-section-note">按北京时间的创建日汇总 Run 账本中的成本。无 Run 的日期为 0。</p>`
     : empty("该范围内暂无 Run 成本", "账本含成本字段时显示。");
   return `<div class="o99-page">
+    ${card("完整性能监控", "Activity", renderWorkbenchPage(s))}
     ${kpis([
       ["范围成本", ready && (!series.runCount || series.reported) ? money(series.total) : "未采集", ready ? `近 ${o.rangeDays} 天 · ${series.reported}/${series.runCount} 条含成本` : "等待用量数据"],
       ["Agent", ready ? String(o.agents.length) : "未采集", ready ? `${o.agents.filter((a) => a.status !== "offline").length} 个在线` : ""],
@@ -106,7 +108,6 @@ export function renderMetrics99(s) {
       ? ranking.map((row, i) => `<div class="o99-rowline o99-rank"><span>${i + 1}. ${e(row.name)}</span>
           <small>${row.reported}/${row.runs} 条含成本</small><strong>${cost(row)}</strong></div>`).join("")
       : empty("暂无排行数据")))}
-    ${more("完整性能监控（旧视图：指标 / 实时告警 / 告警接入 / 服务性能 / 告警历史）", renderWorkbenchPage(s), `data-route-panel="metrics" ${s.consoleRoute?.expanded ? "open" : ""}`)}
     ${mobileBar([["刷新", "refresh"], ["自愈", "navigate", 'data-view="healing"'], ["执行器", "navigate", 'data-view="engines"']])}
   </div>`;
 }
@@ -188,20 +189,21 @@ export function renderHealing99(s, legacy) {
 /* ---------------- Engines ---------------- */
 
 function configDrawer(s, o, agent) {
+  const title = `${agent.name} · 模型 / Key`;
+  if (o.configState === "loading") return drawer(title, empty("正在读取配置…"), "ops99-config-close");
+  if (o.configState === "error") return drawer(title, empty("配置读取失败", o.configError), "ops99-config-close");
   const cfg = o.configByAgent[agent.id] || {};
   const usage = o.usageByAgent[agent.id] || {};
   const b = budgetState(usage, cfg);
-  const loading = o.configState === "loading";
-  return drawer(`${agent.name} · 模型 / Key`, `
-    ${o.configState === "error" ? empty("配置读取失败", o.configError) : ""}
+  return drawer(title, `
     ${props([
       ["状态", e(agentStatusLabel(agent.status))],
       ["Key", cfg.keyMasked ? e(cfg.keyMasked) : b.keyStatus === "revoked" ? "已撤销" : "未配置"],
       ["今日已用 / 累计", e(`${money(usage.dailySpend ?? 0)} / ${money(usage.costTotal ?? 0)} · ${usage.runCount ?? 0} 个 Run`)],
     ])}
     <form id="ops99-config-form" class="o99-form" data-agent="${e(agent.id)}">
-      <label>Provider<input class="ui-input" name="provider" required maxlength="64" value="${e(cfg.provider || "")}" ${loading ? "disabled" : ""}></label>
-      <label>模型<input class="ui-input" name="model" required maxlength="128" value="${e(cfg.model || "")}" ${loading ? "disabled" : ""}></label>
+      <label>Provider<input class="ui-input" name="provider" required maxlength="64" value="${e(cfg.provider || "")}"></label>
+      <label>模型<input class="ui-input" name="model" required maxlength="128" value="${e(cfg.model || "")}"></label>
       <label>单 Run 预算<input class="ui-input" name="budgetPerRun" type="number" min="0" step="any" value="${e(cfg.budgetPerRun ?? "")}"></label>
       <label>每日预算<input class="ui-input" name="budgetDaily" type="number" min="0" step="any" value="${e(cfg.budgetDaily ?? "")}"></label>
       <label>API Key${cfg.keyMasked ? `（当前 ${e(cfg.keyMasked)}）` : ""}<input class="ui-input" name="apiKey" type="password" autocomplete="off" placeholder="留空不改"></label>
@@ -305,4 +307,3 @@ export function renderActivity99(s) {
     ${mobileBar([["导出 CSV", "ops99-export-csv"], ["刷新", "refresh"], ["指标", "navigate", 'data-view="metrics"']])}
   </div>`;
 }
-

@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { snapshot, deferred } from "../apps/console/test/helpers/snapshot.mjs";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
+import { initialCollabState } from "../apps/console/public/collab-model.js";
+import { createOps99Controller } from "../apps/console/public/ops99-controller.js";
+import { createRnd98Controller } from "../apps/console/public/rnd98-controller.js";
+import { consoleHref, parseConsoleRoute } from "../apps/console/public/console-route.js";
 import { overviewReports } from "../apps/console/public/workspace97-views.js";
-import { renderShell } from "../apps/console/public/views.js";
+import { pages, renderShell } from "../apps/console/public/views.js";
 
 test("digit reports and presentation use the same project, Shanghai days and cost observations", (t) => {
   const now = Date.parse("2026-06-01T17:00:00Z"); // 01:00 on June 2 in Shanghai.
@@ -90,10 +94,14 @@ test("overview separates reported Run states from the unavailable budget alert s
   assert.equal(budget(unloaded), "未采集");
   assert.ok(unloaded.includes("Run 状态未读取"));
   for (const runs of [[], [{ status: "blocked" }, { status: "waiting_approval" }, { status: "completed" }]]) {
-    const html = renderShell({ ...state, collab: { loaded: true, agents: [], runs } });
+    const collab = { ...initialCollabState(state.snapshot), loaded: true, agents: [], runs };
+    const html = renderShell({ ...state, collab });
     assert.equal(budget(html), "未采集");
     assert.ok(html.includes(`Run 阻塞 ${runs.length ? 1 : 0} · 待审批 ${runs.length ? 1 : 0}`));
     assert.doesNotMatch(html, /无预算告警|可能触及预算门禁/);
+    const next = renderShell({ ...state, collab, snapshot: snapshot({ csrfToken: "next-session" }) });
+    assert.ok(next.includes("Run 状态未读取"));
+    assert.doesNotMatch(next, /Run 阻塞 \d/);
   }
 });
 
@@ -142,8 +150,6 @@ test("AI指标 reads scoped Worker samples even without advanced evaluation jobs
 });
 
 test("public evaluation links and sibling tabs keep the approved hashes", async () => {
-  const { parseConsoleRoute, consoleHref } = await import("../apps/console/public/console-route.js");
-  const { pages } = await import("../apps/console/public/views.js");
   for (const alias of ["eval", "ai-evaluations"]) {
     const route = parseConsoleRoute(`#${alias}?samples=regression`, pages);
     assert.equal(route.view, "ai-evaluations");
@@ -155,6 +161,45 @@ test("public evaluation links and sibling tabs keep the approved hashes", async 
     for (const link of links) assert.ok(tabs.includes(`href="#${link}"`));
   }
 });
+
+test("visible monitoring tabs keep their public selection without opening a second workspace", () => {
+  const state = { view: "metrics", mode: "live", snapshot: snapshot(), consoleRoute: parseConsoleRoute("#metrics", pages) };
+  const html = renderShell(state);
+  for (const tab of ["panels", "alert-rules"]) {
+    assert.equal(html.split('data-tab="' + tab + '"').length - 1, 1);
+    const href = consoleHref({ ...state, workbench: { view: "metrics", tab } });
+    assert.equal(href, "#metrics?tab=" + tab);
+    assert.equal(parseConsoleRoute(href, pages).workbench.tab, tab);
+  }
+  const workbench = { view: "metrics", tab: "metrics", metric: "memory", range: "6h", namespace: "local" };
+  const href = consoleHref({ ...state, workbench });
+  assert.deepEqual(parseConsoleRoute(href, pages).workbench, { tab: "metrics", metric: "memory", range: "6h" });
+  assert.ok(!href.includes("local"));
+});
+
+for (const [hash, create, key, field, value] of [
+  ["#metrics?days=30", createOps99Controller, "ops99", "rangeDays", 30],
+  ["#tests?outcome=fail", createRnd98Controller, "rnd98", "resultFilter", "fail"],
+]) {
+  test(hash + " survives binding the first snapshot and reloading a session", async () => {
+    const consoleRoute = parseConsoleRoute(hash, pages);
+    const state = { mode: "live", view: consoleRoute.view, consoleRoute, snapshot: null };
+    const api = {
+      async superagentAgents() { return { agents: [] }; },
+      async superagentRuns() { return { runs: [] }; },
+      async readAdvanced() { return { enabled: false }; },
+    };
+    const ctrl = create({ state, api, render() {} });
+    state[key][field] = value;
+    for (const session of ["first", "second"]) {
+      const previous = state[key];
+      state.snapshot = snapshot({ csrfToken: session });
+      await ctrl.sync();
+      assert.notEqual(state[key], previous);
+      assert.equal(state[key][field], value);
+    }
+  });
+}
 
 test("pausing the report freezes incoming data and keeps period choices usable until resume", async (t) => {
   const { createWorkspace97Controller } = await import("../apps/console/public/workspace97-controller.js");

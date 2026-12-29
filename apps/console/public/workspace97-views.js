@@ -11,7 +11,7 @@ import { initialWorkbench, workbenchScope } from "./workbench-model.js";
 import {
   approvalHistory, blockedList, blockedReason, decisionSummary, displayStatus,
   overviewStats, pendingApprovals, priorityLabel, priorityQueue, recentActivity, requirementTree,
-  statusLabel97,
+  statusLabel97, currentWorkspace, workspaceSummary,
 } from "./workspace97-model.js";
 
 const time = (v) => {
@@ -31,7 +31,7 @@ const taskBtn = (item, label) =>
   `<button type="button" class="ws97-row-main" data-action="ws97-task-open" data-id="${e(item.task.id)}">${label}</button>`;
 
 function decisionLine(s) {
-  const d = decisionSummary(s.snapshot, s.collab);
+  const d = decisionSummary(s.snapshot, workspaceSummary(s));
   const cell = (label, value, view, alert) =>
     `<button type="button" class="ws97-decision ${alert ? "is-alert" : ""}" data-action="navigate" data-view="${view}">
       <span>${e(label)}</span><strong>${e(value)}</strong></button>`;
@@ -45,7 +45,7 @@ function decisionLine(s) {
 }
 
 function ringsAndCost(s) {
-  const d = decisionSummary(s.snapshot, s.collab);
+  const d = decisionSummary(s.snapshot, workspaceSummary(s));
   const rings = d.rings.map((r) => `<div class="ws97-ring"><span>${e(r.name)}</span>
     <span class="ws97-bar" role="img" aria-label="${e(r.name)} ${r.score}%"><i style="width:${r.score}%"></i></span>
     <b>${r.score}%</b></div>`).join("");
@@ -59,7 +59,7 @@ function ringsAndCost(s) {
   </section>`;
 }
 
-export function overviewReports(s, st = overviewStats(s.snapshot, s.collab, s.reportTime ?? Date.now(), s.days)) {
+export function overviewReports(s, st = overviewStats(s.snapshot, workspaceSummary(s), s.reportTime ?? Date.now(), s.days)) {
   const period = st.days.length;
   const maxDay = Math.max(1, ...st.days.map((d) => d.total));
   const bars = st.days.map((d) => `<div class="ws97-day" title="${e(d.key)} 共 ${d.total} · 完成 ${d.completed} · 失败 ${d.failed}${d.successRate == null ? "" : ` · 成功率 ${d.successRate}%`}">
@@ -99,7 +99,7 @@ export function overviewReports(s, st = overviewStats(s.snapshot, s.collab, s.re
 
 export function renderOverview97(s) {
   if (!s.snapshot) return empty("尚未连接管理服务", "连接后显示决策行与阻塞清单");
-  const stats = overviewStats(s.snapshot, s.collab, Date.now(), s.days);
+  const stats = overviewStats(s.snapshot, workspaceSummary(s), Date.now(), s.days);
   const blocked = blockedList(s.snapshot);
   const queue = priorityQueue(s.snapshot);
   const activity = recentActivity(s.snapshot, 10);
@@ -160,7 +160,7 @@ function evidenceChain(item) {
 }
 
 export function taskDrawer(s) {
-  const id = s.workspace97?.drawerTaskId;
+  const id = currentWorkspace(s, "workspace97")?.drawerTaskId;
   const item = s.snapshot?.tasks?.find((t) => t.task.id === id);
   if (!item) return "";
   const status = displayStatus(item);
@@ -240,7 +240,7 @@ export function renderTasks97(s) {
     ${s.bulkResult ? `<p class="ws97-hint" role="status">批量结果：已处理 ${(s.bulkResult.report || s.bulkResult).applied?.length || 0} 项，
       跳过 ${(s.bulkResult.report || s.bulkResult).skipped?.length || 0} 项
       <button type="button" class="ws97-link" data-action="bulk-result-dismiss">关闭</button></p>` : ""}
-    <div class="ws97-layout ${s.workspace97?.drawerTaskId ? "has-drawer" : ""}">
+    <div class="ws97-layout ${currentWorkspace(s, "workspace97")?.drawerTaskId ? "has-drawer" : ""}">
     <section class="ws97-card" aria-label="任务列表">
       ${list.items.length ? list.items.map((item) => {
         const id = item.task.id;
@@ -267,7 +267,8 @@ export function renderTasks97(s) {
 function approvalEntry(s) {
   const pending = pendingApprovals(s.snapshot);
   const history = approvalHistory(s.snapshot);
-  const chosen = pending.find((t) => t.task.id === s.workspace97?.approvalTaskId) || pending[0];
+  const ws = currentWorkspace(s, "workspace97");
+  const chosen = pending.find((t) => t.task.id === ws?.approvalTaskId) || pending[0];
   const flow = chosen ? getApprovalFlow(chosen) : null;
   const canDecide = chosen && s.snapshot.capabilities?.approve && !s.pendingAction && !s.authRequired;
   return `<section class="ws97-card" aria-label="审批入口"><h2>审批入口</h2>
@@ -281,8 +282,8 @@ function approvalEntry(s) {
         data-task-id="${e(chosen.task.id)}" data-node-id="${e(flow.currentNodeId)}" data-round="${e(flow.round)}">
       <input type="hidden" name="round" value="${e(flow.round)}">
       <label>审批意见（通过可选，拒绝必填）
-        <textarea name="comment" maxlength="500" rows="2" ${canDecide ? "" : "disabled"}>${e(s.approvalComment || "")}</textarea></label>
-      ${s.approvalError ? `<p class="ws97-error" role="alert">${e(s.approvalError)}</p>` : ""}
+        <textarea name="comment" maxlength="500" rows="2" ${canDecide ? "" : "disabled"}>${e(ws && s.approvalComment || "")}</textarea></label>
+      ${ws && s.approvalError ? `<p class="ws97-error" role="alert">${e(s.approvalError)}</p>` : ""}
       <div class="ws97-row-actions">
         <button type="submit" name="decision" value="reject-gate" class="btn" ${canDecide ? "" : "disabled"}>拒绝</button>
         <button type="submit" name="decision" value="approve-gate" class="btn btn-primary" ${canDecide ? "" : "disabled"}>批准</button>
@@ -301,7 +302,7 @@ export function renderRequirements97(s) {
   const w = current ? s.workbench : initialWorkbench("requirements");
   const items = w.tab === "github-prs" ? [] : (w.data?.items || []);
   const tree = requirementTree(items, w.detail?.item);
-  const ws = s.workspace97 || {};
+  const ws = currentWorkspace(s, "workspace97") || {};
   const convertItem = items.find((i) => i.number === ws.convertNumber);
   return `<div class="ws97-page">
     ${approvalEntry(s)}

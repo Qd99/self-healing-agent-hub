@@ -1,4 +1,5 @@
 import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "./console-route.js";
+import { paintConsoleWithPanel } from "./grafana-frame.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
@@ -165,19 +166,27 @@ const workbenchController = createWorkbenchController({
   state, api, render, runMutation, requireAuthentication,
   refreshSnapshot: (options) => loadData(state.mode, options),
 });
-let collabController = newCollabController();
-const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, go, runMutation,
+const collabController = createCollabController({ state, api, render, toast, requireAuthentication: expireCollabSession, go });
+const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, requireAuthentication, go, runMutation,
   refreshReport: () => loadData(state.mode, { background: true }) });
 document.addEventListener("fullscreenchange", workspace97Controller.onFullscreenChange);
-const rnd98Controller = createRnd98Controller({ state, api, render, toast, runMutation,
+const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
   onSelectRun: () => void workbenchController.sync() });
-let ops99Controller;
-function resetOps() {
-  ops99Controller = createOps99Controller({ state, api, render, toast });
-  if (state.ops99 && state.consoleRoute?.view === "metrics") state.ops99.rangeDays = state.consoleRoute.costDays;
+const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
+const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+function resetWorkspaceData() {
+  filterHistory.clear();
+  state.aiDetailOpen = false;
+  if (state.reportScreen) workspace97Controller.closeReport();
+  jenkinsController.reset();
+  workbenchController.reset();
+  collabController.reset();
+  workspace97Controller.reset();
+  rnd98Controller.reset();
+  ops99Controller.reset();
+  kr100Controller.reset();
+  resetTrace();
 }
-resetOps();
-const kr100Controller = createKr100Controller({ state, api, render, toast });
 restoreLinkedRoute(initialRoute);
 app.addEventListener("toggle", event => {
   const panel = event.target;
@@ -187,8 +196,6 @@ app.addEventListener("toggle", event => {
   }
   workbenchController.handleToggle(event);
 }, true);
-for (const type of ["compositionstart", "compositionend", "focusout"])
-  app.addEventListener(type, (event) => collabController.composition(event), true);
 for (const type of ["pointerdown", "compositionstart"])
   app.addEventListener(type, jenkinsController.holdPicker, true);
 for (const type of ["pointerup", "pointercancel", "click", "change", "focusout", "compositionend", "keydown"])
@@ -206,25 +213,9 @@ function fitFlowCanvas(canvas) {
   space.style.setProperty("--af-fit", String(fit));
 }
 
-function newCollabController() {
-  return createCollabController({ state, api, render, toast, go, requireAuthentication: expireCollabSession });
-}
-
-function expireCollabSession(error) {
-  loadSequence += 1;
-  abortController?.abort();
-  state.loading = state.refreshing = false;
-  requireAuthentication(error);
-  render();
-}
-
-function resetCollab() {
-  collabController.reset();
-  collabController = newCollabController();
-}
-
+let panelOwner = null;
 function render() {
-  if (jenkinsController.deferRender() || (chatFocusView() && collabController.deferRender())) return;
+  if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -236,7 +227,7 @@ function render() {
   const inTrace = state.view === "trace";
   const traceFocus = inTrace && active?.closest?.(".trace-page");
   const scrollSelector = state.view === "jenkins"
-    ? "#jenkins-job-results"
+    ? "#jenkins-job-results, #jenkins-log-output"
     : inTrace
     ? "[data-trace-scroll]"
     : state.view === "requirements"
@@ -247,7 +238,7 @@ function render() {
         app.querySelectorAll(scrollSelector),
         ({ id, dataset, scrollTop, scrollLeft }) => ({
           id,
-          key: dataset?.requirementScroll ?? dataset?.jobQuery,
+          key: dataset?.requirementScroll ?? dataset?.jobQuery ?? dataset?.logKey,
           scrollTop,
           scrollLeft,
         }),
@@ -285,7 +276,11 @@ function render() {
     ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
     : null;
   const restoreThread = chatFocusView() && collabController.preserveThread(app);
-  app.innerHTML = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  const nextPanelOwner = state.view === "metrics" && !state.authRequired && state.workbench?.embedPanelId
+    ? state.workbench : null;
+  const html = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  paintConsoleWithPanel(app, html, nextPanelOwner !== null && nextPanelOwner === panelOwner);
+  panelOwner = nextPanelOwner;
   if (state.aiDetailOpen) {
     const dialog = document.getElementById("ai-detail-dialog");
     if (dialog) dialog.showModal();
@@ -312,10 +307,14 @@ function render() {
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
-    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery) === previous.key) {
+    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery ?? replacement.dataset?.logKey) === previous.key) {
       replacement.scrollTop = previous.scrollTop;
       replacement.scrollLeft = previous.scrollLeft;
     }
+  }
+  if (state.view === "jenkins" && state.jenkinsWorkspace?.following) {
+    const output = document.getElementById("jenkins-log-output");
+    if (output) output.scrollTop = output.scrollHeight;
   }
   if (focusId && !active?.isConnected) {
     const replacement = document.getElementById(focusId) ?? (
@@ -684,17 +683,13 @@ function setSnapshot(next) {
     state.authRequired = false;
     state.authError = "";
   } else demoSnapshot = next;
-  const projectChanged =
-    state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
-  if (state.pausedReport && (projectChanged || state.snapshot?.csrfToken !== next.csrfToken ||
-      state.snapshot?.auth?.actor !== next.auth?.actor)) workspace97Controller.closeReport();
-  if (state.snapshot && (projectChanged || state.snapshot.csrfToken !== next.csrfToken ||
-      state.snapshot.auth?.actor !== next.auth?.actor)) {
-    filterHistory.clear();
-    resetOps();
-  }
-  if (projectChanged) {
-    resetCollab();
+  const ownershipChanged = state.snapshot && (
+    state.snapshot.project.id !== next.project.id ||
+    state.snapshot.project.repo !== next.project.repo ||
+    state.snapshot.csrfToken !== next.csrfToken ||
+    state.snapshot.auth?.actor !== next.auth?.actor
+  );
+  if (ownershipChanged) {
     taskController.reset(true);
     administrationController.reset();
     closeDetail();
@@ -702,21 +697,21 @@ function setSnapshot(next) {
     state.createDraft = null;
     state.approvalComment = "";
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.snapshot = next;
   state.error = "";
   return true;
 }
+function expireCollabSession(error) {
+  loadSequence += 1;
+  abortController?.abort();
+  api.invalidateReads();
+  state.loading = state.refreshing = false;
+  requireAuthentication(error);
+}
 function requireAuthentication(error) {
-  filterHistory.clear();
-  resetOps();
-  resetCollab();
-  workbenchController.reset();
-  jenkinsController.reset();
-  resetTrace();
+  resetWorkspaceData();
   state.authRequired = true;
   state.authError = error?.message || "登录已过期，请重新输入管理令牌。";
   state.resumeCreate = createDialog.open || state.resumeCreate;
@@ -733,9 +728,6 @@ async function loadData(mode = state.mode, { background = false } = {}) {
   abortController = controller;
   const changed = mode !== state.mode;
   if (changed) {
-    filterHistory.clear();
-    resetOps();
-    resetCollab();
     closeDetail();
     closeCreate();
     taskController.reset(true);
@@ -745,9 +737,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     state.approvalComment = "";
     state.createDraft = null;
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.mode = mode;
   state.loading = !state.snapshot;
@@ -819,7 +809,6 @@ async function authenticate(form) {
   abortController = null;
   state.loading = false;
   state.refreshing = false;
-  resetCollab();
   state.authPending = true;
   state.authError = "";
   jenkinsController.reset();
@@ -1136,16 +1125,13 @@ document.addEventListener("click", (event) => {
         loadSequence += 1;
         abortController?.abort();
         state.snapshot = null;
-        resetCollab();
         state.authRequired = true;
         state.authError = "";
         state.createDraft = null;
         state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
-    jenkinsController.reset();
-        workbenchController.reset();
-        resetTrace();
+        resetWorkspaceData();
         closeDetail();
         closeCreate();
         taskController.reset(true);
@@ -1220,7 +1206,6 @@ function captureCiImportDraft(target) {
   return true;
 }
 document.addEventListener("input", (event) => {
-  if (collabController.handleInput(event)) return;
   if (state.view === "trace" && event.target.id === "trace-run-search") {
     state.traceQuery = String(event.target.value ?? "").slice(0, 120);
     if (!event.isComposing) render();
@@ -1643,23 +1628,26 @@ for (const dialog of [detailDialog, createDialog, bulkDialog])
     )
       dialog.close();
   });
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  if (chatFocusView()) state.navExpandedInChat = !collapsed;
+  try {
+    localStorage.setItem("heal-sidebar-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
 function toggleSidebar() {
-  const expand = sidebarEffectivelyCollapsed();
-  if (chatFocusView()) {
-    state.navExpandedInChat = expand;
-    if (expand) state.sidebarCollapsed = false;
-  } else state.sidebarCollapsed = !expand;
-  try { localStorage.setItem("heal-sidebar-collapsed", state.sidebarCollapsed ? "1" : "0"); } catch {}
+  // Chat toggles stay local unless expanding a saved desktop collapse.
+  if (chatFocusView() && !state.sidebarCollapsed)
+    state.navExpandedInChat = !state.navExpandedInChat;
+  else setSidebarCollapsed(!state.sidebarCollapsed);
   render();
 }
 
 function setSidebarWidth(width) {
-  state.sidebarCollapsed = width < 132;
+  setSidebarCollapsed(width < 132);
   if (!state.sidebarCollapsed) state.sidebarWidth = Math.min(360, Math.max(160, width));
-  if (chatFocusView()) state.navExpandedInChat = !state.sidebarCollapsed;
   try {
     localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
-    localStorage.setItem("heal-sidebar-collapsed", state.sidebarCollapsed ? "1" : "0");
   } catch {}
   render();
 }

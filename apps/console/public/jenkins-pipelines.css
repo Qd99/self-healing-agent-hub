@@ -215,3 +215,24 @@
     margin-left: auto;
   }
 }
+
+.jk-sample-status {
+  padding: 6px 12px;
+  color: #b1b9c4;
+  border-top: 1px solid #404851;
+  font-size: 12.5px;
+}
+.jk-prototype .jk-console-body { font-size: 12.5px; }
+@media (max-width: 600px) {
+  .jk-console header button, .jk-prototype .jk-tabs button { min-height: 44px; }
+  .jk-console header { gap: 8px; }
+}
+
+.jk-overview-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.jk-overview-summary p { margin: 4px 0 0; color: var(--muted); }

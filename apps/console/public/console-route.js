@@ -3,7 +3,7 @@
 import { workbenchTabs } from "./workbench-model.js";
 
 export const linkedView = view => ["tests", "ai-evaluations", "metrics", "ai-metrics"].includes(view);
-const legacyPanel = view => view === "tests" || view === "metrics";
+const legacyPanel = view => view === "tests";
 const rules = {
   evaluation: [["samples", "detailFilter", ["all", "regression", "other"]]],
   "test-run": [["samples", "detailFilter", ["all", "pass", "fail", "skip", "error", "timeout", "cancelled", "unknown"]]],

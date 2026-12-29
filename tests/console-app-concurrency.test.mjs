@@ -105,17 +105,19 @@ function harness(fetch, { realTasks = false } = {}) {
       return false;
     },
   });
+  const resets = [];
+  const scoped = (name) => () => ({ ...controller(), sync() {}, deferRender() { return false; }, reset() { resets.push(name); } });
   const context = {
     parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
     createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
-    createCollabController: () => ({ ...controller(), sync() {} }),
-    createWorkspace97Controller: () => ({ ...controller(), sync: async () => {} }),
-    createRnd98Controller: () => ({ ...controller(), sync: async () => {} }),
-    createOps99Controller: () => ({ ...controller(), sync: async () => {} }),
-    createKr100Controller: () => ({ ...controller(), sync: async () => {} }),
+    createCollabController: scoped("Collab"),
+    createWorkspace97Controller: scoped("Workspace97"),
+    createRnd98Controller: scoped("Rnd98"),
+    createOps99Controller: scoped("Ops99"),
+    createKr100Controller: scoped("Kr100"),
     createMonitoringController: controller,
     createCiController,
     createJenkinsWorkspaceController,
@@ -175,6 +177,7 @@ function harness(fetch, { realTasks = false } = {}) {
   );
   return {
     ...context.application,
+    resets,
     window: context.window,
     location: context.location,
     listeners,
@@ -1215,4 +1218,24 @@ test("workspace runtime reads follow the active tab and its filter is distinct f
   await settle();
   assert.deepEqual(runtimes, ["summary", "queue", "nodes"]);
   assert.equal(reads.length, 1);
+});
+
+test("all workspace caches reset before a project, repository or login can be reused", () => {
+  const app = harness(() => { throw new Error("unexpected request"); });
+  const expected = ["Collab","Kr100","Ops99","Rnd98","Workspace97"];
+  const current = snapshot();
+  app.setSnapshot(current);
+  app.resets.length = 0;
+  app.setSnapshot({...current, revision: current.revision+1});
+  assert.deepEqual(app.resets, []);
+  for (const next of [
+    { ...snapshot(), project: { ...current.project, id: "next" }},
+    { ...snapshot(), project: { ...current.project, id: "next", repo:"org/other" }},
+    { ...snapshot("new-session"),project:{ ...current.project, id:"next",repo:"org/other" }},
+  ]) {
+    app.setSnapshot(next);
+    assert.deepEqual(app.resets.splice(0).sort(), expected);
+  }
+  app.requireAuthentication(new Error("expired"));
+  assert.deepEqual(app.resets.splice(0).sort(),expected);
 });

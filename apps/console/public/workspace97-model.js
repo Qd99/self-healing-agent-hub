@@ -1,8 +1,34 @@
 // Pure helpers for the minimalist workspace (HUB-UI-07-A / #97).
-// Everything derives from the existing snapshot + collab state; no new API.
+// Everything derives from the existing snapshot and agent/run summaries.
 import { getDashboardAnalytics } from "./analytics-model.js";
 import { projectTasks } from "./task-model.js";
 import { getApprovalFlow } from "./approvals.js";
+
+// refreshWorkspace renders before sync. Keep ownership out of the view data and DOM.
+const owners = new WeakMap();
+export const liveWorkspace = (s) => s.mode === "live" && Boolean(s.snapshot?.project?.id) &&
+  !s.authRequired && !s.authPending && s.pendingAction !== "session-logout";
+
+export function bindWorkspace(s, data, source) {
+  const { id, repo } = s.snapshot?.project || {};
+  const session = s.snapshot?.csrfToken;
+  const origin = source?.(s);
+  const active = liveWorkspace(s);
+  owners.set(data, (next) => active === liveWorkspace(next) && id === next.snapshot?.project?.id &&
+    repo === next.snapshot?.project?.repo && session === next.snapshot?.csrfToken && origin === source?.(next));
+  return data;
+}
+
+export function currentWorkspace(s, name) {
+  const data = s[name];
+  return owners.get(data)?.(s) === false ? null : data;
+}
+
+export function workspaceSummary(s) {
+  if (!liveWorkspace(s)) return null;
+  if (s.collab?.loaded && s.collab.matchesSnapshot?.(s.snapshot)) return s.collab;
+  return currentWorkspace(s, "workspace97")?.summary;
+}
 
 export const PRIORITY_RANK = { urgent: 4, critical: 4, high: 3, medium: 2, low: 1 };
 export const priorityLabel = (p) =>
@@ -157,7 +183,7 @@ export function requirementTree(items, detailItem) {
 
 export function initialWorkspace97State() {
   return { drawerTaskId: "", convertNumber: null, convertPriority: "medium",
-    newOpen: false, approvalTaskId: "" };
+    newOpen: false, approvalTaskId: "", summary: null, loading: false };
 }
 
 /** All task report breakdowns use the same project and Shanghai creation dates. */

@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname, homedir, platform } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -95,20 +96,10 @@ export async function pair({ hubUrl, pairingCode, agentName }) {
   return config;
 }
 
-/**
- * One poll cycle: heartbeat, claim queued runs, execute each with the
- * placeholder executor (echo), report running -> completed. Real CLI
- * execution lands with the dispatch slice; the wire protocol is final.
- */
-export async function pollOnce(config, { execute } = {}) {
-  const runTask =
-    execute ||
-    (async (run) => {
-      console.log(`[heal-agent] 执行任务 ${run.id}: ${run.task}`);
-      return `已回显执行：${run.task}`;
-    });
-  await syncModelConfig(config).catch((error) =>
-    console.error(`[heal-agent] 模型配置同步失败：${error.message}`));
+/** Progress is persisted in Hub events. Keep placeholder and failure text independent of inputs. */
+export async function pollOnce(config, { execute = () => "占位执行完成" } = {}) {
+  await syncModelConfig(config).catch(() =>
+    console.error("[heal-agent] 模型配置同步失败"));
   await api(config.hubUrl, "/api/healing/superagent/heartbeat", {
     nodeCredential: config.nodeCredential,
   });
@@ -116,17 +107,21 @@ export async function pollOnce(config, { execute } = {}) {
     nodeCredential: config.nodeCredential,
   });
   for (const run of runs) {
-    const report = (body) =>
-      api(config.hubUrl, `/api/healing/superagent/node/runs/${run.id}/report`, {
+    const report = async (status, progress) => {
+      await api(config.hubUrl, `/api/healing/superagent/node/runs/${run.id}/report`, {
         nodeCredential: config.nodeCredential,
-        ...body,
+        status,
+        progress,
       });
+      console.log(`[heal-agent] 任务 ${run.id} ${status}`);
+    };
     try {
-      await report({ status: "running", progress: "开始执行" });
-      const output = await runTask(run);
-      await report({ status: "completed", progress: String(output).slice(0, 2000) });
-    } catch (error) {
-      await report({ status: "blocked", progress: `执行失败：${error.message}` }).catch(() => {});
+      await report("running", "开始执行");
+      const output = await execute(run);
+      await report("completed", String(output).slice(0, 2000));
+    } catch {
+      await report("blocked", "执行或上报失败").catch(() =>
+        console.error(`[heal-agent] 任务 ${run.id} 状态上报失败`));
     }
   }
   return runs.length;
@@ -141,17 +136,21 @@ async function main(argv) {
   if (command === "pair") {
     const hubUrl = flag("hub") || process.env.HEAL_HUB_URL;
     const pairingCode = flag("code") || rest.find((arg) => !arg.startsWith("--"));
-    if (!hubUrl || !pairingCode)
-      throw new Error("用法：heal-agent pair --hub <Hub地址> --code <配对码> [--name <Agent名>]");
+    if (!hubUrl || !pairingCode) {
+      console.error("用法：heal-agent pair --hub <Hub地址> --code <配对码> [--name <Agent名>]");
+      process.exitCode = 1;
+      return;
+    }
     const config = await pair({ hubUrl, pairingCode, agentName: flag("name") });
     console.log(`已配对：${config.agentName}（runtime ${config.runtimeId}），凭据已存 ${configPath()}`);
     return;
   }
   if (command === "config") {
     const config = await syncModelConfig(await loadConfig());
-    const model = config.modelConfig;
-    console.log(model
-      ? `模型配置已同步：${model.provider}/${model.model}（Key 状态 ${model.keyStatus}，已存本地配置）`
+    const status = config.modelConfig?.keyStatus;
+    const keyStatus = ["active", "revoked", "none"].includes(status) ? status : "未知";
+    console.log(config.modelConfig
+      ? `模型配置已同步（Key 状态 ${keyStatus}，已存本地配置）`
       : "Hub 尚未为该 Agent 配置模型。");
     return;
   }
@@ -168,8 +167,8 @@ async function main(argv) {
     for (;;) {
       try {
         await pollOnce(config);
-      } catch (error) {
-        console.error(`[heal-agent] 轮询失败：${error.message}`);
+      } catch {
+        console.error("[heal-agent] 轮询失败");
       }
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
@@ -177,9 +176,9 @@ async function main(argv) {
   console.log("用法：heal-agent <pair|run|status|config>");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  main(process.argv.slice(2)).catch((error) => {
-    console.error(error.message);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).catch(() => {
+    console.error("[heal-agent] 命令执行失败，请检查本地配置和 Hub 连接。");
     process.exitCode = 1;
   });
 }

@@ -3,20 +3,22 @@
 // create). Server validates payloads and expectedVersion; conflicts and
 // rejections surface via toast, never silently.
 import { initialKr100State, isKr100View, latestByKey } from "./kr100-model.js";
+import { canWrite } from "./workbench-view-kit.js";
+import { createWorkspaceContext } from "./workspace97-controller.js";
 
 const MAX_PAGES = 4; // 4 x 50 versions; beyond that the UI says truncated
 
-export function createKr100Controller({ state, api, render, toast }) {
-  state.kr100 = initialKr100State();
-  const k = state.kr100;
-  let syncing = "";
+export function createKr100Controller(options) {
+  const { state, api, render, toast } = options;
+  const { reset, get, isCurrent, handleError, watch } = createWorkspaceContext(options, "kr100", initialKr100State);
 
-  async function readHistory(kind) {
+  async function readHistory(k, kind) {
     const items = [];
     let total = 0;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const data = await api.readWorkbench("records",
         { kind, page, pageSize: 50, history: 1 });
+      if (!isCurrent(k)) return;
       total = data.total ?? items.length;
       items.push(...(data.items || []));
       if (page >= (data.pageCount || 1)) break;
@@ -24,67 +26,50 @@ export function createKr100Controller({ state, api, render, toast }) {
     return { items, total };
   }
 
-  async function load(view) {
-    if (view === "knowledge") {
-      const [knowledge, evaluations] = await Promise.all([
-        readHistory("knowledge"),
-        api.readWorkbench("records", { kind: "evaluation", page: 1, pageSize: 20 }),
-      ]);
-      k.knowledge = knowledge.items;
-      k.knowledgeTotal = knowledge.total;
-      k.evaluations = evaluations.items || [];
-      k.knowledgeState = "ready";
-      k.knowledgeError = "";
-    } else {
-      const radar = await readHistory("radar");
-      k.radar = radar.items;
-      k.radarTotal = radar.total;
-      k.radarState = "ready";
-      k.radarError = "";
-    }
-  }
-
   async function sync(manual = false) {
-    if (!isKr100View(state.view) || state.mode === "demo" || !state.snapshot || state.authRequired)
-      return;
-    if (syncing) return;
+    const k = get();
     const view = state.view;
-    const loadState = view === "knowledge" ? k.knowledgeState : k.radarState;
-    if (!manual && loadState !== "idle" && loadState !== "error") return;
-    syncing = view;
-    if (view === "knowledge") k.knowledgeState = "loading";
-    else k.radarState = "loading";
+    if (!isCurrent(k) || !isKr100View(view)) return;
+    const status = view + "State";
+    if (k[status] === "loading" || (!manual && k[status] === "ready")) return;
+    k[status] = "loading";
+    k[view + "Error"] = "";
     render();
     try {
-      await load(view);
+      const [history, evaluations] = await Promise.all([
+        watch(k, readHistory(k, view)),
+        view === "knowledge" && watch(k, api.readWorkbench("records",
+          { kind: "evaluation", page: 1, pageSize: 20 })),
+      ]);
+      if (!isCurrent(k)) return;
+      k[view] = history.items;
+      k[view + "Total"] = history.total;
+      if (view === "knowledge") k.evaluations = evaluations.items || [];
+      k[status] = "ready";
     } catch (error) {
-      if (view === "knowledge") {
-        k.knowledgeState = "error";
-        k.knowledgeError = error.message || "读取失败";
-      } else {
-        k.radarState = "error";
-        k.radarError = error.message || "读取失败";
-      }
-    } finally {
-      syncing = "";
-      render();
+      if (!isCurrent(k)) return;
+      k[status] = "error";
+      k[view + "Error"] = error.message || "读取失败";
     }
+    render();
   }
 
-  async function save(label, body, done) {
-    if (k.busy) return;
+  async function save(k, label, body, done) {
+    if (k.busy || !isCurrent(k) || !canWrite(state)) return;
     k.busy = label;
     render();
     try {
       const result = await api.saveWorkbenchRecord(body);
+      if (!isCurrent(k)) return;
       toast(result.duplicate ? "与当前版本相同，未重复追加" : "已追加新版本", "success");
-      if (done) done(result);
-      await sync(true);
+      done?.();
+      if (state.view === body.kind) await sync(true);
+      else k[body.kind + "State"] = "idle";
     } catch (error) {
-      toast(error?.message || "保存失败", "error");
+      handleError(k, error, () => toast(error?.message || "保存失败", "error"));
     } finally {
       k.busy = "";
-      render();
+      if (isCurrent(k)) render();
     }
   }
 
@@ -94,6 +79,7 @@ export function createKr100Controller({ state, api, render, toast }) {
   function handleClick(event, button) {
     const action = button?.dataset?.action || "";
     if (!action.startsWith("kr100-")) return false;
+    const k = get();
     const id = button.dataset.id || "";
     const value = button.dataset.value || "";
     if (action === "kr100-stage") k.stage = value || "all";
@@ -110,6 +96,8 @@ export function createKr100Controller({ state, api, render, toast }) {
 
   function handleSubmit(event) {
     const form = event.target;
+    if (!form.id?.startsWith("kr100-")) return false;
+    const k = get();
     const data = new FormData(form);
     const text = (name) => data.get(name)?.toString().trim() || "";
 
@@ -117,18 +105,20 @@ export function createKr100Controller({ state, api, render, toast }) {
       event.preventDefault();
       const record = findLatest(k.knowledge, form.dataset.key);
       const status = event.submitter?.value || text("status");
-      if (!record || !["approved", "rejected", "stale"].includes(status)) return true;
+      if (!record || k.knowledgeKey !== record.key || k.knowledgeState !== "ready" ||
+          !["approved", "rejected", "stale"].includes(status)) return true;
       // Server requires every other field unchanged for review appends.
-      void save("review", {
+      void save(k, "review", {
         kind: "knowledge", key: record.key, expectedVersion: record.version,
         payload: { ...record.payload, status, reviewNote: text("reviewNote") },
-      }, () => { k.knowledgeKey = record.key; });
+      });
       return true;
     }
     if (form.id === "kr100-knowledge-form") {
       event.preventDefault();
       const sourceRefs = text("sourceRefs").split("\n").map((s) => s.trim()).filter(Boolean);
-      void save("new-knowledge", {
+      if (!k.showNewKnowledge) return true;
+      void save(k, "new-knowledge", {
         kind: "knowledge", key: text("key"), expectedVersion: 0,
         payload: {
           title: text("title"), statement: text("statement"),
@@ -141,21 +131,22 @@ export function createKr100Controller({ state, api, render, toast }) {
     if (form.id === "kr100-decision-form") {
       event.preventDefault();
       const record = findLatest(k.radar, form.dataset.key);
-      if (!record) return true;
+      if (!record || k.radarKey !== record.key || k.radarState !== "ready") return true;
       const issueRaw = text("issueNumber");
-      void save("decision", {
+      void save(k, "decision", {
         kind: "radar", expectedVersion: record.version,
         payload: {
           ...record.payload, decision: text("decision"),
           reason: text("reason"),
           issueNumber: issueRaw ? Number(issueRaw) : null,
         },
-      }, () => { k.radarKey = record.key; });
+      });
       return true;
     }
     if (form.id === "kr100-radar-form") {
       event.preventDefault();
-      void save("new-radar", {
+      if (!k.showNewRadar) return true;
+      void save(k, "new-radar", {
         kind: "radar", expectedVersion: 0,
         payload: {
           title: text("title"), sourceUrl: text("sourceUrl"),
@@ -169,5 +160,5 @@ export function createKr100Controller({ state, api, render, toast }) {
     return false;
   }
 
-  return { sync, handleClick, handleSubmit };
+  return { reset, sync, handleClick, handleSubmit };
 }
