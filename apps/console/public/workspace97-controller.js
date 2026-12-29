@@ -1,9 +1,9 @@
 import {
   bindWorkspace, currentWorkspace, initialWorkspace97State, liveWorkspace, workspaceSummary,
 } from "./workspace97-model.js";
-import { workbenchScope } from "./workbench-model.js";
-import { taskTypes } from "./v20/api/contract.generated.js";
-import { createTaskIssueReader, matchesIssueSource, validIssueNumber } from "./task-issue.js";
+import { conversionIssue } from "./requirement-pool.js";
+import { taskPriorities, taskTypes } from "./v20/api/contract.generated.js";
+import { createTaskIssueReader } from "./task-issue.js";
 
 // Each reset replaces the local state, even when the next login opens the same project.
 export function createWorkspaceContext({ state, render, requireAuthentication }, name, initial, source) {
@@ -104,6 +104,30 @@ export function createWorkspace97Controller(options) {
     if (state.reportScreen && requestedFullscreen && !document.fullscreenElement) toggleReport();
   }
 
+  function selectConversion(ws, item) {
+    ws.convertNumber = item?.number ?? null;
+    ws.convertTitle = item?.title;
+    ws.convertType = "";
+    ws.convertPriority = "medium";
+  }
+
+  function formIssue(ws, form) {
+    const number = Number(form.dataset.number);
+    if (form.isConnected === false || !isCurrent(ws) || ws.convertNumber !== number) return null;
+    const item = conversionIssue(state, number);
+    return item && item.title === ws.convertTitle ? item : null;
+  }
+
+  function handleChange({ target }) {
+    const { form, name, value } = target;
+    if (form?.id !== "ws97-convert-form") return false;
+    const ws = get();
+    if (!formIssue(ws, form)) return true;
+    if (name === "type" && Object.hasOwn(taskTypes, value)) ws.convertType = value;
+    if (name === "priority" && Object.hasOwn(taskPriorities, value)) ws.convertPriority = value;
+    return true;
+  }
+
   function createTask(ws, title, data, issueBinding) {
     if (state.mode !== "live") { toast("演示模式请用「发起巡检」创建模拟任务"); return; }
     if (!isCurrent(ws) || !state.snapshot.capabilities?.trigger || state.pendingAction) return;
@@ -120,7 +144,7 @@ export function createWorkspace97Controller(options) {
       isCurrent: () => isCurrent(ws),
       onSuccess() {
         if (!isCurrent(ws)) return false;
-        ws.convertNumber = null; ws.newOpen = false;
+        selectConversion(ws, null); ws.newOpen = false;
         toast("已转成 Hub 任务", "success");
         go("tasks");
       },
@@ -151,9 +175,16 @@ export function createWorkspace97Controller(options) {
       clearApproval();
       render();
     } else if (action === "ws97-requirement-convert") {
-      ws.convertNumber = Number(id); render();
+      if (button.isConnected === false || !isCurrent(ws) || !state.snapshot.capabilities?.trigger || state.pendingAction) return true;
+      const item = conversionIssue(state, Number(id));
+      if (!item) {
+        toast("需求待确认，请刷新后重试", "error");
+        return true;
+      }
+      if (ws.convertNumber !== item.number || ws.convertTitle !== item.title) selectConversion(ws, item);
+      render();
     } else if (action === "ws97-requirement-convert-cancel") {
-      ws.convertNumber = null; render();
+      selectConversion(ws, null); render();
     } else if (action === "ws97-requirement-new") {
       ws.newOpen = !ws.newOpen; render();
     }
@@ -165,16 +196,13 @@ export function createWorkspace97Controller(options) {
     const ws = get();
     if (form.id === "ws97-convert-form") {
       event.preventDefault();
-      const number = Number(form.dataset.number);
-      const w = state.workbench;
-      if (!isCurrent(ws) || ws.convertNumber !== number || state.view !== "requirements" || w?.view !== state.view ||
-          w.scope !== workbenchScope(state) || w.tab !== "github-issues") return true;
-      const item = w.data?.items?.find((i) => i.number === number);
-      const { id: projectId, repo } = state.snapshot.project;
-      if (!item || !validIssueNumber(number) || !matchesIssueSource(w.data, repo)) {
-        toast("需求已不在当前页，请刷新后重试", "error");
+      const item = formIssue(ws, form);
+      if (!item) {
+        toast("需求已变化或待确认，请刷新后重试", "error");
         return true;
       }
+      const { number } = item;
+      const { id: projectId, repo } = state.snapshot.project;
       createTask(ws, `需求 #${number}：${item.title}`, new FormData(form), { projectId, repo, number });
       return true;
     }
@@ -189,5 +217,5 @@ export function createWorkspace97Controller(options) {
     return false;
   }
 
-  return { reset, sync, syncIssues, handleClick, handleSubmit, toggleReport, closeReport, onFullscreenChange };
+  return { reset, sync, syncIssues, handleClick, handleChange, handleSubmit, toggleReport, closeReport, onFullscreenChange };
 }

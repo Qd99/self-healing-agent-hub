@@ -1310,6 +1310,7 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (jenkinsController.handleChange(event)) return;
+  if (workspace97Controller.handleChange(event)) return;
   if (workbenchController.handleChange(event)) {
     if (event.target.id === "wb-namespace") filterHistory.save(state.workbench);
     if (["worker-usage-range", "wb-range", "wb-metric", "wb-alert-status", "adv-metric", "adv-case-result"].includes(event.target.id))
