@@ -59,8 +59,6 @@
 .ws97-step { display: grid; grid-template-columns: 64px 1fr auto; gap: 10px;
   padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .ws97-step p { margin: 0; } .ws97-step small { color: var(--faint); }
-.ws97-check { display: flex; gap: 8px; align-items: center; margin: 4px 0; font-size: 13px; }
-.ws97-check.is-ok { color: var(--green); } .ws97-check.is-bad { color: var(--red); }
 .ws97-status { flex: none; font-size: 12px; color: var(--muted);
   border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; }
 .ws97-status.is-review, .ws97-status.is-failed { color: var(--ws97-teal); border-color: var(--ws97-teal); }

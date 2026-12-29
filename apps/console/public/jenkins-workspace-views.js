@@ -289,7 +289,19 @@ function nodesPane(work) {
     return `<div class="jk-node-row"><strong>${icon("Cpu", 15)}${e(node.label)}</strong>${pill({ label, tone, icon: node.state === "online" ? "CircleCheck" : "Circle" })}<div class="jk-slots">${node.slots.map((slot) => `<span class="jk-slot ${slot.state === "idle" ? "is-idle" : ""}">${slot.state === "busy" ? Number.isSafeInteger(slot.buildNumber) ? `Build #${slot.buildNumber}` : "忙碌 · 其他任务" : slot.state === "idle" ? "空闲" : slot.state === "unavailable" ? "不可调度" : "未知"}</span>`).join("")}</div><small>${node.slots.filter((s) => s.state === "busy").length} / ${node.slots.length}</small></div>`;
   }).join("") || help(nodes.state === "no-data" ? "没有可见的执行节点。" : "尚无可核对的节点记录。")}${help("离线及不接收任务的节点不计可调度容量。节点名称已匿名。")}</section>`;
 }
+function workspace({ tab, body, controls = "", loading = false, reading = false }) {
+  return `<section class="jk-prototype" aria-label="Jenkins 构建工作区">
+    <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
+    ${tabs(jenkinsTabs, tab, "jenkins-workspace-tab", "jenkins-workspace", "Jenkins 视图")}
+    ${controls}
+    <div id="jenkins-workspace-panel" role="tabpanel" aria-busy="${reading}" aria-labelledby="jenkins-workspace-${tab}">${body}</div></section>`;
+}
+
 export function renderJenkinsBuildWorkspace(state) {
+  if (state.mode === "demo") {
+    const tab = state.jenkinsDemoTab ?? "overview";
+    return workspace({ tab, body: help(`演示模式未接入 Jenkins，无法查看${jenkinsTabs[tab]}。`) });
+  }
   const work = state.jenkinsWorkspace ?? { tab: "overview", part: "logs", builds: null, runtime: {} };
   const feed = work.builds, items = visibleBuilds(feed?.items, work.ciBuildFilters);
   const selected = items.find((build) => sameBuild(build, work.selection));
@@ -317,15 +329,12 @@ export function renderJenkinsBuildWorkspace(state) {
   else if (!items.length) body = help(items.length === 0 && feed?.items?.length ? "没有匹配的构建。调整搜索或状态筛选。" : messages[feed?.state] ?? "正在读取构建记录中…", feed?.state);
   else if (work.tab === "history") body = history(work, items);
   else body = `<div class="jk-split">${buildRail(items, work.selection, configured ? source.branch : null)}${selected ? buildDetail(work, selected) : help("请选择一条构建记录。")}</div><div class="jk-analytics">${trend(items, work)}${averages(items)}</div>`;
-  return `<section class="jk-prototype" aria-label="Jenkins 构建工作区">
-    <div class="jk-top-actions">${uiButton({ label: "刷新记录", icon: "RefreshCw", action: "refresh", loading })}${uiButton({ label: "连接设置", icon: "Settings2", action: "navigate", attrs: 'data-view="settings"' })}</div>
-    ${tabs(jenkinsTabs, work.tab, "jenkins-workspace-tab", "jenkins-workspace", "Jenkins 视图")}
-    ${jobPicker(work, source)}
+  const controls = `${jobPicker(work, source)}
     <div class="jk-subline"><span class="jk-job-current" role="status">${pill({ label: status, tone: connected ? "success" : "neutral", icon: "Circle" })}
       · ${configured ? "配置来源" : "只读"} · <strong>${e(jobName ?? "未配置 Job")}</strong>${current?.observedAt ? ` · ${clock(Date.parse(current.observedAt))}` : ""}</span>
       <span>${capacity}</span>${isBuildView(work.tab) ? traceButton(work, selected) : ""}</div>
     ${isBuildView(work.tab) ? `<div class="jk-toolbar"><div>${uiSearch({ id: "jenkins-build-search", value: work.ciBuildFilters?.query ?? "", label: "搜索构建号", placeholder: "搜索构建号" })}${uiSelect({ id: "jenkins-build-status", label: "构建状态", value: work.ciBuildFilters?.status ?? "all", options: [{ value: "all", label: "全部状态" }, ...Object.entries(buildStates).map(([value, [label]]) => ({ value, label }))] })}${uiButton({ label: "重置", action: "jenkins-build-reset", variant: "ghost" })}</div><span class="jk-window">${items.length} 个构建 · 最近窗口</span></div>` : ""}
-    ${isBuildView(work.tab) && (feed?.state === "stale" || feed?.state === "partial") ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}
-    <div id="jenkins-workspace-panel" role="tabpanel" aria-busy="${reading}" aria-labelledby="jenkins-workspace-${work.tab}">${body}</div></section>`;
+    ${isBuildView(work.tab) && (feed?.state === "stale" || feed?.state === "partial") ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}`;
+  return workspace({ tab: work.tab, body, controls, loading, reading });
 }
 function isBuildView(tab) { return tab === "overview" || tab === "history"; }

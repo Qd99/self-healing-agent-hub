@@ -23,6 +23,7 @@ import { createTracePipelines } from "./trace-pipelines.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
 import { getApprovalFlow } from "./approvals.js";
+import { firstPendingApprovalId } from "./approval-views.js";
 import {
   pages,
   renderShell,
@@ -71,6 +72,14 @@ const sidebarEffectivelyCollapsed = () =>
   state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
+const initialApproval = {
+  approvalTaskId: "",
+  approvalNodeId: "",
+  approvalTab: "flow",
+  approvalFilter: "pending",
+  approvalError: "",
+  approvalComment: "",
+};
 const initialRoute = parseConsoleRoute(location.hash, pages);
 const state = {
   ...initialTrace,
@@ -112,13 +121,9 @@ const state = {
   sidebarCollapsed: readSidebar(),
   sidebarWidth: readSidebarWidth(),
   navExpandedInChat: false,
-  approvalTaskId: "",
-  approvalNodeId: "",
-  approvalTab: "flow",
+  ...initialApproval,
   approvalScope: "requirements",
-  approvalFilter: "pending",
-  approvalError: "",
-  approvalComment: "",
+  approvalProjectOnly: false,
   flowZoom: 1,
 };
 let demoSnapshot = null;
@@ -189,6 +194,7 @@ const ops99Controller = createOps99Controller({ state, api, render, toast, requi
 const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
 function resetWorkspaceData() {
   filterHistory.clear();
+  Object.assign(state, initialApproval);
   state.aiDetailOpen = false;
   if (state.reportScreen) workspace97Controller.closeReport();
   deliveryCanvas.bind(null);
@@ -230,7 +236,7 @@ function fitFlowCanvas(canvas) {
 }
 
 let panelOwner = null;
-function render() {
+function render(manualRefresh = false) {
   if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
@@ -300,6 +306,7 @@ function render() {
   if (restoreDelivery) restoreDelivery();
   if (restoreThread) restoreThread();
   taskController.afterRender();
+  workspace97Controller.syncIssues(app, manualRefresh);
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
   const sidebar = document.querySelector(".sidebar"),
@@ -327,6 +334,17 @@ function render() {
   if (state.view === "jenkins" && state.jenkinsWorkspace?.following) {
     const output = document.getElementById("jenkins-log-output");
     if (output) output.scrollTop = output.scrollHeight;
+  }
+  if (mobileViewport.matches) {
+    const selected = ':is(.r98-chips, .o99-chips, .k100-chips) > [aria-pressed="true"]';
+    for (const chip of app.querySelectorAll(selected)) {
+      const row = chip.parentElement;
+      if (row.scrollWidth <= row.clientWidth) continue;
+      const bounds = row.getBoundingClientRect();
+      const item = chip.getBoundingClientRect();
+      if (item.left < bounds.left) row.scrollLeft += Math.floor(item.left - bounds.left);
+      if (item.right > bounds.right) row.scrollLeft += Math.ceil(item.right - bounds.right);
+    }
   }
   if (focusId && !active?.isConnected) {
     const replacement = document.getElementById(focusId) ?? (
@@ -428,7 +446,7 @@ function refreshCreate() {
   if (createDialog.open) createDialog.innerHTML = renderCreate(state);
 }
 function refreshWorkspace({ manualRefresh = false } = {}) {
-  render();
+  render(manualRefresh);
   refreshDetail();
   refreshCreate();
   void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);
@@ -616,13 +634,15 @@ function selectApproval(id, nodeId) {
     return;
   }
   const flow = getApprovalFlow(item);
+  if (state.view !== "approvals") state.approvalProjectOnly = state.view === "overview";
   if (state.approvalTaskId !== id) state.approvalComment = "";
   state.approvalScope = "tasks";
   state.approvalTaskId = id;
   state.approvalNodeId = nodeId || flow.currentNodeId || "";
   state.approvalTab = "flow";
   state.approvalError = "";
-  if (flow.status !== "pending") state.approvalFilter = "all";
+  if (flow.status !== "pending" || !flow.currentNodeId) state.approvalFilter = "all";
+  else if (state.view === "overview") state.approvalFilter = "pending";
   go("approvals");
   document
     .querySelector(".af-node.is-selected")
@@ -713,7 +733,6 @@ function setSnapshot(next) {
     closeDetail();
     closeCreate();
     state.createDraft = null;
-    state.approvalComment = "";
     ciController.reset();
     resetWorkspaceData();
   }
@@ -726,7 +745,6 @@ function expireWorkspaceSession(error) {
   abortController?.abort();
   api.clearSession();
   state.snapshot = null;
-  state.approvalComment = "";
   state.loading = state.refreshing = false;
   requireAuthentication(error);
 }
@@ -754,7 +772,6 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     administrationController.reset();
     state.snapshot = null;
     state.authRequired = false;
-    state.approvalComment = "";
     state.createDraft = null;
     ciController.reset();
     resetWorkspaceData();
@@ -910,6 +927,7 @@ document.addEventListener("click", (event) => {
   if (monitoringController.handleClick(event, button)) return;
   if (button?.dataset.action === "approval-scope" && state.view === "approvals") {
     state.approvalScope = button.dataset.value === "requirements" ? "requirements" : "tasks";
+    if (state.approvalScope === "tasks") state.approvalProjectOnly = true;
     refreshWorkspace(); return;
   }
   if (collabController.handleClick(event, button)) return;
@@ -983,6 +1001,16 @@ document.addEventListener("click", (event) => {
     state.approvalScope = "requirements";
     go("approvals");
   } else if (action === "navigate") {
+    if (state.view === "overview" && view === "approvals") {
+      state.approvalScope = "tasks";
+      state.approvalProjectOnly = true;
+      const first = firstPendingApprovalId(state);
+      if (!first || first !== state.approvalTaskId) Object.assign(state, initialApproval);
+      state.approvalTaskId = first;
+      state.approvalFilter = "pending";
+      state.approvalTab = "flow";
+      state.approvalNodeId = "";
+    }
     if (state.view === "overview" && view === "tasks")
       taskController.applyReportFilter({ dimension: "all", days: 0 });
     go(view);
@@ -1033,10 +1061,7 @@ document.addEventListener("click", (event) => {
   } else if (action === "approval-filter") {
     state.approvalFilter = button.dataset.filter === "all" ? "all" : "pending";
     if (state.approvalFilter === "pending") {
-      const first = state.snapshot?.tasks.find(
-        (t) => getApprovalFlow(t).status === "pending",
-      );
-      state.approvalTaskId = first?.task.id || "";
+      state.approvalTaskId = firstPendingApprovalId(state);
       state.approvalNodeId = "";
       state.approvalComment = "";
     }
@@ -1165,7 +1190,6 @@ document.addEventListener("click", (event) => {
         state.authRequired = true;
         state.authError = "";
         state.createDraft = null;
-        state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
         resetWorkspaceData();
