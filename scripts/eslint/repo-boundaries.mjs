@@ -43,6 +43,8 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/trace-score.mjs": 1,
   "apps/healing-hub/src/trace-quality.mjs": 2,
   "apps/healing-hub/src/jenkins-workspace-read.mjs": 1,
+  "apps/healing-hub/src/delivery-environment.mjs": 1,
+  "apps/healing-hub/src/delivery-receipts.mjs": 0,
   "apps/healing-hub/src/protected-paths.mjs": 1,
   "apps/healing-hub/src/workbench-connectors.mjs": 1,
   "apps/healing-hub/src/ci-verification-service.mjs": 2,

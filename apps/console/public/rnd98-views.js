@@ -6,6 +6,7 @@ import { renderTracePage } from "./trace-views.js";
 import { currentTracePipeline } from "./trace-pipelines.js";
 import { currentWorkspace } from "./workspace97-model.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
+import { renderDeliveryCanvas } from "./v20/domains/delivery/canvas.js";
 import { renderDeliveryPage } from "./delivery-views.js";
 import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
 import { sameBuild } from "./jenkins-workspace-model.js";
@@ -174,7 +175,8 @@ export function renderDelivery98(s) {
   const r = rnd(s);
   const rows = deliveryRows(s.snapshot);
   const confirmRow = rows.find((row) => row.entry.task.id === r.deliveryConfirm);
-  return `<div class="r98-page">
+  return `<div class="r98-page dc-host">
+    ${renderDeliveryCanvas(s.snapshot, rows, s.deliveryCanvas)}
     <section class="r98-card"><h2>PR 与 CI</h2>
       ${rows.length ? rows.map((row) => {
         const gate = deliveryGate(row);
@@ -184,7 +186,7 @@ export function renderDelivery98(s) {
               row.ci.state === "failed" ? "bad" : row.ci.state === "passed" ? "ok" : "")}</p>
           <p class="r98-line"><span>${row.target.prNumber ? `PR #${row.target.prNumber}` : "无 PR"}</span>
             ${status(`门禁 ${gate.passed}/${gate.items.length}`)}</p>
-          ${more("CI 门禁清单", gate.items.map((item) =>
+          ${more("CI 门禁清单 · 任务快照", gate.items.map((item) =>
             `<p class="r98-line"><span>${item.ok ? "✓" : "○"} ${e(item.label)}</span><small>${e(item.note)}</small></p>`).join(""))}
           <div class="r98-actions">
             <button type="button" class="r98-btn" data-action="open-task"
@@ -202,12 +204,11 @@ export function renderDelivery98(s) {
     ${confirmRow ? drawer("二次确认", `
       <p>${e(confirmRow.entry.title)}</p>
       <p>${e(deliveryGate(confirmRow).blockedReason)}</p>
-      ${more("待后端接口需求", `<p>需要：可信部署回执读取（版本/制品/环境）、
-        POST 晋级与回滚（带审批与幂等键）、执行结果回写。接口接通前此按钮禁用，不做假操作。</p>`)}
+      ${more("执行权限", `<p>当前交付工作区提供环境观测与回滚草稿。晋级及回滚执行入口已禁用。</p>`)}
       <form class="r98-form">
         <label class="r98-check"><input type="checkbox" disabled>
-          我已核对门禁清单（接口未接通，暂不可确认）</label>
-        <button type="submit" class="r98-primary" disabled>待后端接口</button>
+          执行所需的独立授权尚未取得</label>
+        <button type="submit" class="r98-primary" disabled>执行已禁用</button>
       </form>`, "rnd98-delivery-cancel") : ""}
     ${more("核验记录（旧视图）", renderDeliveryPage(s))}
     ${mobileBar([["刷新", "refresh"], ["Jenkins", "navigate", 'data-view="jenkins"']])}

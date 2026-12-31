@@ -481,26 +481,30 @@ test("an awaited manual maintenance tick cannot skip a due reminder while schedu
       },
     } },
   });
-  t.after(async () => { release.resolve(); await service.close(); });
-  t.mock.timers.enable({ apis: ["setInterval"] });
-  service.reportObservation.start();
-  await service.reportObservation.tick();
-  assert.equal(healthReads, 1);
-  assert.deepEqual(warnings(await f.state()), []);
-  hold = true; f.set(due); t.mock.timers.tick(30000);
-  await entered.promise;
-  let manualSettled = false;
-  const manual = service.reportObservation.tick().then(() => { manualSettled = true; });
-  await delay(10);
-  assert.equal(manualSettled, false);
-  hold = false; release.resolve(); await manual;
-  const afterManual = warnings(await f.state()).length, readsAfterManual = healthReads;
-  f.set(due + 30000); t.mock.timers.tick(30000);
-  await waitFor(async () => warnings(await f.state()).length === 1, "scheduled maintenance still completes normally");
-  assert.equal(warnings(await f.state())[0].taskId, id);
-  assert.equal(f.posted.length, 1);
-  assert.equal(readsAfterManual, 2, "manual maintenance joins observation without repeating its reads");
-  assert.equal(afterManual, 1, "awaited explicit tick must not skip its requested maintenance scan");
+  try {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    service.reportObservation.start();
+    await service.reportObservation.tick();
+    assert.equal(healthReads, 1);
+    assert.deepEqual(warnings(await f.state()), []);
+    hold = true; f.set(due); t.mock.timers.tick(30000);
+    await entered.promise;
+    let manualSettled = false;
+    const manual = service.reportObservation.tick().then(() => { manualSettled = true; });
+    await delay(10);
+    assert.equal(manualSettled, false);
+    hold = false; release.resolve(); await manual;
+    const afterManual = warnings(await f.state()).length, readsAfterManual = healthReads;
+    f.set(due + 30000); t.mock.timers.tick(30000);
+    await waitFor(async () => warnings(await f.state()).length === 1, "scheduled maintenance still completes normally");
+    assert.equal(warnings(await f.state())[0].taskId, id);
+    assert.equal(f.posted.length, 1);
+    assert.equal(readsAfterManual, 2, "manual maintenance joins observation without repeating its reads");
+    assert.equal(afterManual, 1, "awaited explicit tick must not skip its requested maintenance scan");
+  } finally {
+    release.resolve();
+    await service.close();
+  }
 });
 
 test("clock rollback pauses new warnings until the prior maintenance time is reached, then warns exactly once", async (t) => {

@@ -1,3 +1,5 @@
+import { expandedWidth, railWidth } from "../apps/console/public/navigation.js";
+import { createWorkspace97Controller } from "../apps/console/public/workspace97-controller.js";
 import { getApprovalFlow } from "../apps/console/public/approvals.js";
 import { firstPendingApprovalId, taskApprovalQueue } from "../apps/console/public/approval-views.js";
 import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
@@ -12,6 +14,9 @@ import { createApiClient } from "../apps/console/public/api-client.js";
 import { createTaskController } from "../apps/console/public/task-controller.js";
 import { createCiController } from "../apps/console/public/ci-controller.js";
 import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
+import { changeDeliverySelection, createDeliveryCanvasController } from "../apps/console/public/v20/app/delivery-canvas-controller.js";
+import { paintDeliveryCanvas, rememberDeliveryPopover } from "../apps/console/public/v20/app/delivery-canvas-paint.js";
+import { paintConsoleWithPanel } from "../apps/console/public/grafana-frame.js";
 import { createTracePipelines } from "../apps/console/public/trace-pipelines.js";
 import { canImportJenkinsBuild } from "../apps/console/public/jenkins-workspace-model.js";
 import {
@@ -54,7 +59,7 @@ const snapshot = (csrfToken = "current-session") => ({
 
 // Execute the application and its event listeners. Only browser rendering and
 // network delivery are replaced so request ordering stays under test control.
-function harness(fetch, { realTasks = false } = {}) {
+function harness(fetch, { realTasks = false, realRender = false } = {}) {
   const listeners = new Map();
   let poll;
   const node = () => ({
@@ -63,7 +68,8 @@ function harness(fetch, { realTasks = false } = {}) {
     content: "live",
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener() {},
-    querySelector() {
+    querySelector(selector) {
+      if (selector === ".delivery-canvas") return null;
       return { focus() {} };
     },
     querySelectorAll() {
@@ -118,11 +124,13 @@ function harness(fetch, { realTasks = false } = {}) {
     createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
     createCollabController: scoped("Collab"),
-    createWorkspace97Controller: scoped("Workspace97"),
+    createWorkspace97Controller: realRender ? createWorkspace97Controller : scoped("Workspace97"),
     createRnd98Controller: scoped("Rnd98"),
     createOps99Controller: scoped("Ops99"),
     createKr100Controller: scoped("Kr100"),
     createMonitoringController: controller,
+    createDeliveryCanvasController, changeDeliverySelection, paintDeliveryCanvas, rememberDeliveryPopover,
+    paintConsoleWithPanel, renderShell, expandedWidth, railWidth,
     createCiController,
     createJenkinsWorkspaceController,
     createTracePipelines,
@@ -137,7 +145,9 @@ function harness(fetch, { realTasks = false } = {}) {
     renderTaskDetail,
     document: {
       activeElement: null,
-      querySelector: (selector) => nodes.get(selector) || node(),
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      body: node(),
+      querySelector: (selector) => selector === ".af-canvas-scroll" ? null : nodes.get(selector) || node(),
       getElementById: () => null,
       addEventListener(name, listener) {
         listeners.set(name, listener);
@@ -178,7 +188,7 @@ function harness(fetch, { realTasks = false } = {}) {
     .replace(/^import[\s\S]*?from ["'][^"']+["'];\n/gm, "")
     .replace(/\nrender\(\);\nloadData\(\);/, "");
   runInNewContext(
-    `${source}\nrender = () => {}; toast = (...args) => toastMessages.push(args);
+    `${source}\n${realRender ? "" : "render = () => {};"} toast = (...args) => toastMessages.push(args);
     globalThis.application = { state, api, loadData, authenticate, setSnapshot, openCreate, openTask, refreshDetail, go, requireAuthentication, restoreFocus };`,
     context,
   );
@@ -894,6 +904,62 @@ const buildFeed = (numbers, source = ciSnapshot()) => ({
     stagesState: "ready", stages: [{ id: "5", name: "Prepare", status: "SUCCESS", durationMs: 1000 }, { id: "7", name: "Verify", status: "FAILED", durationMs: 1000 }] })),
 });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function deliveryHarness() {
+  const reads = [];
+  const current = { ...snapshot(), auth: { actor: "fixture", required: true } };
+  const app = harness((path, { method, signal }) => {
+    const pending = deferred();
+    reads.push({ path, method, signal, ...pending });
+    return pending.promise;
+  }, { realRender: true });
+  app.setSnapshot(current);
+  app.go("delivery");
+  assert.equal(reads.length, 0);
+  clickAction(app, "delivery-read");
+  assert.equal(reads[0].method, "GET");
+  assert.match(reads[0].path, /^\/api\/healing\/workbench\/delivery-environment\?/);
+  return { app, current, reads };
+}
+
+test("a delivery read belongs to one session even when its replacement keeps the same actor and project", async () => {
+  const { app, current, reads } = deliveryHarness();
+  app.setSnapshot({ ...current, revision: 5 });
+  app.go("delivery");
+  assert.equal(reads[0].signal.aborted, false);
+  app.setSnapshot({ ...current, revision: 6, csrfToken: "replacement" });
+  app.go("delivery");
+  reads[0].resolve(json({ error: { code: "AUTH_REQUIRED" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, false);
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(app.state.deliveryCanvas.state, "idle");
+  clickAction(app, "delivery-read");
+  reads[1].resolve(json({ projectId: current.project.id, repo: current.project.repo, environments: [] }));
+  await settle();
+  assert.equal(app.state.deliveryCanvas.state, "unconfigured");
+});
+
+test("only a Hub delivery 401 expires the session and prevents a late snapshot restoring it", async () => {
+  const { app, current, reads } = deliveryHarness();
+  reads[0].resolve(json({ error: { code: "ARGO_AUTH_REQUIRED" } }, 502));
+  await settle();
+  assert.equal(app.state.deliveryCanvas.state, "forbidden");
+  assert.equal(app.state.authRequired, false);
+  clickAction(app, "delivery-read");
+  const poll = app.loadData("live", { background: true });
+  assert.equal(reads[2].path, "/api/healing/snapshot");
+  reads[1].resolve(json({ error: { code: "AUTH_REQUIRED" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, true);
+  reads[2].resolve(json({ ...current, revision: 5 }));
+  await poll;
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.snapshot, null);
+  assert.equal(reads[2].signal.aborted, true);
+  assert.equal(app.state.deliveryCanvas.state, "unavailable");
+});
+
 function jenkinsWorkspaceHarness() {
   const reads = [], details = [], runtimes = [];
   let current = ciSnapshot(), capacityForbidden = false;

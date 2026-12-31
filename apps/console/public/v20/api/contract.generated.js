@@ -39,6 +39,12 @@ const write = (
 const dashboardRead = (path, response) =>
   Object.freeze({ method: "GET", path, response, auth: "dashboard-basic" });
 
+export const argoEnvironment = Object.freeze({
+  sync: Object.freeze(["Synced", "OutOfSync", "Unknown"]),
+  health: Object.freeze(["Healthy", "Progressing", "Degraded", "Missing", "Suspended", "Unknown"]),
+  maxBindings: 128, maxResources: 100, maxHistory: 20,
+});
+
 export const jenkinsBuildResults = Object.freeze([
   "SUCCESS", "FAILURE", "UNSTABLE", "ABORTED", "NOT_BUILT",
 ]);
@@ -107,6 +113,7 @@ export const existingOperations = Object.freeze({
   issuePublicationRead: read("/workbench/issue-publish", "issue-publication"),
   zentaoRead: read("/workbench/zentao"),
   recordsRead: read("/workbench/records"),
+  deliveryEnvironmentRead: read("/workbench/delivery-environment", "delivery-environment"),
   testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
@@ -411,6 +418,49 @@ export const isGithubWorkspaceRepo = (value) =>
   /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(value) &&
   ![".", ".."].includes(value.split("/")[1]);
 
+function deliveryReceipts(receipts, repo, observedAt) {
+  check(record(receipts) && one(receipts.state, ["ready", "missing", "invalid", "unconfigured"]));
+  const { artifact, activation } = receipts;
+  if (receipts.state !== "ready") {
+    check(artifact === null && activation === null);
+    return;
+  }
+  check(artifact !== null || activation !== null);
+  const receipt = (r, instant) => record(r) && r.repo === repo && githubHead(r.headCommitSha) &&
+    positiveInteger(r.buildNumber) && integer(r.timestampMs) && text(r.sourceFingerprint) &&
+    /^[a-f0-9]{64}$/.test(r.sourceFingerprint) && text(r.digest) && /^sha256:[a-f0-9]{64}$/.test(r.digest) &&
+    date(instant) && r.timestampMs <= Date.parse(instant) && Date.parse(instant) <= Date.parse(observedAt);
+  if (artifact !== null) check(receipt(artifact, artifact?.producedAt) && positiveInteger(artifact.prNumber) &&
+    githubHead(artifact.baseCommitSha) && githubHead(artifact.expectedTreeSha));
+  if (activation !== null) check(receipt(activation, activation?.activatedAt) && githubHead(activation.revision) &&
+    activation.result === "activated");
+}
+
+function deliveryEnvironment(value) {
+  check(nonempty(value.projectId) && boundedText(value.projectId, 512) && isGithubWorkspaceRepo(value.repo));
+  const id = (name) => text(name) && /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(name);
+  if (Object.hasOwn(value, "environments")) {
+    const rows = value.environments;
+    check(value.environment === undefined && Array.isArray(rows) && rows.length <= argoEnvironment.maxBindings &&
+      rows.every(id) && new Set(rows).size === rows.length);
+    return;
+  }
+  const sync = (v) => v === null || one(v, argoEnvironment.sync);
+  const health = (v) => v === null || one(v, argoEnvironment.health);
+  check([value.environment, value.application, value.applicationNamespace, value.destinationNamespace].every(id) &&
+    typeof value.matchesProjectRepo === "boolean" && date(value.observedAt) &&
+    typeof value.comparisonVerified === "boolean" && typeof value.deploymentPending === "boolean" &&
+    (value.instanceCreatedAt === null || date(value.instanceCreatedAt)) &&
+    (value.reconciledAt === null || date(value.reconciledAt)) &&
+    sync(value.sync) && health(value.health) && (value.revision === null || githubHead(value.revision)));
+  check(Array.isArray(value.resources) && value.resources.length <= argoEnvironment.maxResources &&
+    value.resources.every(r => record(r) && text(r.kind) && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(r.kind) &&
+      id(r.name) && r.namespace === value.destinationNamespace && sync(r.sync) && health(r.health)));
+  check(Array.isArray(value.history) && value.history.length <= argoEnvironment.maxHistory &&
+    value.history.every(h => record(h) && integer(h.id) && githubHead(h.revision) && date(h.deployedAt)));
+  if (value.receipts !== undefined) deliveryReceipts(value.receipts, value.repo, value.observedAt);
+}
+
 const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
 const boundedGitHubPage = (items, validate) =>
   Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
@@ -629,6 +679,9 @@ export function validateExisting(action, value) {
     }
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "delivery-environment":
+      deliveryEnvironment(value);
       break;
     case "testing-governance":
       governanceResponse(value);

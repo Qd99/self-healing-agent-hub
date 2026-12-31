@@ -175,9 +175,16 @@ test("parallel reads share only an identical scope and refresh after the active 
     assert.equal(busy.status, 503);
     assert.equal(calls, 1);
     await writeFile(file, JSON.stringify(current));
+    const configRead = new Promise((resolve) => {
+      Object.defineProperty(config, "enabled", {
+        get() { resolve("config read"); return jenkins.enabled; },
+      });
+    });
     const same = hub.get();
-    // Allow the second HTTP handler to reach the in-flight read gate.
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(await Promise.race([configRead, same.then((response) => response.status)]), "config read");
+    // After the project reload, inline Jenkins config validation and the read gate
+    // run in the same turn. Drain those microtasks before releasing the first read.
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(calls, 1);
     resume();
     assert.deepEqual(projection(await (await same).json()), expected);
