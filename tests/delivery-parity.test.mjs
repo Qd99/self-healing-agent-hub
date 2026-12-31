@@ -108,3 +108,23 @@ test("a denied environment repaint preserves the selected view without restoring
   assert.doesNotMatch(canvas.outerHTML, /sample-app|example-service/);
   assert.equal(tab.checked, true);
 });
+
+test("rollback draft distinguishes missing access from an observed empty history and recovery", () => {
+  for (const [state, changes, reason] of [
+    ["idle", {}, "尚未读取"],
+    ["loading", {}, "正在读取"],
+    ["forbidden", {}, "读取未获授权"],
+    ["unconfigured", {}, "未配置"],
+    ["ready", { environment: "other" }, "来源不匹配"],
+  ]) {
+    const draft = section(render(changes, state), "delivery-rollback");
+    assert.ok(draft.includes(reason), state);
+    assert.doesNotMatch(draft, /缺少可与当前观测版本核对的更早部署记录|历史 #5/);
+    assert.match(draft, /disabled>执行回滚已禁用/);
+  }
+  const empty = section(render({ history: [] }), "delivery-rollback");
+  assert.match(empty, /缺少可与当前观测版本核对的更早部署记录/);
+  const restored = section(render(), "delivery-rollback");
+  assert.match(restored, /历史 #5/);
+  assert.doesNotMatch(restored, /未获授权|历史 #7/);
+});

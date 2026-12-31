@@ -150,7 +150,7 @@ function evidenceDetail(row, proof, jenkins, app, revision) {
     ["激活回执", proof.activationLabel], ["激活时间", proof.activation?.activatedAt],
   ]));
 }
-function rollbackDetail(app, targets) {
+function rollbackDetail(app, targets, state) {
   const history = targets.map((item) => `<details><summary>历史 #${text(item.id)} · ${e(shortSha(item.revision))}
     · ${e(formatTime(item.deployedAt))}</summary>${values([
       ["草稿目标修订", item.revision], ["部署记录时间", item.deployedAt],
@@ -158,7 +158,7 @@ function rollbackDetail(app, targets) {
   return popover("delivery-rollback", "回滚草稿", values([
     ["来源", "Argo CD 部署历史"], ["应用", app?.application], ["目标环境", app?.environment],
     ["目标命名空间", app?.destinationNamespace], ["当前观测修订", app?.revision], ["观测时间", app?.observedAt],
-  ]) + (history || "<p>缺少可与当前观测版本核对的更早部署记录。</p>") +
+  ]) + (history || `<p>${app ? "缺少可与当前观测版本核对的更早部署记录。" : e(readMessage(state))}</p>`) +
     (app?.historyTruncated ? "<p>部署历史已截断，仅显示已读取的修订。</p>" : "") +
     '<p class="dc-draft-note">仅供核对。执行同步或回滚需另行授权。</p><button class="dc-button" type="button" disabled>执行回滚已禁用</button>');
 }
@@ -198,5 +198,5 @@ export function renderDeliveryCanvas(snapshot, rows, workspace = {}) {
     ${deployments(app, state)}${environment(app, state)}${gates(row, proof, revision, links.ci)}
     ${terminal(jenkins, proof)}
     ${Object.entries(links).map(([key, record]) => record.body ? popover("delivery-" + key, record.title, record.body) : "").join("")}
-    ${evidenceDetail(row, proof, jenkins, app, revision)}${rollbackDetail(app, targets)}</section>`;
+    ${evidenceDetail(row, proof, jenkins, app, revision)}${rollbackDetail(app, targets, state)}</section>`;
 }
