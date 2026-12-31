@@ -170,9 +170,12 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
         }
       }else if(w.view==="requirements"){
         readingGithub = "list";
-        const reuse = reuseGithubList && w.githubReadError?.part !== "list" &&
+        const reuse = reuseGithubList && w.pendingIssueRead !== "list" && w.githubReadError?.part !== "list" &&
           w.data?.items.some((item) => String(item.number) === String(w.selected));
         const inbox = state.view === "approvals";
+        const pool = !inbox && w.tab === "github-issues";
+        // Pausing clears loading, but an interrupted read cannot certify the previous page.
+        if (pool) w.pendingIssueRead = reuse ? "detail" : "list";
         const data = reuse ? w.data : inbox ? await read("requirement-inbox",{page:w.page}) : await read(w.tab, { page: w.page, state: w.githubState });
         if(!isCurrent(w,g))return;
         if (inbox && (data.source !== "local-inbox" || data.actor !== state.snapshot.auth?.actor ||
@@ -180,7 +183,9 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           throw Error("待办来源或管理身份不一致，请刷新。");
         if (!inbox) assertGithubSource(data);
         w.data=data;
+        if (pool && !reuse) w.staleIssueTitles = null;
         const selected=(data.items||[]).find(x=>String(x.number)===String(w.selected))||(data.items||[])[0];
+        if (pool) w.pendingIssueRead = selected ? "detail" : null;
         if(!selected){clearSelection(w);w.githubReadError=null;return;}
         if(String(selected.number)!==String(w.selected)){clearSelection(w);w.selected=String(selected.number);}
         const old=w.detail?.item;
@@ -203,6 +208,10 @@ export function createWorkbenchController({state,api,render,runMutation,requireA
           throw Object.assign(new Error("列表与详情的 PR 提交不一致，请刷新后核对。"), { code: "GITHUB_HEAD_CHANGED" });
         }
         w.githubReadError = null;
+        if (pool) {
+          w.pendingIssueRead = null;
+          if (selected.title !== detail.item.title) (w.staleIssueTitles ??= new Set()).add(selected.number);
+        }
         readingGithub = null;
         if(old&&(old.contractHash!==detail.item.contractHash||old.baselineSha!==detail.item.baselineSha)){
           // Never apply an opinion drafted for the previous contract to a new one.

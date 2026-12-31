@@ -295,16 +295,16 @@ export function renderRequirements97(s) {
   const w = current ? s.workbench : initialWorkbench("requirements");
   const items = w.tab === "github-prs" ? [] : (w.data?.items || []);
   const ws = currentWorkspace(s, "workspace97") || {};
-  const convertItem = items.find((i) => i.number === ws.convertNumber);
-  const taskTypeField = `<label>任务类型<select name="type" required>
-    <option value="" disabled selected>请选择任务类型</option>
+  const convertItem = items.find((i) => i.number === ws.convertNumber && i.title === ws.convertTitle);
+  const taskTypeField = (type) => `<label>任务类型<select name="type" required>
+    <option value="" disabled${type ? "" : " selected"}>请选择任务类型</option>
     ${Object.entries(taskTypes).map(([value, label]) =>
-      `<option value="${e(value)}">${e(label)}</option>`).join("")}
+      `<option value="${e(value)}"${type === value ? " selected" : ""}>${e(label)}</option>`).join("")}
   </select></label>`;
   const createButton = `<button type="button" class="btn" data-action="ws97-requirement-new">${ws.newOpen ? "收起" : "新建需求"}</button>`;
   const convertForm = convertItem ? `<form id="ws97-convert-form" class="ws97-convert" data-number="${e(convertItem.number)}">
         <p>确认把需求 #${e(convertItem.number)}「${e(convertItem.title)}」转成 Hub 任务？</p>
-        ${taskTypeField}
+        ${taskTypeField(ws.convertType)}
         <label>优先级<select name="priority">
           ${["low", "medium", "high", "urgent"].map((p) =>
             `<option value="${p}" ${ws.convertPriority === p ? "selected" : ""}>${priorityLabel(p)}</option>`).join("")}
@@ -321,7 +321,7 @@ export function renderRequirements97(s) {
       ${ws.newOpen ? `<form id="ws97-new-form" class="ws97-convert">
         <p class="ws97-hint">新建需求先落为 Hub 任务（GitHub Issue 需在完整工作区编辑/发布，控制台无直接建 Issue 接口）。</p>
         <label>标题<input name="title" required maxlength="160" autocomplete="off"></label>
-        ${taskTypeField}
+        ${taskTypeField()}
         <label>优先级<select name="priority">
           ${["low", "medium", "high", "urgent"].map((p) => `<option value="${p}">${priorityLabel(p)}</option>`).join("")}
         </select></label>

@@ -1,7 +1,8 @@
 import { lexer } from "./vendor/marked-18.4.0.js";
 import { boundActivity } from "./requirement-lifecycle-model.js";
 import { runStatusLabel } from "./collab-model.js";
-import { matchingText, requirementPaneKey } from "./workbench-model.js";
+import { matchingText, requirementPaneKey, workbenchScope } from "./workbench-model.js";
+import { matchesIssueSource, validIssueNumber } from "./task-issue.js";
 import { requirementPriority } from "./workspace97-model.js";
 import { button, e, empty, label, uiSearch, uiStatus } from "./workbench-view-kit.js";
 
@@ -97,10 +98,39 @@ function choices(kind, title, options, active) {
   ).join("")}</div>`;
 }
 
+function readNotice(s, w) {
+  if (s.mode !== "live") return "";
+  if (s.authPending || s.authRequired || w.scope !== workbenchScope(s))
+    return "当前项目与会话待确认，暂不能转任务。";
+  const reason = s.loading || s.refreshing || w.loading ? "正在刷新需求"
+    : w.githubReadError || (w.error && !w.data) ? "需求读取失败"
+    : s.error || s.stale ? "项目快照已过期"
+    : w.pendingIssueRead ? "需求读取中断"
+    : w.error ? "需求工作区有未处理的错误" : "";
+  return reason ? reason + (w.data ? "，旧记录仅供参考" : "") + "。数据待确认，暂不能转任务。" : "";
+}
+
+function poolSource(data, repo) {
+  return data?.source === "github" && Boolean(data.sync) && matchesIssueSource(data, repo);
+}
+
+export function conversionIssue(s, number) {
+  const w = s.workbench;
+  if (s.mode !== "live" || s.view !== "requirements" || w?.view !== s.view || w.tab !== "github-issues" ||
+      !validIssueNumber(number) || readNotice(s, w) || w.staleIssueTitles?.has(number)) return null;
+  const item = w.data?.items?.find(row => row.number === number);
+  if (!item) return null;
+  const repo = s.snapshot.project.repo;
+  // Older readers returned untyped rows with optional sync metadata.
+  if (w.data.source === undefined && item.kind === undefined)
+    return matchesIssueSource(w.data, repo) ? item : null;
+  return poolSource(w.data, repo) && item.kind === "issue" ? item : null;
+}
+
 export function renderPool(s, w, createButton, convertItem, convertForm) {
   const project = s.snapshot.project, view = w.reqView || "list", filter = w.reqFilter || "all";
-  const valid = s.mode === "live" && w.data?.source === "github" &&
-    w.data.sync?.sourceInstanceId === "github:" + project?.repo;
+  const valid = s.mode === "live" && poolSource(w.data, project?.repo);
+  const notice = readNotice(s, w);
   const rows = valid ? w.data.items.filter(r => r.kind === "issue" &&
     matchingText([`#${r.number}`, r.title, r.author, r.headRef, r.baseRef, ...(r.labels || [])], w.query)
   ).map(r => projectRow(r, w, project)) : [];
@@ -110,11 +140,11 @@ export function renderPool(s, w, createButton, convertItem, convertForm) {
     ${uiSearch({ id: "wb-req-search", value: w.query, label: "搜索本页需求", placeholder: "搜索本页需求…" })}
     ${choices("filter", "按进度筛选", { all: "全部", ...Object.fromEntries(groups) }, filter)}
     ${choices("view", "需求视图", poolViews, view)}
-    ${createButton}</div>`;
+    ${createButton}</div>${notice ? `<div role="status">${notice}</div>` : ""}`;
   if (!shown.length) {
+    if (notice) return toolbar;
     const message = s.mode === "demo" ? "演示模式不读取 GitHub 需求"
-      : w.error && !w.data ? "需求读取失败" : w.loading && !w.data ? "正在读取需求…"
-      : !valid ? "需求来源待核" : w.data.items.length ? "本页没有匹配需求" : "本页暂无需求";
+      : !valid ? "需求来源待核，数据待确认" : w.data.items.length ? "本页没有匹配需求" : "本页暂无需求";
     return toolbar + empty(message);
   }
   const dates = shown.map(r => r.at).filter(Number.isFinite);
@@ -122,24 +152,26 @@ export function renderPool(s, w, createButton, convertItem, convertForm) {
   const waterfall = view === "waterfall";
   function renderRow({ row, at, group, agents, activity, priority }) {
     const tasks = checklist(w, row), id = e(row.number);
+    const titleChanged = w.staleIssueTitles?.has(row.number);
+    const blocked = Boolean(notice || titleChanged);
     const updated = Number.isFinite(at);
     const point = updated && waterfall
       ? `<i class="req-point" style="left:${start === end ? 50 : (at - start) / (end - start) * 100}%"></i>` : "";
     return `<article class="req-item">
       <button type="button" data-action="wb-select" id="req-open-${id}" data-id="${id}" aria-pressed="${Number(w.selected) === row.number}">
-        <span class="mono">#${id}</span> ${e(row.title)}</button>
+        <span class="mono">#${id}</span> ${e(row.title)}${titleChanged ? "（旧标题待确认，请刷新列表）" : ""}</button>
       ${waterfall ? `<span class="req-track" aria-hidden="true">${point}</span>` : `
         <span data-label="拆解进度">${tasks.text}</span>
         <span data-label="执行 Agent">${e(agents.join("、") || "待核")}</span>
         <span data-label="来源">GitHub · ${e(label(row.state))}</span>`}
       <span data-label="状态">${uiStatus({ label: poolGroups[group], tone: group === "review" ? "warning" : group === "running" ? "running" : "neutral" })}</span>
       <span data-label="更新">${updated ? date.format(at) : "时间未提供"}</span>
-      ${button("转任务", "ws97-requirement-convert", `data-id="${id}"`, "ghost", !s.snapshot.capabilities?.trigger || s.pendingAction)}
+      ${button("转任务", "ws97-requirement-convert", `data-id="${id}"`, "ghost", blocked || !s.snapshot.capabilities?.trigger || s.pendingAction)}
       <details><summary>拆解树与关联证据</summary>
         <div>优先级 ${priority.label} · ${e(row.labels?.join(" · ") || "无标签")}</div>
         ${waterfall || !tasks.body ? tasks.text : ""}${tasks.body || ""}
         <div>绑定线程</div>${threads(activity)}</details>
-      ${row === convertItem ? convertForm : ""}
+      ${!blocked && row === convertItem ? convertForm : ""}
     </article>`;
   }
   const columns = ["需求", "拆解进度", "执行 Agent", "来源", "状态", "更新", "操作"];
