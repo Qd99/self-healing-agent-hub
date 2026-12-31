@@ -214,6 +214,12 @@ export function createWorkbenchConnectors({
         .map((l) => clean(l?.name, 100)),
     };
   };
+  function completeIssueHash(x) {
+    if (!["open", "closed"].includes(x.state) || typeof x.title !== "string" ||
+        !(typeof x.body === "string" || x.body === null) ||
+        clean(x.title, 300) !== x.title || clean(x.body, 24000) !== (x.body ?? "")) return undefined;
+    return digest([x.title, x.body, x.state]);
+  }
   async function githubList(snapshot, p, kind) {
     const page = pos(p.get("page") || 1, githubWorkspace.maxPage),
       state = p.get("state") || "open";
@@ -259,7 +265,7 @@ export function createWorkbenchConnectors({
                   headRef: clean(x.head?.ref, 200),
                   baseRef: clean(x.base?.ref, 200),
                 }
-              : {}),
+              : { contractHash: completeIssueHash(x) }),
           })),
       };
       if (issues) {
@@ -380,7 +386,8 @@ export function createWorkbenchConnectors({
         baselineSha,
         ...(kind === "pr"
           ? {
-              draft: x.draft === true,
+              draft: typeof x.draft === "boolean" ? x.draft : null,
+              merged: typeof x.merged === "boolean" ? x.merged : null,
               headSha: sha(x.head?.sha) ? x.head.sha.toLowerCase() : null,
               baseRef: clean(x.base?.ref, 200),
             }
@@ -394,6 +401,36 @@ export function createWorkbenchConnectors({
         item.labels = item.labels.filter((label) => label.trim());
         item.milestoneDueAt = milestoneDueAt(x.milestone?.due_on);
       } else if (kind === "pr") {
+        // A PR may have been merged into a predecessor branch. Bind the GitHub
+        // merge receipt to the configured repository's actual default branch
+        // and prove that exact merge commit is reachable from its observed tip.
+        const branch = snapshot.project.defaultBranch;
+        if (item.merged && item.state === "closed" && item.headSha && branch &&
+            x.base?.ref === branch && x.base.repo?.default_branch === branch &&
+            x.base.repo?.full_name?.toLowerCase() === repo.toLowerCase() && sha(x.merge_commit_sha)) {
+          const mergeSha = x.merge_commit_sha.toLowerCase();
+          try {
+            item.defaultBranchMerge = null;
+            const { data: tip } = await get(endpoint(base, "/commits/" + encodeURIComponent(branch)));
+            if (!sha(tip?.sha)) fail(502, "UPSTREAM_FORMAT", "无法确认主干提交。");
+            const tipSha = tip.sha.toLowerCase();
+            let reachable = tipSha === mergeSha;
+            if (!reachable) {
+              const comparison = endpoint(base, "/compare/" + mergeSha + "..." + tipSha);
+              comparison.searchParams.set("per_page", "1");
+              const { data } = await get(comparison);
+              if (!["ahead", "behind", "diverged", "identical"].includes(data?.status) ||
+                  !sha(data.base_commit?.sha) || !sha(data.merge_base_commit?.sha))
+                fail(502, "UPSTREAM_FORMAT", "主干比较结果不完整。");
+              reachable = data.status === "ahead" && data.base_commit.sha === mergeSha &&
+                data.merge_base_commit.sha === mergeSha;
+            }
+            if (reachable) item.defaultBranchMerge = { repo, branch, headSha: item.headSha, mergeSha, tipSha };
+          } catch (error) {
+            item.defaultBranchMergeError = ["GITHUB_FORBIDDEN", "GITHUB_NOT_VISIBLE", "GITHUB_RATE_LIMITED"].includes(error.code)
+              ? error.code : "UPSTREAM_UNAVAILABLE";
+          }
+        }
         const reviews = await optional(async () => {
           const { rows, hasMore } = await firstPage(`/pulls/${number}/reviews`);
           return {
@@ -809,6 +846,16 @@ export function createWorkbenchConnectors({
   return {
     issue,
     issueSource,
+    async defaultBranchSha(snapshot) {
+      const { base, get, close } = github(snapshot);
+      try {
+        const { data } = await get(endpoint(base, "/commits/" + encodeURIComponent(snapshot.project.defaultBranch)));
+        if (!sha(data?.sha)) fail(502, "UPSTREAM_FORMAT", "无法确认仓库基线。");
+        return data.sha.toLowerCase();
+      } finally {
+        close();
+      }
+    },
     async read(kind, snapshot, p = new URLSearchParams()) {
       if (kind === "github-issues" || kind === "github-prs")
         return githubList(snapshot, p, kind === "github-prs" ? "pr" : "issue");

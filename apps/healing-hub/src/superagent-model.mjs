@@ -301,7 +301,11 @@ export function validateMessageCreate(body) {
   return { text: body.text.trim(), type, mentions: parseMentions(body.text, body.mentions) };
 }
 
-export function publicRoom(room) { return { ...room, memberAgentIds: [...room.memberAgentIds] }; }
+export function publicRoom(room) {
+  const result = { ...room, memberAgentIds: [...room.memberAgentIds] };
+  delete result.requirementProject;
+  return result;
+}
 export function publicMessage(message) { return { ...message, mentions: [...(message.mentions ?? [])] }; }
 
 /** Validate a per-Agent model config write (HUB-SUPER-004). The apiKey,

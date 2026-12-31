@@ -685,7 +685,7 @@ export function createSuperagentService({
   }
 
 
-  async function createRoom(body, actor) {
+  async function createRoom(body, actor, project) {
     const input = validateRoomCreate(body);
     let room;
     await transactWithEvents((state, emit) => {
@@ -694,11 +694,41 @@ export function createSuperagentService({
         if (!state.agents.some((a) => a.id === id))
           throw new HealingError(404, "AGENT_NOT_FOUND", "房间成员 Agent 不存在。");
       room = { id: randomUUID(), ...input, isDefault: false, createdBy: actor ?? null, createdAt: iso(clock()) };
+      if (room.type === "task" && room.issueNumber && project?.id && project.repo)
+        room.requirementProject = { id: project.id, repo: project.repo };
       state.rooms.push(room);
       emit("room.created", { roomId: room.id, roomType: room.type, name: room.name });
       return { changed: true };
     });
     return { room: publicRoom(room) };
+  }
+
+  // Older rooms have an issue number but no repository or project binding.
+  // Never attach them to whichever project happens to be active today.
+  async function requirementActivity(project, issueNumbers) {
+    const state = await store.read();
+    const activity = new Map(issueNumbers.map(number => [number, {
+      projectId: project.id, repo: project.repo, issueNumber: number, threads: [], omittedThreads: 0,
+    }]));
+    const agents = new Map(state.agents.map(agent => [agent.id, agent.name]));
+    const byRoom = new Map();
+    for (const room of (state.rooms ?? []).toReversed()) {
+      const issue = activity.get(room.issueNumber);
+      if (!issue || room.type !== "task" || room.requirementProject?.id !== project.id ||
+          room.requirementProject.repo !== project.repo) continue;
+      if (issue.threads.length === 6) { issue.omittedThreads++; continue; }
+      const thread = { id: room.id, name: room.name, prNumber: room.prNumber, runs: [], omittedRuns: 0 };
+      issue.threads.push(thread);
+      byRoom.set(room.id, thread);
+    }
+    for (const run of state.runs.toReversed()) {
+      const thread = byRoom.get(run.roomId);
+      if (!thread) continue;
+      if (thread.runs.length === 3) { thread.omittedRuns++; continue; }
+      thread.runs.push({ id: run.id, agentId: run.agentId, agentName: agents.get(run.agentId) ?? null,
+        status: run.status, progress: run.progress, model: run.model, updatedAt: run.updatedAt });
+    }
+    return activity;
   }
 
   async function listRooms() {
@@ -909,6 +939,7 @@ export function createSuperagentService({
     getPlan,
     patchPlanNode,
     listRooms,
+    requirementActivity,
     listMessages,
     postMessage,
     getModelConfig,

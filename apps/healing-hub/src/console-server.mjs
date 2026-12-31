@@ -2,6 +2,7 @@ import { API_PREFIX, existingOperations, operations } from "../../../packages/co
 import { createAdvancedMetrics } from "./advanced-metrics.mjs";
 import { createAdvancedRoutes } from "./advanced-routes.mjs";
 import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
+import { parseRequirementRejection } from "./workbench-records.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createSuperagentService } from "./superagent-service.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
@@ -126,9 +127,12 @@ export function createConsoleServer({
   const streams = new Set();
   const masterKey = readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY");
   let currentScope;
-  async function forProject() {
+  async function forProject(expectedProject) {
     // The console has one configured administrator. Pairing, runs and SSE share that project scope.
-    const { id, repo } = await service.advancedProject();
+    const { id, repo, defaultBranch } = await service.advancedProject();
+    if (expectedProject && (expectedProject.id !== id || expectedProject.repo !== repo ||
+        expectedProject.defaultBranch !== defaultBranch))
+      throw new ConsoleError(409, "GITHUB_SOURCE_CHANGED", "项目或主干已变化，请刷新需求。");
     const identity = JSON.stringify([id, repo, consoleToken ? actor : "本机管理员"]);
     const scope = createHash("sha256").update(identity).digest("hex");
     const dataDir = await collaborationRoot(storageRoot, identity, scope,
@@ -168,6 +172,26 @@ export function createConsoleServer({
         "持久数据目录不能位于静态资源目录内，包括符号链接目标。",
       );
     return canonicalStorage;
+  }
+  async function attachRequirementActivity(project, items, summary) {
+    if (!items.length) return;
+    let activity;
+    try {
+      const superagent = await forProject(project);
+      activity = await superagent.requirementActivity(project, items.map(item => item.number));
+    } catch (error) {
+      if (error.status !== 503 || !error.code?.startsWith("STORE_")) throw error;
+      for (const item of items) {
+        item.activity = null;
+        item.activityError = "unavailable";
+      }
+      return;
+    }
+    for (const item of items) {
+      item.activity = activity.get(item.number);
+      if (summary) for (const thread of item.activity.threads)
+        thread.runs = thread.runs.map(({agentName, status}) => ({agentName, status}));
+    }
   }
   const server = createServer((request, response) => {
     advancedMetrics.record(request,response);
@@ -363,7 +387,9 @@ export function createConsoleServer({
       if (route === "/superagent/rooms") {
         if (request.method === "POST") {
           auth.assertWrite(request, identity);
-          json(response, 201, await superagent.createRoom(await readBody(request), identity.actor));
+          const body = await readBody(request);
+          const project = body.type === "task" ? (await service.snapshot()).project : null;
+          json(response, 201, await superagent.createRoom(body, identity.actor, project));
         } else {
           requireMethod(request, "GET");
           request.resume();
@@ -527,6 +553,56 @@ export function createConsoleServer({
         json(response, 200, await service.testingGovernanceRead(params));
         return;
       }
+      if (route === "/workbench/requirement-inbox/reject") {
+        requireMethod(request, "POST");
+        const authorize = () => auth.assertWrite(request, auth.authenticate(request));
+        authorize();
+        const batch = parseRequirementRejection(await readBody(request));
+        const snapshot = await service.snapshot();
+        if (!snapshot.capabilities.approve) throw new ConsoleError(403, "REQUIREMENT_ACTOR", "当前身份缺少审批权限。");
+        if (batch.projectId !== snapshot.project.id || batch.repo !== snapshot.project.repo)
+          throw new ConsoleError(409, "GITHUB_SOURCE_CHANGED", "项目已变化，请刷新待办。");
+        const verifySources = async () => {
+          for (const binding of batch.items) {
+            const { item } = await workbench.issue(snapshot, binding.issueNumber);
+            if (item.state !== "open" || item.bodyTruncated !== false || item.bodyRedacted !== false ||
+                item.contractHash !== binding.contractHash || item.baselineSha !== binding.baselineSha)
+              throw new ConsoleError(409, "WORKBENCH_REVIEW_STALE", "所选需求已关闭、内容不完整或版本已变化。");
+          }
+          return snapshot.project.defaultBranch;
+        };
+        json(response, 200, await service.rejectRequirements(batch, identity.actor, verifySources, authorize));
+        return;
+      }
+      if (route === "/workbench/requirement-inbox") {
+        requireMethod(request, "GET");
+        request.resume();
+        const page = Number(new URL(request.url,"http://localhost").searchParams.get("page") || 1);
+        if (!Number.isSafeInteger(page) || page < 1 || page > 100) throw new ConsoleError(400,"INVALID_PAGE","页码无效。");
+        const snapshot = await service.snapshot();
+        if (!snapshot.capabilities.approve) throw new ConsoleError(403,"REQUIREMENT_ACTOR","当前管理身份缺少审批权限。");
+        const all = await service.pendingRequirements(snapshot.project,identity.actor);
+        const size = 10, start = (page-1)*size, items = [];
+        for (const record of all.slice(start,start+size)) {
+          let item;
+          try {
+            ({item} = await workbench.issue(snapshot,record.payload.issueNumber));
+          } catch (error) {
+            if (error.code === "WORKBENCH_NOT_FOUND") continue;
+            throw error;
+          }
+          if (item.state === "open" && !item.bodyRedacted && !item.bodyTruncated &&
+              item.contractHash === record.payload.contractHash && item.baselineSha === record.payload.baselineSha)
+            items.push({number:item.number,title:item.title,state:item.state,labels:item.labels,author:item.author,
+              contractHash:item.contractHash,baselineSha:item.baselineSha,expectedVersion:record.version,
+              requirementStatus:record.payload.decision});
+        }
+        await attachRequirementActivity(snapshot.project, items, true);
+        auth.authenticate(request);
+        json(response,200,{source:"local-inbox",projectId:snapshot.project.id,repo:snapshot.project.repo,actor:identity.actor,
+          items,page,hasMore:start+size<all.length});
+        return;
+      }
       if(route==="/workbench/records"){
         requireMethod(request,["GET","POST"]);
         if(request.method==="GET"){
@@ -538,13 +614,18 @@ export function createConsoleServer({
         auth.assertWrite(request,identity);
         const body=await readBody(request);
         let binding;
-        if(body.kind==="review"){
+        if(["review", "requirement-decision"].includes(body.kind)){
           const snapshot=await service.snapshot();
+          if (body.kind === "requirement-decision" && (!snapshot.capabilities.approve ||
+              body.projectId !== snapshot.project.id || body.repo !== snapshot.project.repo))
+            throw new ConsoleError(409, "WORKBENCH_REVIEW_STALE", "项目或可用权限已变化，请刷新。");
           const current=await workbench.issue(snapshot,body.payload?.issueNumber);
           if(current.item.state!=="open"||current.item.bodyTruncated||current.item.bodyRedacted) throw new ConsoleError(409,"WORKBENCH_REVIEW_STALE","已关闭或未完整读取的需求不能追加当前评审。");
           binding={projectId:snapshot.project.id,repo:snapshot.project.repo,issueNumber:current.item.number,contractHash:current.item.contractHash,baselineSha:current.item.baselineSha};
         }
-        json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding));
+        const authorize = body.kind === "requirement-decision"
+          ? () => auth.assertWrite(request, auth.authenticate(request)) : undefined;
+        json(response,200,await service.saveWorkbenchRecord(body,identity.actor,binding,authorize));
         return;
       }
       const workspaceRead=/^\/workbench\/(github-issues|github-prs|github-issue|github-pr|zentao|metrics|alerts|panels|alert-rules)$/.exec(route);
@@ -552,7 +633,26 @@ export function createConsoleServer({
         requireMethod(request,"GET");
         request.resume();
         const params=new URL(request.url,"http://localhost").searchParams;
-        json(response,200,await workbench.read(workspaceRead[1],await service.snapshot(),params));
+        const snapshot = await service.snapshot();
+        const kind = workspaceRead[1];
+        const data = await workbench.read(kind, snapshot, params);
+        if (kind === "github-issues" || kind === "github-issue") {
+          if (kind === "github-issues") data.items = data.items.map(item => ({ ...item }));
+          const items = kind === "github-issues" ? data.items : [data.item];
+          await attachRequirementActivity(snapshot.project, items, kind === "github-issues");
+          if (kind === "github-issues") {
+            const error = await service.requirementListStatuses(snapshot.project, items, () => workbench.defaultBranchSha(snapshot));
+            if (error) data.requirementStatusError = error;
+          }
+          if (kind === "github-issue") {
+            const item = data.item;
+            const records = await service.workbenchRecords({kind:"requirement-decision",issueNumber:item.number,
+              contractHash:item.contractHash,baselineSha:item.baselineSha,pageSize:1},snapshot.project);
+            item.requirementDecision = records.items[0] ?? null;
+          }
+        }
+        if (kind.startsWith("github-")) auth.authenticate(request);
+        json(response,200,data);
         return;
       }
       if(route==="/workbench/autoloop"){

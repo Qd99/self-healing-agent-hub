@@ -1,4 +1,5 @@
-import { firstPendingApprovalId } from "../apps/console/public/approval-views.js";
+import { getApprovalFlow } from "../apps/console/public/approvals.js";
+import { firstPendingApprovalId, taskApprovalQueue } from "../apps/console/public/approval-views.js";
 import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
 import { projectScope } from "../apps/console/public/v20/shared/project-scope.js";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
@@ -126,7 +127,9 @@ function harness(fetch, { realTasks = false } = {}) {
     createJenkinsWorkspaceController,
     createTracePipelines,
     canImportJenkinsBuild,
+    getApprovalFlow,
     firstPendingApprovalId,
+    taskApprovalQueue,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
@@ -1145,7 +1148,9 @@ test("classic approval shortcuts keep the selected task through evidence, execut
     return json({ items: [] });
   });
   app.setSnapshot(current);
-  app.go("approvals");
+  // The task-specific shortcut opens the original task flow from the new inbox.
+  clickAction(app, "select-approval", item.task.id);
+  assert.equal(app.state.approvalScope, "tasks");
   const classic = renderShell({ ...app.state, loading: false, presentation: "legacy" });
   const shortcut = classic.match(/<button[^>]*id="af-candidate-evidence"[^>]*data-id="([^"]+)"[^>]*data-tab="([^"]+)"/);
   assert.ok(shortcut);
@@ -1296,6 +1301,102 @@ function approvalApp(value) {
 }
 
 const overviewCount = /<button[^>]*data-view="approvals"[^>]*>\s*<span>待审批<\/span><strong>3<\/strong>/;
+for (const [name, entry] of [
+  ["count", overviewCount],
+  ["all", /<button[^>]*data-view="approvals"[^>]*>全部 3 项待审批/],
+  ["mobile", /<button[^>]*data-view="approvals"[^>]*>待审批<\/button>/],
+]) {
+  test(`overview approval ${name} opens just the counted project queue, sidebar still opens my inbox`, async () => {
+    const { app, click, page, requests } = approvalApp(approvalSnapshot());
+    const visible = () => [...page().matchAll(/<button[^>]*class="af-request [^>]*data-id="([^"]+)"[^>]*>/g)]
+      .filter(([button]) => !button.includes(" hidden")).map(([,id]) => id);
+    click(entry);
+    assert.equal(app.state.view, "approvals");
+    assert.equal(app.state.approvalScope, "tasks");
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+    assert.match(page(), /待处理 <span>3<\/span>/);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    click(/<button[^>]*data-filter="all"[^>]*>/);
+    assert.ok(visible().includes("closed"));
+    assert.ok(visible().includes("incomplete"));
+    assert.doesNotMatch(page(), /data-id="other-(project|repo)"/);
+    click(/<button[^>]*data-filter="pending"[^>]*>/);
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    click(/<button[^>]*data-filter="all"[^>]*>/);
+    click(/<button[^>]*data-action="select-approval"[^>]*data-id="closed"[^>]*>/);
+    app.go("overview");
+    click(entry);
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    assert.deepEqual(requests, []);
+    app.listeners.get("click")({
+      target: { closest: selector => selector.includes(".sidebar") ? { getAttribute: () => "#approvals" } : null },
+      preventDefault() {},
+    });
+    await settle();
+    assert.equal(app.state.approvalScope, "requirements");
+    assert.match(page(), /待我处理的需求/);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /workbench\/requirement-inbox/);
+    click(/<button[^>]*data-action="approval-scope" data-value="tasks"[^>]*>/);
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+  });
+}
+
+test("approval flow only invites a viewer who can decide and keeps both button permissions", () => {
+  const value = approvalSnapshot();
+  const { app, page } = approvalApp(value);
+  clickAction(app, "select-approval", "first");
+  assert.match(page(), /等待你处理/);
+  assert.match(page(), /需要你的决定/);
+  assert.doesNotMatch(page(), /value="(approve|reject)-gate"[^>]*disabled/);
+  app.setSnapshot({ ...value, capabilities: { approve: false } });
+  assert.equal(page().match(/等待你处理|需要你的决定/g), null);
+  for (const decision of ["approve", "reject"])
+    assert.match(page(), new RegExp(`value="${decision}-gate"[^>]*disabled`));
+});
+
+test("an approval selection cannot follow an account or project switch even when task IDs repeat", () => {
+  for (const change of [{ auth: { actor: "other" } }, { csrfToken: "next-session" }, { project: { ...snapshot().project, id: "next" } }]) {
+    const value = approvalSnapshot();
+    const { app } = approvalApp(value);
+    clickAction(app, "select-approval", "last");
+    app.listeners.get("input")({ target: { id: "approval-comment", value: "previous draft" } });
+    clickAction(app, "approval-tab", null, "history");
+    app.setSnapshot({ ...value, revision: 5 });
+    assert.equal(app.state.approvalTab, "history");
+    assert.equal(app.state.approvalTaskId, "last");
+    assert.equal(app.state.approvalComment, "previous draft");
+    app.setSnapshot({ ...value, revision: 6, ...change });
+    assert.notEqual(app.state.approvalTaskId, "last");
+    assert.equal(app.state.approvalComment, "");
+    assert.equal(app.state.approvalTab, "flow");
+  }
+});
+
+test("overview approvals keep a draft on its own task across node clicks, never on a sibling", () => {
+  const { app, click, page } = approvalApp(approvalSnapshot());
+  click(overviewCount);
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "local note" } });
+  click(/<button[^>]*data-action="flow-node"[^>]*data-node-id="quality"[^>]*>/);
+  click(/<button[^>]*data-action="flow-node"[^>]*data-node-id="code-review"[^>]*>/);
+  assert.equal(page().includes("local note"), true);
+  clickAction(app, "select-approval", "last");
+  assert.equal(page().includes("local note"), false);
+});
+
+test("zero overview approvals never falls back to another project or a gate without checks", () => {
+  const value = approvalSnapshot();
+  value.tasks = value.tasks.filter(row => ["other-project", "incomplete", "closed"].includes(row.task.id));
+  const { click, page, requests } = approvalApp(value);
+  click(/<button[^>]*data-view="approvals"[^>]*>\s*<span>待审批<\/span><strong>0<\/strong>/);
+  assert.match(page(), /待处理 <span>0<\/span>/);
+  assert.equal(page().includes('data-id="other-project"'), false);
+  assert.equal(page().includes('id="approval-decision-form"'), false);
+  assert.deepEqual(requests, []);
+});
+
 for (const previous of ["pending", "all"]) {
   test("overview opens only pending approvals for its project after " + previous, () => {
     const { app, click, page, requests } = approvalApp(approvalSnapshot());
@@ -1310,5 +1411,120 @@ for (const previous of ["pending", "all"]) {
     assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
     assert.doesNotMatch(page(), /previous draft|data-id="other-(project|repo)"/);
     assert.deepEqual(requests, []);
+  });
+}
+
+for (const id of ["other-repo", "last"]) {
+  test("approval draft follows only its own task across queue switches: " + id, () => {
+    const { app, click, page } = approvalApp(approvalSnapshot());
+    app.state.view = "tasks";
+    clickAction(app, "select-approval", "first");
+    click(new RegExp('<button[^>]*data-action="select-approval"[^>]*data-id="' + id + '"[^>]*>'));
+    const note = "ONLY-" + id;
+    app.listeners.get("input")({ target: { id: "approval-comment", value: note } });
+    app.state.approvalError = "old-error";
+    assert.ok(page().includes(note));
+    click(/<button[^>]*data-action="approval-scope"[^>]*data-value="requirements"[^>]*>/);
+    click(/<button[^>]*data-action="approval-scope"[^>]*data-value="tasks"[^>]*>/);
+    const expected = id === "last" ? id : "first";
+    assert.equal(page().match(/id="approval-decision-form" data-task-id="([^"]+)"/)?.[1], expected);
+    assert.equal(page().includes(note), expected === id);
+    assert.equal(app.state.approvalTaskId, expected);
+    if (expected !== id) {
+      assert.equal(app.state.approvalError, "");
+      assert.equal(app.state.approvalComment, "");
+    }
+  });
+}
+
+for (const change of ["removed", "round", "gate"]) {
+  test("approval draft cannot cross a new snapshot boundary: " + change, () => {
+    const snapshot = approvalSnapshot();
+    const { app, click, page } = approvalApp(snapshot);
+    click(overviewCount);
+    clickAction(app, "select-approval", "last");
+    app.listeners.get("input")({ target: { id: "approval-comment", value: "old draft" } });
+    const next = structuredClone(snapshot);
+    next.revision = 7;
+    const flow = next.tasks.find(t => t.task.id === "last").approvalFlow;
+    if (change === "removed") next.tasks = next.tasks.filter(t => t.task.id !== "last");
+    if (change === "round") flow.round++;
+    if (change === "gate") {
+      flow.gates[0].status = "approved";
+      flow.gates[1].status = "pending";
+    }
+    app.setSnapshot(next);
+    assert.equal(app.state.approvalComment, "");
+    assert.doesNotMatch(page(), /old draft/);
+  });
+}
+
+test("task approval draft never appears on a different task in the requirements shortcut", () => {
+  const { app, page } = approvalApp(approvalSnapshot());
+  clickAction(app, "select-approval", "last");
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "full-page note" } });
+  assert.ok(page().includes("full-page note"));
+  app.state.workspace97 = { approvalTaskId: "first" };
+  app.go("requirements");
+  assert.match(page(), /id="approval-decision-form"[^>]*data-task-id="first"/);
+  assert.doesNotMatch(page(), /full-page note/);
+});
+
+test("a direct route cannot display an approval draft for an unlisted legacy task", () => {
+  const { app, page } = approvalApp(approvalSnapshot());
+  app.state.view = "tasks";
+  clickAction(app, "select-approval", "other-repo");
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "legacy opinion" } });
+  app.state.approvalProjectOnly = true;
+  assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+  assert.doesNotMatch(page(), /legacy opinion/);
+});
+
+for (const change of ["same", "scope", "success", "round", "gate", "session", "expired"]) {
+  test("approval response belongs to the submitted task and gate: " + change, async () => {
+    const value = approvalSnapshot();
+    const { app, click, page } = approvalApp(value);
+    app.state.view = "tasks";
+    clickAction(app, "select-approval", "other-repo");
+    const pending = Promise.withResolvers();
+    app.api.decideApproval = () => pending.promise;
+    app.listeners.get("submit")({
+      preventDefault() {},
+      target: { id: "approval-decision-form", values: { comment: "old note" },
+        dataset: { taskId: "other-repo", nodeId: "code-review", round: "1" } },
+      submitter: { value: "reject-gate" },
+    });
+    assert.equal(app.state.pendingAction, "approval:other-repo");
+    const switched = ["scope", "success", "expired"].includes(change);
+    if (switched) {
+      click(/<button[^>]*data-action="approval-scope"[^>]*data-value="requirements"[^>]*>/);
+      click(/<button[^>]*data-action="approval-scope"[^>]*data-value="tasks"[^>]*>/);
+      assert.equal(app.state.approvalTaskId, "first");
+    } else if (change !== "same") {
+      const next = structuredClone(value);
+      next.revision++;
+      const flow = next.tasks.find(t => t.task.id === "other-repo").approvalFlow;
+      if (change === "round") flow.round++;
+      if (change === "gate") {
+        flow.gates[0].status = "approved";
+        flow.gates[1].status = "pending";
+      }
+      if (change === "session") next.csrfToken = "new-session";
+      app.setSnapshot(next);
+      if (change === "session") clickAction(app, "select-approval", "other-repo");
+    }
+    const message = "only the old decision failed";
+    if (change === "success") pending.resolve({ snapshot: { ...value, revision: 7 } });
+    else pending.reject(Object.assign(new Error(message), { status: change === "expired" ? 401 : 500 }));
+    await settle();
+    assert.equal(app.state.pendingAction, "");
+    if (change === "expired") {
+      assert.equal(app.state.authRequired, true);
+      return;
+    }
+    if (change === "success") assert.equal(app.state.snapshot.revision, 7);
+    if (switched) assert.equal(app.state.approvalTaskId, "first");
+    assert.equal(app.state.approvalError, change === "same" ? message : "");
+    assert.equal(page().includes(message), change === "same");
   });
 }

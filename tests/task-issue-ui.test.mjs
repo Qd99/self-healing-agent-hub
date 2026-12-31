@@ -108,6 +108,9 @@ test("both forms render an empty required option and every supported type", t =>
   const { state, ctrl } = forms(t);
   for (const action of ["convert", "new"])
     ctrl.handleClick(null, { dataset: { action: "ws97-requirement-" + action, id: "7" } });
+  assert.doesNotMatch(renderRequirements97(state), /id="ws97-convert-form"/);
+  state.workbench.data.source = "github";
+  state.workbench.data.items[0].kind = "issue";
   const html = renderRequirements97(state);
   for (const id of ["ws97-convert-form", "ws97-new-form"]) {
     const form = html.split('id="' + id + '"')[1].split("</form>")[0];

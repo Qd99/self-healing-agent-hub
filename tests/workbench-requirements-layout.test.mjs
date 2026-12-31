@@ -90,6 +90,15 @@ test("the requirements page presents one reading plane and compact source action
   assert.doesNotMatch(html, /本地三方评审账本/);
 });
 
+test("the requirement pool leads with the document and the inbox leads with the decision", () => {
+  const h = fixture();
+  assert.match(h.html(), /需求流转[\s\S]*DOCUMENT-BODY[\s\S]*class="rw-decision"/);
+  h.state.view = "approvals";
+  h.state.approvalScope = "requirements";
+  h.state.workbench.scope = workbenchScope(h.state);
+  assert.match(h.html(), /需求流转[\s\S]*class="rw-decision"[\s\S]*DOCUMENT-BODY/);
+});
+
 test("opening the discussion rail leaves the selected document in place", () => {
   const h = fixture();
   assert.doesNotMatch(h.html(), /SIDE-COMMENT/);
