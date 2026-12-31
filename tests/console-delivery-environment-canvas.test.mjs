@@ -1,3 +1,4 @@
+import { createDeliveryCanvasController } from "../apps/console/public/v20/app/delivery-canvas-controller.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { renderDelivery } from "../apps/console/public/v20/domains/delivery/index.js";
@@ -237,3 +238,49 @@ test("unlinked records keep labeled disabled controls and other-repo PRs cannot 
   const run = renderBound(fixture).split('id="delivery-run"')[1].split("</section>")[0];
   assert.match(run, /其他版本构建/);
 });
+
+for (const delay of [0, 750, 1000, 2000]) {
+  test(`activation includes the ${delay} ms environment request in its five-minute window`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { data, workspace } = boundDelivery();
+    const { jenkins, observation } = workspace;
+    observation.reconciledAt = "2026-12-28T11:55:01Z";
+    let elapsed = 100, reads = 0, renders = 0;
+    const controller = createDeliveryCanvasController({
+      elapsed: () => elapsed,
+      render() { renders++; },
+      async read(action, { query }) {
+        if (action === "jenkinsBuildsRead") return {
+          projectId: project.id, jobName: jenkins.jobName, sourceFingerprint: jenkins.sourceFingerprint,
+          state: "ready", items: jenkins.builds,
+        };
+        if (query.part) return {
+          ...jenkins.parameters, part: query.part, stageId: query.stageId ?? null,
+          state: query.part === "parameters" ? "ready" : "no-data",
+        };
+        reads++;
+        if (!query.environment) return { projectId: project.id, repo: project.repo, environments: ["stage"] };
+        elapsed += delay;
+        return observation;
+      },
+    });
+    controller.bind(data);
+    t.after(() => controller.bind(null));
+    await controller.refresh();
+    const page = () => renderBound({ data, workspace: controller.state() });
+    assert.equal(page().includes("已激活"), delay <= 1000);
+    const before = renders;
+    if (delay <= 1000) {
+      const left = 1000 - delay;
+      elapsed += left;
+      t.mock.timers.tick(left);
+      assert.match(page(), /已激活/);
+      elapsed += 2;
+      t.mock.timers.tick(2);
+      assert.equal(renders, before + 1);
+    }
+    assert.doesNotMatch(page(), /已激活/);
+    assert.match(page(), /对账已过期/);
+    assert.equal(reads, 2);
+  });
+}

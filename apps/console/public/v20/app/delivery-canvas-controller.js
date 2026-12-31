@@ -18,18 +18,19 @@ function failure(error) {
 export function createDeliveryCanvasController({ read, render, onUnauthorized, elapsed = () => performance.now() }) {
   let scope, project, job, view = initial("unavailable");
   const pending = new Map();
-  let receivedAt, expiry;
+  let sampleStart, expiry;
 
   function clearExpiry() {
     clearTimeout(expiry);
-    receivedAt = undefined;
+    sampleStart = undefined;
   }
 
-  function timeObservation(app) {
+  function timeObservation(app, started) {
     const readAt = Date.parse(app.observedAt), reconciled = Date.parse(app.reconciledAt);
     if (!Number.isFinite(readAt) || !Number.isFinite(reconciled) || reconciled > readAt) return;
-    receivedAt = elapsed();
-    const remaining = deliveryFreshnessMs - (readAt - reconciled);
+    // Count the whole read conservatively without comparing the browser and server clocks.
+    sampleStart = started;
+    const remaining = deliveryFreshnessMs - (readAt - reconciled) - (elapsed() - started);
     if (remaining >= 0) {
       // Only repaint the existing sample when its validity window ends.
       expiry = setTimeout(render, remaining + 2);
@@ -38,8 +39,8 @@ export function createDeliveryCanvasController({ read, render, onUnauthorized, e
   }
 
   function state() {
-    if (receivedAt === undefined) return view;
-    return { ...view, asOfMs: Date.parse(view.observation.observedAt) + elapsed() - receivedAt };
+    if (sampleStart === undefined) return view;
+    return { ...view, asOfMs: Date.parse(view.observation.observedAt) + (elapsed() - sampleStart) };
   }
 
   function cancel(slot) {
@@ -88,6 +89,7 @@ export function createDeliveryCanvasController({ read, render, onUnauthorized, e
     view.observation = null;
     view.state = "loading";
     render();
+    const started = elapsed();
     return request("observation", "deliveryEnvironmentRead", { ...project, environment }, result => {
       if (!sameProject(result) || result.environment !== environment) {
         view.state = "mismatch";
@@ -95,7 +97,7 @@ export function createDeliveryCanvasController({ read, render, onUnauthorized, e
       }
       view.state = "ready";
       view.observation = result;
-      timeObservation(result);
+      timeObservation(result, started);
     }, state => { view.state = state; });
   }
 
