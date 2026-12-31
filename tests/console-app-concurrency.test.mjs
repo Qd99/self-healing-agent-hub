@@ -1,7 +1,7 @@
 import { expandedWidth, railWidth } from "../apps/console/public/navigation.js";
 import { createWorkspace97Controller } from "../apps/console/public/workspace97-controller.js";
 import { getApprovalFlow } from "../apps/console/public/approvals.js";
-import { firstPendingApprovalId } from "../apps/console/public/approval-views.js";
+import { firstPendingApprovalId, taskApprovalQueue } from "../apps/console/public/approval-views.js";
 import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
 import { projectScope } from "../apps/console/public/v20/shared/project-scope.js";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
@@ -137,6 +137,7 @@ function harness(fetch, { realTasks = false, realRender = false } = {}) {
     canImportJenkinsBuild,
     getApprovalFlow,
     firstPendingApprovalId,
+    taskApprovalQueue,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
@@ -1478,3 +1479,69 @@ for (const previous of ["pending", "all"]) {
     assert.deepEqual(requests, []);
   });
 }
+
+for (const id of ["other-repo", "last"]) {
+  test("approval draft follows only its own task across queue switches: " + id, () => {
+    const { app, click, page } = approvalApp(approvalSnapshot());
+    app.state.view = "tasks";
+    clickAction(app, "select-approval", "first");
+    click(new RegExp('<button[^>]*data-action="select-approval"[^>]*data-id="' + id + '"[^>]*>'));
+    const note = "ONLY-" + id;
+    app.listeners.get("input")({ target: { id: "approval-comment", value: note } });
+    app.state.approvalError = "old-error";
+    assert.ok(page().includes(note));
+    click(/<button[^>]*data-action="approval-scope"[^>]*data-value="requirements"[^>]*>/);
+    click(/<button[^>]*data-action="approval-scope"[^>]*data-value="tasks"[^>]*>/);
+    const expected = id === "last" ? id : "first";
+    assert.equal(page().match(/id="approval-decision-form" data-task-id="([^"]+)"/)?.[1], expected);
+    assert.equal(page().includes(note), expected === id);
+    assert.equal(app.state.approvalTaskId, expected);
+    if (expected !== id) {
+      assert.equal(app.state.approvalError, "");
+      assert.equal(app.state.approvalComment, "");
+    }
+  });
+}
+
+for (const change of ["removed", "round", "gate"]) {
+  test("approval draft cannot cross a new snapshot boundary: " + change, () => {
+    const snapshot = approvalSnapshot();
+    const { app, click, page } = approvalApp(snapshot);
+    click(overviewCount);
+    clickAction(app, "select-approval", "last");
+    app.listeners.get("input")({ target: { id: "approval-comment", value: "old draft" } });
+    const next = structuredClone(snapshot);
+    next.revision = 7;
+    const flow = next.tasks.find(t => t.task.id === "last").approvalFlow;
+    if (change === "removed") next.tasks = next.tasks.filter(t => t.task.id !== "last");
+    if (change === "round") flow.round++;
+    if (change === "gate") {
+      flow.gates[0].status = "approved";
+      flow.gates[1].status = "pending";
+    }
+    app.setSnapshot(next);
+    assert.equal(app.state.approvalComment, "");
+    assert.doesNotMatch(page(), /old draft/);
+  });
+}
+
+test("task approval draft never appears on a different task in the requirements shortcut", () => {
+  const { app, page } = approvalApp(approvalSnapshot());
+  clickAction(app, "select-approval", "last");
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "full-page note" } });
+  assert.ok(page().includes("full-page note"));
+  app.state.workspace97 = { approvalTaskId: "first" };
+  app.go("requirements");
+  assert.match(page(), /id="approval-decision-form"[^>]*data-task-id="first"/);
+  assert.doesNotMatch(page(), /full-page note/);
+});
+
+test("a direct route cannot display an approval draft for an unlisted legacy task", () => {
+  const { app, page } = approvalApp(approvalSnapshot());
+  app.state.view = "tasks";
+  clickAction(app, "select-approval", "other-repo");
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "legacy opinion" } });
+  app.state.approvalProjectOnly = true;
+  assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+  assert.doesNotMatch(page(), /legacy opinion/);
+});

@@ -496,9 +496,11 @@ if (process.env.NAV_BROWSER) {
       await page.goto(hub.base + "/" + entry + "#requirements");
       await page.click("#rw-result-7");
       await page.click("#wb-mobile-back");
+      await page.click(".mobile-menu");
       await page.click('[data-nav="approvals"]');
       await page.click('[data-action="approval-scope"][data-value="tasks"]');
       assert.equal(await page.locator(".rw-workspace").count(), 0);
+      await page.click(".mobile-menu");
       await page.click('[data-nav="approvals"]');
       await page.click('[data-action="wb-batch-open"]:enabled');
       await page.check('#wb-batch-form input[value="8"]');

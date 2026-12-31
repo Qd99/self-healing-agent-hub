@@ -60,6 +60,8 @@ test("task filters distinguish approval from execution and never enable a read-o
   state.snapshot.capabilities.approve = false;
   state.approvalFilter = "all";
   state.approvalError = "决定未保存";
+  assert.doesNotMatch(renderApprovalPage(state), /决定未保存/);
+  state.approvalTaskId = state.snapshot.tasks[0].task.id;
   const html = renderApprovalPage(state);
   assert.match(html, /type="search"/);
   assert.match(html, /已授权，执行失败/);

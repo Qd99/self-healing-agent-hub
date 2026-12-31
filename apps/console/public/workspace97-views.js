@@ -262,6 +262,7 @@ function approvalEntry(s) {
   const history = approvalHistory(s.snapshot);
   const ws = currentWorkspace(s, "workspace97");
   const chosen = pending.find((t) => t.task.id === ws?.approvalTaskId) || pending[0];
+  const ownsDraft = ws && s.approvalTaskId === chosen?.task.id;
   const flow = chosen ? getApprovalFlow(chosen) : null;
   const canDecide = chosen && s.snapshot.capabilities?.approve && !s.pendingAction && !s.authRequired;
   return `<section class="ws97-card" aria-label="审批入口"><h2>审批入口</h2>
@@ -275,8 +276,8 @@ function approvalEntry(s) {
         data-task-id="${e(chosen.task.id)}" data-node-id="${e(flow.currentNodeId)}" data-round="${e(flow.round)}">
       <input type="hidden" name="round" value="${e(flow.round)}">
       <label>审批意见（通过可选，拒绝必填）
-        <textarea name="comment" maxlength="500" rows="2" ${canDecide ? "" : "disabled"}>${e(ws && s.approvalComment || "")}</textarea></label>
-      ${ws && s.approvalError ? `<p class="ws97-error" role="alert">${e(s.approvalError)}</p>` : ""}
+        <textarea name="comment" maxlength="500" rows="2" ${canDecide ? "" : "disabled"}>${e(ownsDraft && s.approvalComment || "")}</textarea></label>
+      ${ownsDraft && s.approvalError ? `<p class="ws97-error" role="alert">${e(s.approvalError)}</p>` : ""}
       <div class="ws97-row-actions">
         <button type="submit" name="decision" value="reject-gate" class="btn" ${canDecide ? "" : "disabled"}>拒绝</button>
         <button type="submit" name="decision" value="approve-gate" class="btn btn-primary" ${canDecide ? "" : "disabled"}>批准</button>
