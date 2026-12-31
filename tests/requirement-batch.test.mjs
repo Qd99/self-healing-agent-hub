@@ -465,6 +465,10 @@ test("unavailable auxiliary Run storage preserves the verified Issue, list and i
 if (process.env.NAV_BROWSER) {
   for (const entry of ["index.html", "console-v20.html"]) {
     test(`${entry} mobile reader returns to the sidebar, rejects only the selection and opens the bound thread`, async t => {
+      // Node runs after hooks in registration order. Close the live chat stream before the fixture server.
+      const { chromium } = createRequire(import.meta.url)("playwright");
+      const browser = await chromium.launch({ channel: process.env.NAV_BROWSER });
+      t.after(() => browser.close());
       const hub = await openQueue(t, {
         publicDir: fileURLToPath(new URL("../apps/console/public/", import.meta.url)),
       });
@@ -472,9 +476,6 @@ if (process.env.NAV_BROWSER) {
       const { room } = await hub.requestApi("superagent/rooms", {
         type: "task", name: "验收日志", issueNumber: 7, prNumber: 12,
       });
-      const { chromium } = createRequire(import.meta.url)("playwright");
-      const browser = await chromium.launch({ channel: process.env.NAV_BROWSER });
-      t.after(() => browser.close());
       const page = await browser.newPage({
         viewport: { width: 375, height: 812 }, reducedMotion: "reduce", serviceWorkers: "block",
       });
