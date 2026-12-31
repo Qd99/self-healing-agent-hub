@@ -21,7 +21,7 @@ import { createTracePipelines } from "./trace-pipelines.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
 import { getApprovalFlow } from "./approvals.js";
-import { firstPendingApprovalId } from "./approval-views.js";
+import { firstPendingApprovalId, taskApprovalQueue } from "./approval-views.js";
 import {
   pages,
   renderShell,
@@ -611,6 +611,14 @@ function go(view) {
   scrollToPageStart();
   document.querySelector("#main-content")?.focus({ preventScroll: true });
 }
+function reconcileTaskSelection() {
+  if (state.view !== "approvals" || state.approvalScope !== "tasks") return;
+  const id = taskApprovalQueue(state).selected?.entry.task.id || "";
+  if (id !== state.approvalTaskId) {
+    Object.assign(state, initialApproval, { approvalTaskId: id, approvalFilter: state.approvalFilter });
+  }
+}
+
 function selectApproval(id, nodeId) {
   const item = state.snapshot?.tasks.find((t) => t.task.id === id);
   if (!item) {
@@ -720,7 +728,20 @@ function setSnapshot(next) {
     ciController.reset();
     resetWorkspaceData();
   }
+  if (state.approvalTaskId) {
+    const selected = (entry) => entry.task.id === state.approvalTaskId;
+    const before = getApprovalFlow(state.snapshot.tasks.find(selected));
+    const after = getApprovalFlow(next.tasks.find(selected));
+    if (!after.taskId || before.round !== after.round ||
+        before.status !== after.status || before.currentNodeId !== after.currentNodeId) {
+      state.approvalComment = "";
+      state.approvalError = "";
+      state.approvalNodeId = "";
+      if (!after.taskId) state.approvalTaskId = "";
+    }
+  }
   state.snapshot = next;
+  if (!ownershipChanged) reconcileTaskSelection();
   state.error = "";
   return true;
 }
@@ -911,7 +932,10 @@ document.addEventListener("click", (event) => {
   if (monitoringController.handleClick(event, button)) return;
   if (button?.dataset.action === "approval-scope" && state.view === "approvals") {
     state.approvalScope = button.dataset.value === "requirements" ? "requirements" : "tasks";
-    if (state.approvalScope === "tasks") state.approvalProjectOnly = true;
+    if (state.approvalScope === "tasks") {
+      state.approvalProjectOnly = true;
+      reconcileTaskSelection();
+    }
     refreshWorkspace(); return;
   }
   if (collabController.handleClick(event, button)) return;
@@ -1278,7 +1302,10 @@ document.addEventListener("input", (event) => {
   }
   if (administrationController.handleInput(event)) return;
   if (monitoringController.handleInput(event)) return;
-  if (["approval-comment", "resubmit-comment"].includes(event.target.id)) {
+  const form = event.target.form;
+  if (["approval-comment", "resubmit-comment"].includes(event.target.id) ||
+      (form?.id === "approval-decision-form" && event.target.name === "comment")) {
+    if (form) state.approvalTaskId = form.dataset.taskId;
     state.approvalComment = event.target.value;
     return;
   }
@@ -1440,6 +1467,8 @@ document.addEventListener("submit", (event) => {
         : event.submitter?.value;
     if (!["approve-gate", "reject-gate", "resubmit-approval"].includes(command))
       return;
+    if (form.isConnected === false) return;
+    state.approvalTaskId = form.dataset.taskId;
     state.approvalComment = String(values.comment || "");
     if (
       state.pendingAction ||

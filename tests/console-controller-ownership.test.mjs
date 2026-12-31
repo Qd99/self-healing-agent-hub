@@ -579,6 +579,7 @@ test("rnd98: a 401 still expires its own session when the selected job has chang
 
 test("workspace97: reset clears approval input and errors before the next login", () => {
   const { state, controller } = setup(createWorkspace97Controller, "requirements", {});
+  state.approvalTaskId = state.snapshot.tasks.find(entry => entry.reviewState === "pending").task.id;
   state.approvalComment = "old-comment";
   state.approvalError = "old-error";
   assert.match(renderRequirements97(state), /old-comment/);
