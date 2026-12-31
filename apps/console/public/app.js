@@ -182,7 +182,9 @@ const rnd98Controller = createRnd98Controller({ state, api, render, toast, requi
   onSelectRun: () => void workbenchController.sync() });
 const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
 const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+let workspaceEpoch = 0;
 function resetWorkspaceData() {
+  workspaceEpoch++;
   filterHistory.clear();
   Object.assign(state, initialApproval);
   state.aiDetailOpen = false;
@@ -1467,19 +1469,21 @@ document.addEventListener("submit", (event) => {
         : event.submitter?.value;
     if (!["approve-gate", "reject-gate", "resubmit-approval"].includes(command))
       return;
-    if (form.isConnected === false) return;
-    state.approvalTaskId = form.dataset.taskId;
-    state.approvalComment = String(values.comment || "");
     if (
+      form.isConnected === false ||
       state.pendingAction ||
       state.authRequired ||
       !state.snapshot?.capabilities.approve
     )
       return;
+    state.approvalTaskId = form.dataset.taskId;
+    state.approvalComment = String(values.comment || "");
     if (state.mode === "live") {
       const id = form.dataset.taskId;
       const entry = state.snapshot.tasks.find((item) => item.task.id === id);
       if (!entry) return;
+      const epoch = workspaceEpoch;
+      const submitted = getApprovalFlow(entry);
       state.approvalError = "";
       const decision = {
         "approve-gate": "approve",
@@ -1506,7 +1510,10 @@ document.addEventListener("submit", (event) => {
             expectedRevision: entry.revision,
           }),
         {
-          onSuccess() {
+          isCurrent: () => workspaceEpoch === epoch,
+          onSuccess(result) {
+            if (state.approvalTaskId !== id || (result.snapshot && result.snapshot !== state.snapshot))
+              return false;
             const flow = getApprovalFlow(
               state.snapshot.tasks.find((item) => item.task.id === id),
             );
@@ -1519,7 +1526,11 @@ document.addEventListener("submit", (event) => {
             state.approvalError = "";
           },
           onError(error) {
-            state.approvalError = error.message;
+            if (state.approvalTaskId !== id) return;
+            const current = getApprovalFlow(state.snapshot.tasks.find(item => item.task.id === id));
+            if (current.round === submitted.round && current.status === submitted.status &&
+                current.currentNodeId === submitted.currentNodeId)
+              state.approvalError = error.message;
           },
         },
       );
