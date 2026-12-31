@@ -1545,3 +1545,52 @@ test("a direct route cannot display an approval draft for an unlisted legacy tas
   assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
   assert.doesNotMatch(page(), /legacy opinion/);
 });
+
+for (const change of ["same", "scope", "success", "round", "gate", "session", "expired"]) {
+  test("approval response belongs to the submitted task and gate: " + change, async () => {
+    const value = approvalSnapshot();
+    const { app, click, page } = approvalApp(value);
+    app.state.view = "tasks";
+    clickAction(app, "select-approval", "other-repo");
+    const pending = Promise.withResolvers();
+    app.api.decideApproval = () => pending.promise;
+    app.listeners.get("submit")({
+      preventDefault() {},
+      target: { id: "approval-decision-form", values: { comment: "old note" },
+        dataset: { taskId: "other-repo", nodeId: "code-review", round: "1" } },
+      submitter: { value: "reject-gate" },
+    });
+    assert.equal(app.state.pendingAction, "approval:other-repo");
+    const switched = ["scope", "success", "expired"].includes(change);
+    if (switched) {
+      click(/<button[^>]*data-action="approval-scope"[^>]*data-value="requirements"[^>]*>/);
+      click(/<button[^>]*data-action="approval-scope"[^>]*data-value="tasks"[^>]*>/);
+      assert.equal(app.state.approvalTaskId, "first");
+    } else if (change !== "same") {
+      const next = structuredClone(value);
+      next.revision++;
+      const flow = next.tasks.find(t => t.task.id === "other-repo").approvalFlow;
+      if (change === "round") flow.round++;
+      if (change === "gate") {
+        flow.gates[0].status = "approved";
+        flow.gates[1].status = "pending";
+      }
+      if (change === "session") next.csrfToken = "new-session";
+      app.setSnapshot(next);
+      if (change === "session") clickAction(app, "select-approval", "other-repo");
+    }
+    const message = "only the old decision failed";
+    if (change === "success") pending.resolve({ snapshot: { ...value, revision: 7 } });
+    else pending.reject(Object.assign(new Error(message), { status: change === "expired" ? 401 : 500 }));
+    await settle();
+    assert.equal(app.state.pendingAction, "");
+    if (change === "expired") {
+      assert.equal(app.state.authRequired, true);
+      return;
+    }
+    if (change === "success") assert.equal(app.state.snapshot.revision, 7);
+    if (switched) assert.equal(app.state.approvalTaskId, "first");
+    assert.equal(app.state.approvalError, change === "same" ? message : "");
+    assert.equal(page().includes(message), change === "same");
+  });
+}

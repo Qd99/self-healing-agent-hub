@@ -465,9 +465,9 @@ test("unavailable auxiliary Run storage preserves the verified Issue, list and i
 if (process.env.NAV_BROWSER) {
   for (const entry of ["index.html", "console-v20.html"]) {
     test(`${entry} mobile reader returns to the sidebar, rejects only the selection and opens the bound thread`, async t => {
+      // Node runs after hooks in registration order. Close the live chat stream before the fixture server.
       const { chromium } = createRequire(import.meta.url)("playwright");
       const browser = await chromium.launch({ channel: process.env.NAV_BROWSER });
-      // Stop room polling before the Hub waits for its HTTP connections to close.
       t.after(() => browser.close());
       const hub = await openQueue(t, {
         publicDir: fileURLToPath(new URL("../apps/console/public/", import.meta.url)),
