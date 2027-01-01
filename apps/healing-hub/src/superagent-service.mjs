@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { createConsoleStore, HealingError } from "./console-store.mjs";
+import { idempotent } from "./console-requests.mjs";
 import {
   assertRunTransition,
   invalid,
@@ -132,6 +133,14 @@ export function createSuperagentService({
         try { listener(event); } catch { /* a broken subscriber must not break writes */ }
       }
     return result;
+  }
+  async function createCommand(command, body, actor, operation) {
+    const result = await transactWithEvents((state, emit) => {
+      state.requests ??= [];
+      return idempotent(state, command, body, { id: actor ?? "local" },
+        () => ({ changed: true, value: operation(state, emit) }));
+    });
+    return result.value;
   }
 
 
@@ -368,8 +377,7 @@ export function createSuperagentService({
 
   async function createPlan(body, actor) {
     const input = validatePlanCreate(body);
-    let plan;
-    await transactWithEvents((state, emit) => {
+    return createCommand("superagent.plan.create", body, actor, (state, emit) => {
       ensurePlans(state); ensureRooms(state);
       for (const node of input.nodes)
         if (node.agentId && !state.agents.some((a) => a.id === node.agentId))
@@ -381,7 +389,7 @@ export function createSuperagentService({
       for (const node of input.nodes)
         if (node.agentId) roomForDispatch(state, room.id, node.agentId);
       const now = iso(clock());
-      plan = { id: randomUUID(), goal: input.goal, roomId: room.id, status: "active",
+      const plan = { id: randomUUID(), goal: input.goal, roomId: room.id, status: "active",
         createdBy: actor ?? null, createdAt: now, updatedAt: now,
         nodes: input.nodes.map((node) => ({ ...node, status: "pending", runId: null,
           decisionReason: null, result: null, updatedAt: now })) };
@@ -390,9 +398,8 @@ export function createSuperagentService({
       appendMessage(state, emit, { roomId: room.id, type: "dispatch", sender: "system",
         text: `协调者创建计划「${plan.goal}」，共 ${plan.nodes.length} 个子任务` });
       advancePlan(state, emit, plan);
-      return { changed: true };
+      return { plan: publicPlan(plan) };
     });
-    return { plan: publicPlan(plan) };
   }
   async function listPlans() {
     const state = await store.read();
@@ -594,11 +601,10 @@ export function createSuperagentService({
 
   async function createRun(body, actor) {
     const input = validateRunCreate(body);
-    let run;
     try {
-      await transactWithEvents((state, emit) => {
-        run = createRunInState(state, emit, { ...input, roomId: body.roomId ?? null, actor: actor ?? null });
-        return { changed: true };
+      return await createCommand("superagent.run.create", body, actor, (state, emit) => {
+        const run = createRunInState(state, emit, { ...input, roomId: body.roomId ?? null, actor: actor ?? null });
+        return { run: publicRun(run) };
       });
     } catch (error) {
       if (error.code === "BUDGET_EXCEEDED" || error.code === "MODEL_KEY_REVOKED")
@@ -608,7 +614,6 @@ export function createSuperagentService({
         }).catch(() => {});
       throw error;
     }
-    return { run: publicRun(run) };
   }
 
   async function listRuns() {
@@ -687,20 +692,18 @@ export function createSuperagentService({
 
   async function createRoom(body, actor, project) {
     const input = validateRoomCreate(body);
-    let room;
-    await transactWithEvents((state, emit) => {
+    return createCommand("superagent.room.create", body, actor, (state, emit) => {
       ensureRooms(state);
       for (const id of input.memberAgentIds)
         if (!state.agents.some((a) => a.id === id))
           throw new HealingError(404, "AGENT_NOT_FOUND", "房间成员 Agent 不存在。");
-      room = { id: randomUUID(), ...input, isDefault: false, createdBy: actor ?? null, createdAt: iso(clock()) };
+      const room = { id: randomUUID(), ...input, isDefault: false, createdBy: actor ?? null, createdAt: iso(clock()) };
       if (room.type === "task" && room.issueNumber && project?.id && project.repo)
         room.requirementProject = { id: project.id, repo: project.repo };
       state.rooms.push(room);
       emit("room.created", { roomId: room.id, roomType: room.type, name: room.name });
-      return { changed: true };
+      return { room: publicRoom(room) };
     });
-    return { room: publicRoom(room) };
   }
 
   // Older rooms have an issue number but no repository or project binding.
@@ -751,8 +754,7 @@ export function createSuperagentService({
    */
   async function postMessage(roomId, body, actor) {
     const input = validateMessageCreate(body);
-    let result;
-    await transactWithEvents((state, emit) => {
+    return createCommand("superagent.message.create:" + roomId, body, actor, (state, emit) => {
       ensureRooms(state);
       const room = state.rooms.find((r) => r.id === roomId);
       if (!room) throw new HealingError(404, "ROOM_NOT_FOUND", "房间不存在。");
@@ -785,10 +787,8 @@ export function createSuperagentService({
             sender: "system", text: `已派活给 ${agent.name}，Run ${run.id} 排队中`, runId: run.id })));
         }
       }
-      result = { message: publicMessage(message), runs, confirmations };
-      return { changed: true };
+      return { message: publicMessage(message), runs, confirmations };
     });
-    return result;
   }
 
   async function getModelConfig(agentId) {

@@ -1,6 +1,3 @@
-// Pure helpers for the ops group (HUB-UI-07-C / #99): metrics cost,
-// healing findings, engines model/key, activity audit. Existing APIs only;
-// unknown facts stay unknown (no budget / cost is invented).
 import { activityDateKey, describeActivity, filterActivities } from "./administration-model.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
 
@@ -9,29 +6,34 @@ export const isOps99View = (view) => OPS99_VIEWS.includes(view);
 
 export function initialOps99State() {
   return {
-    // superagent agents/runs + per-agent usage/config
     agents: [], runs: [], usageByAgent: {}, configByAgent: {},
     superState: "idle", superError: "",
-    // metrics
     rangeDays: 7,
-    costView: "chart",
-    // healing findings
+    costView: "chart", metricsTab: "cost", metricsRoute: null, healingTab: "incidents", enginesTab: "rules",
+    namespace: "", findingPage: 1,
+    alertRules: null, activeAlerts: null, alertState: "idle", alertError: "",
     findings: null, findingsState: "idle", findingsError: "",
     findingId: "", findingFilter: "all", dispatchAgent: "", dispatchNote: "",
-    // engines
     configAgent: "", configState: "idle", configError: "",
-    // activity
     actor: "all", actionKind: "all", activityId: "",
     busy: "",
+    repairPolicy: { status: "idle", data: null, token: "", error: "", note: "", busy: false },
   };
 }
 
 export const RANGE_DAYS = Object.freeze([[1, "今天"], [7, "近 7 天"], [30, "近 30 天"]]);
+export const ALERT_WRITE_UNAVAILABLE = "#121 告警运营写侧尚未提供：新建、编辑、启停、确认、静默、通知路由与测试通知暂不可用。";
+
+export function checkOpsAlerts(data, namespace) {
+  if (data?.namespace !== namespace || !Array.isArray(data.items) || data.items.length > 200 ||
+      data.items.some(row => !row || row.namespace !== namespace || typeof row.name !== "string"))
+    throw new Error("告警响应与当前命名空间不符或格式错误。");
+  return data;
+}
 
 const DAY = 86_400_000;
 const measured = value => Number.isFinite(value) && value >= 0;
 
-/** Runs inside the last `days` (inclusive of today), by createdAt. */
 export function runsInRange(runs, days, now = Date.now()) {
   const firstDay = activityDateKey(new Date(now - (Math.max(1, days) - 1) * DAY).toISOString());
   return (runs || []).filter((run) => {
@@ -40,11 +42,7 @@ export function runsInRange(runs, days, now = Date.now()) {
   });
 }
 
-/**
- * Daily cost buckets for the cost chart. Cost is the Run-reported `cost`
- * only; days without Runs stay 0 and are labelled as no data by callers
- * via `runs` count, never interpolated.
- */
+// Missing cost observations are tracked separately from reported zero.
 export function costSeries(runs, days, now = Date.now()) {
   const count = Math.max(1, Math.min(30, days));
   const buckets = Array.from({ length: count }, (_, i) => {
@@ -67,7 +65,6 @@ export function costSeries(runs, days, now = Date.now()) {
     runCount: buckets.reduce((n, b) => n + b.runs, 0) };
 }
 
-/** Agent cost ranking inside the range (name + cost + runs). */
 export function agentRanking(agents, runs, days, now = Date.now()) {
   const names = new Map((agents || []).map((a) => [a.id, a.name || a.id]));
   const rows = new Map();
@@ -89,11 +86,7 @@ export function agentRanking(agents, runs, days, now = Date.now()) {
   return [...rows.values()].sort((a, b) => b.cost - a.cost || b.runs - a.runs || a.name.localeCompare(b.name));
 }
 
-/**
- * Budget bar state from real usage/config. No budget configured -> ratio
- * null (labelled 未设预算), never a fake percentage. Alert at >=80%,
- * exceeded at >=100% (server rejects dispatch past the daily budget).
- */
+// Unknown usage or budget must never produce a percentage.
 export function budgetState(usage, config) {
   const dailySpend = measured(usage?.dailySpend) ? usage.dailySpend : null;
   const budgetDaily = usage?.budgetDaily ?? config?.budgetDaily ?? null;
@@ -119,7 +112,6 @@ export function visibleFindings(findings, filter) {
   return items;
 }
 
-/** Task text for dispatching a finding to a SuperAgent (real Run create). */
 export function findingTaskText(row) {
   return [
     `处理监控告警：${row.alertName}（${row.severity} · ${row.namespace}）`,
@@ -128,7 +120,6 @@ export function findingTaskText(row) {
   ].join("\n").slice(0, 2000);
 }
 
-/** Repair replay rows: finding events + linked task, in time order. */
 export function repairReplay(row, tasks) {
   const events = (row?.events || []).map((event) => ({
     at: event.at, kind: event.kind, count: event.count,
@@ -137,7 +128,6 @@ export function repairReplay(row, tasks) {
   return { events, task: task || null };
 }
 
-/** Distinct actors / actions present in the snapshot activity. */
 export function activityFacets(snapshot) {
   const actors = new Set();
   const actions = new Set();
@@ -149,11 +139,6 @@ export function activityFacets(snapshot) {
   return { actors: [...actors].sort(), actions: [...actions].sort() };
 }
 
-/**
- * Activity rows after the existing category/level/days/query filters plus
- * this group's actor + action filters. Snapshot-scoped only (visibleActivity),
- * same scope note as the legacy page.
- */
 export function opsActivityRows(snapshot, filters, actor, actionKind) {
   return filterActivities(visibleActivity(snapshot), filters).filter((entry) => {
     if (actor && actor !== "all" && describeActivity(entry).actor !== actor) return false;
@@ -169,7 +154,6 @@ const csvCell = (value) => {
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 
-/** Real CSV of the filtered activity rows (BOM so Excel reads UTF-8). */
 export function activityCsv(rows) {
   const head = ["id", "at", "action", "label", "actor", "level", "taskId", "ruleId", "message"];
   const lines = rows.map((entry) => {

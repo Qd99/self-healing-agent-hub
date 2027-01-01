@@ -7,6 +7,7 @@ const githubReads = Object.freeze({
   "github-pr": "githubPr",
 });
 const findingsPath = "/api/healing/monitoring/findings";
+const repairPolicyPath = "/api/healing/repair-policy";
 
 /** Same-origin management transport. Management tokens never leave a session request. */
 export class ConsoleApiError extends Error {
@@ -244,13 +245,16 @@ export function createApiClient({
     publishIssueDraft: (body,editorToken)=>request(existingOperations.issuePublish.path,{method:"POST",body,editorToken,operationId:"issuePublish"}).then(value=>validateExisting("issuePublish",value)),
     reconcileIssueDraft: (requestId,editorToken)=>checkedRead("issuePublicationRead",{requestId},{editorToken}),
     readAdvanced(kind,params={},options={}){
-      if(!["profiles","trace","trace-quality","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
+      if(!["profiles","trace","trace-quality","test-retention","jobs","job","evidence","effects","samples","alerts"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级查询。",{code:"INVALID_ACTION"}));
       return request("/api/healing/advanced/"+kind+"?"+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString(),options);
     },
     writeAdvanced(kind,body){
-      if(!["enqueue","zentao-sync","zentao-bug","zentao-retest","radar-register","reconcile-job","cancel-job","reconcile-effect"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级操作。",{code:"INVALID_ACTION"}));
+      if(!["enqueue","zentao-sync","zentao-bug","zentao-retest","radar-register","reconcile-job","cancel-job","reconcile-effect","test-retention/policy","test-retention/decision","trace-quality/merged"].includes(kind))return Promise.reject(new ConsoleApiError("不支持的高级操作。",{code:"INVALID_ACTION"}));
       return request("/api/healing/advanced/"+kind,{method:"POST",body});
     },
+    readRepairPolicy: (options = {}) => request(repairPolicyPath, options),
+    proposeRepairPolicy: (body, options = {}) => request(repairPolicyPath + "/propose", { ...options, method: "POST", body }),
+    decideRepairPolicy: (body, options = {}) => request(repairPolicyPath + "/decision", { ...options, method: "POST", body }),
     async createSession(token) {
       clearSession();
       return request(operations.sessionCreate.path, { method: operations.sessionCreate.method, token });
@@ -320,12 +324,16 @@ export function createApiClient({
     checkMonitoring: () =>
       request("/api/healing/monitoring/check", { method: "POST", body: {} }),
     superagentRooms: () => request("/api/healing/superagent/rooms", { acceptSnapshot: () => false }),
-    superagentCreateRoom: (body) => request("/api/healing/superagent/rooms", { method: "POST", body, acceptSnapshot: () => false }),
+    superagentCreateRoom: (body) => idempotentRequest("/api/healing/superagent/rooms", body, { acceptSnapshot: () => false }),
     superagentMessages: (roomId, since) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages${since === undefined ? "" : `?since=${since}`}`, { acceptSnapshot: () => false }),
-    superagentPostMessage: (roomId, body) => request(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, { method: "POST", body, acceptSnapshot: () => false }),
+    superagentPostMessage: (roomId, body) => idempotentRequest(`/api/healing/superagent/rooms/${encodeURIComponent(roomId)}/messages`, body, { acceptSnapshot: () => false }),
     superagentAgents: () => request("/api/healing/superagent/agents", { acceptSnapshot: () => false }),
     superagentRuns: () => request("/api/healing/superagent/runs", { acceptSnapshot: () => false }),
-    superagentCreateRun: (body) => request("/api/healing/superagent/runs", { method: "POST", body, acceptSnapshot: () => false }),
+    superagentPlans: () => request("/api/healing/superagent/plans", { acceptSnapshot: () => false }),
+    superagentPlan: (id) => request(`/api/healing/superagent/plans/${encodeURIComponent(id)}`, { acceptSnapshot: () => false }),
+    superagentCreatePlan: (body) => idempotentRequest("/api/healing/superagent/plans", body, { acceptSnapshot: () => false }),
+    superagentUpdatePlanNode: (id, key, body) => request(`/api/healing/superagent/plans/${encodeURIComponent(id)}/nodes/${encodeURIComponent(key)}`, { method: "PATCH", body, acceptSnapshot: () => false }),
+    superagentCreateRun: (body) => idempotentRequest("/api/healing/superagent/runs", body, { acceptSnapshot: () => false }),
     superagentEvents: (since = 0) => request(`/api/healing/superagent/events?since=${since}`, { acceptSnapshot: () => false }),
     superagentPairingCode: (body) => request("/api/healing/superagent/pairing-codes", { method: "POST", body, acceptSnapshot: () => false }),
     superagentRevokeRuntime: (id) => request(`/api/healing/superagent/runtimes/${encodeURIComponent(id)}/revoke`, { method: "POST", body: {}, acceptSnapshot: () => false }),

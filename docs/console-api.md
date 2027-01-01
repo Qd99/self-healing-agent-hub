@@ -51,6 +51,8 @@ server.listen(8787, "127.0.0.1");
 
 所有浏览器写请求携带 `X-Heal-CSRF: <snapshot.csrfToken>` 和同源 Cookie。服务校验 Origin / Fetch Metadata，并校验 CSRF。`DELETE /session` 注销当前会话。管理 API 也接受独立脚本直接使用管理 Bearer；显式 Bearer 不依赖 Cookie，免除 CSRF nonce，但仍检查提供的 Origin。
 
+协作的建房、发消息、创建 Run 与创建协调计划接受可选 `requestId`。同一项目、操作者与请求标识的成功回执和业务变更在同一事务持久保存；相同命令及内容的重放返回原回执，不重复派活。标识绑定其他内容或命令时返回 `409 IDEMPOTENCY_CONFLICT`。浏览器在网络错误、超时或无效成功响应后复用原标识，收到确认后下一次明确提交使用新标识。主任务存储只读时暂停协作管理写入，节点协议权限保持独立。
+
 Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务，Worker 令牌不能调用管理快照、批准方案或核对执行结果。所有 Worker 成功响应也不携带管理 snapshot。
 
 除登录/注销外，写请求要求 `Content-Type: application/json` 和 JSON 对象，最大 1 MiB。超大、畸形、慢请求及错误方法返回结构化错误；未知 API 不回退到 HTML。

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
 import { createDemoSnapshot } from "../apps/console/public/data.js";
 import { createKr100Controller } from "../apps/console/public/kr100-controller.js";
-import { renderRadar100 } from "../apps/console/public/kr100-views.js";
+import { renderKnowledge100, renderRadar100 } from "../apps/console/public/kr100-views.js";
 import { createRnd98Controller } from "../apps/console/public/rnd98-controller.js";
 import { renderTests98 } from "../apps/console/public/rnd98-views.js";
 import { createOps99Controller } from "../apps/console/public/ops99-controller.js";
@@ -84,7 +84,8 @@ test("kr100: a failed project switch leaves no old history, evaluation, drawer o
   click("kr100-knowledge", "knowledge");
   state.snapshot = snapshot("B");
   const loading = controller.sync();
-  submit("kr100-review-form", { key: "knowledge" }, { status: "approved" });
+  submit("kr100-review-form", { key: "knowledge", version: "7" },
+    { status: "approved", reviewNote: "A review", confirm: "on" });
   await loading;
   assert.deepEqual(writes, []);
   assert.deepEqual(state.kr100.knowledge, []);
@@ -147,7 +148,8 @@ test("kr100: an old save cannot refresh, select, toast or unlock a new save with
     state.snapshot = snapshot(id);
     await controller.sync();
     click("kr100-knowledge", "same");
-    submit("kr100-review-form", { key: "same" }, { status: "approved", reviewNote: id });
+    submit("kr100-review-form", { key: "same", version: String(state.kr100.knowledge[0].version) },
+      { status: "approved", reviewNote: id, confirm: "on" });
   }
   click("kr100-knowledge-close");
   saves[0].resolve({});
@@ -209,24 +211,30 @@ test("rnd98: A→B→A ignores stale failure and success, rejects mismatched res
 
 test("rnd98: late profiles, trace and job cannot start more reads or expire the next login", async () => {
   const profiles = Promise.withResolvers(), trace = Promise.withResolvers(), detail = Promise.withResolvers();
+  const retention = Promise.withResolvers();
   const calls = [];
   const { state, controller, click, auth } = setup(createRnd98Controller, "tests", {
     readAdvanced(kind) {
       calls.push(kind);
-      return { profiles: profiles.promise, "trace-quality": trace.promise, job: detail.promise }[kind];
+      return { profiles: profiles.promise, "trace-quality": trace.promise, job: detail.promise,
+        "test-retention": retention.promise }[kind];
     },
   });
   const first = controller.sync();
   click("rnd98-job", "A");
   state.view = "trace";
   const second = controller.sync();
+  assert.deepEqual(calls, ["test-retention", "profiles", "job", "trace-quality"]);
   controller.reset();
+  retention.resolve({ policy: { version: 1, minNewCoverage: 1, minMutationPercent: 80, maxAddedMs: 1000 },
+    decisions: [], pending: null });
   profiles.resolve({ enabled: true });
   trace.resolve({ runs: [{ id: "old" }] });
   detail.reject(expired());
   await Promise.all([first, second]);
-  assert.deepEqual(calls, ["profiles", "job", "trace-quality"]);
+  assert.deepEqual(calls, ["test-retention", "profiles", "job", "trace-quality"]);
   assert.deepEqual([state.rnd98.jobs, state.rnd98.quality, state.rnd98.jobId, auth], [null, null, "", []]);
+  assert.deepEqual([state.rnd98.retention, state.rnd98.retentionState], [null, "idle"]);
 });
 
 test("rnd98: rerun uses the selected profile and a late enqueue cannot replace a newer selection", async () => {
@@ -286,32 +294,43 @@ test("ops99: failed drawer reload hides cached controls and refuses to save them
   assert.deepEqual(writes, []);
 });
 
-test("ops99: a pending per-agent read cannot contaminate another repository or query its namespace", async () => {
-  const old = Promise.withResolvers(), started = Promise.withResolvers();
-  const namespaces = [];
-  let reads = 0;
-  const { state, controller } = setup(createOps99Controller, "healing", {
-    async superagentAgents() { return { agents: [{ id: "same" }] }; },
-    async superagentRuns() { return { runs: [] }; },
-    async superagentUsage() { return { usage: {} }; },
-    superagentModelConfig() {
-      if (++reads === 1) { started.resolve(); return old.promise; }
-      return { config: { model: "new" } };
-    },
-    async readMonitoringFindings({ namespace, page }) {
-      namespaces.push(namespace);
-      return { namespace, page, pageSize: 15, items: [], total: 0, enabled: true, projectId: "B" };
-    },
+test("ops99: parallel reads stay in their repository and late responses cannot contaminate B", async (t) => {
+  for (const outcome of ["success", "failure"]) await t.test(outcome, async () => {
+    const old = Promise.withResolvers(), started = Promise.withResolvers();
+    const oldFindings = Promise.withResolvers();
+    const namespaces = [];
+    let reads = 0;
+    const currentFindings = { namespace: "ns-B", page: 1, pageSize: 15, items: [],
+      total: 0, enabled: true, projectId: "B" };
+    const { state, controller, toasts } = setup(createOps99Controller, "healing", {
+      async superagentAgents() { return { agents: [{ id: "same" }] }; },
+      async superagentRuns() { return { runs: [] }; },
+      async superagentUsage() { return { usage: {} }; },
+      superagentModelConfig() {
+        if (++reads === 1) { started.resolve(); return old.promise; }
+        return { config: { model: "new" } };
+      },
+      readMonitoringFindings({ namespace }) {
+        namespaces.push(namespace);
+        return namespace === "ns-A" ? oldFindings.promise : currentFindings;
+      },
+    });
+    const first = controller.sync();
+    await started.promise;
+    assert.deepEqual(namespaces, ["ns-A"]);
+    state.snapshot = snapshot("B");
+    await controller.sync();
+    assert.equal(state.ops99.findings, currentFindings);
+    assert.equal(state.ops99.configByAgent.same?.model, "new");
+    old.resolve({ config: { model: "old" } });
+    if (outcome === "success") oldFindings.resolve({ ...currentFindings, namespace: "ns-A", projectId: "A" });
+    else oldFindings.reject(Error("A offline"));
+    await first;
+    assert.equal(state.ops99.configByAgent.same?.model, "new");
+    assert.equal(state.ops99.findings, currentFindings);
+    assert.deepEqual(namespaces, ["ns-A", "ns-B"]);
+    assert.deepEqual([state.ops99.findingsState, state.ops99.findingsError, toasts], ["ready", "", []]);
   });
-  const first = controller.sync();
-  await started.promise;
-  state.snapshot = snapshot("B");
-  await controller.sync();
-  old.resolve({ config: { model: "old" } });
-  await first;
-  assert.equal(state.ops99.configByAgent.same?.model, "new");
-  assert.deepEqual(namespaces, ["ns-B"]);
-  assert.equal(state.ops99.findingsState, "ready");
 });
 
 test("workspace97: an overview read never marks rooms loaded, and late responses cannot fill a new session", async () => {
@@ -415,18 +434,55 @@ test("ops99: optional config failure stays local, but 401 invalidates before oth
 
 test("kr100: even when an evaluation fails first, a sibling 401 invalidates the whole controller", async () => {
   const history = Promise.withResolvers();
-  const { controller, state, auth } = setup(createKr100Controller, "knowledge", {
+  const error = expired();
+  let refreshing = false;
+  const { controller, state, click, auth } = setup(createKr100Controller, "knowledge", {
     async readWorkbench(_, { kind }) {
+      if (!refreshing) return { items: [record(kind)], total: 1 };
       if (kind === "evaluation") throw Error("offline");
       return history.promise;
     },
   });
+  const initial = structuredClone(state.kr100);
   await controller.sync();
-  assert.equal(state.kr100.knowledgeState, "error");
-  history.reject(expired());
+  state.view = "radar";
+  await controller.sync();
+  click("kr100-radar", "radar");
+  state.view = "knowledge";
+  click("kr100-knowledge", "knowledge");
+  refreshing = true;
+  await controller.sync(true);
+  assert.deepEqual([state.kr100.knowledgeState, state.kr100.knowledgeError], ["loading", ""]);
+  assert.deepEqual([state.kr100.evaluationState, state.kr100.evaluationError], ["error", "offline"]);
+  assert.deepEqual([state.kr100.knowledge, state.kr100.evaluations, state.kr100.radar],
+    [[record("knowledge")], [record("evaluation")], [record("radar")]]);
+  assert.deepEqual(auth, []);
+  history.reject(error);
   await flush();
-  assert.equal(auth.length, 1);
+  assert.deepEqual(auth, [error]);
   assert.equal(state.kr100.knowledgeState, "idle");
+  assert.deepEqual(state.kr100, initial);
+  assert.equal(state.authRequired, true);
+});
+
+test("kr100: successful knowledge stays ready when only its evaluation fails", async () => {
+  const evaluation = Promise.withResolvers();
+  const entry = record("knowledge", 4);
+  const { controller, state, auth } = setup(createKr100Controller, "knowledge", {
+    readWorkbench(_, { kind }) {
+      return kind === "evaluation" ? evaluation.promise : { items: [entry], total: 1 };
+    },
+  });
+  const pending = controller.sync();
+  await flush();
+  assert.equal(state.kr100.knowledgeState, "ready");
+  assert.equal(state.kr100.evaluationState, "loading");
+  evaluation.reject(Error("evaluation offline"));
+  await pending;
+  assert.deepEqual([state.kr100.knowledge, state.kr100.knowledgeTotal, state.kr100.knowledgeState,
+    state.kr100.knowledgeError], [[entry], 1, "ready", ""]);
+  assert.deepEqual([state.kr100.evaluationState, state.kr100.evaluationError, auth],
+    ["error", "evaluation offline", []]);
 });
 
 test("workspace97: stale issue form cannot use the next project's default branch", (t) => {
@@ -616,10 +672,71 @@ test("kr100: normal radar decision preserves the payload and expected version, t
   });
   await controller.sync();
   click("kr100-radar", "k");
-  submit("kr100-decision-form", { key: "k" }, { decision: "adopt", issueNumber: "17", reason: "ok" });
+  submit("kr100-decision-form", { key: "k", version: "1" },
+    { decision: "adopt", issueNumber: "17", reason: "ok", confirm: "on" });
   await flush();
   assert.deepEqual(writes, [{ kind: "radar", expectedVersion: 1,
     payload: { ...original, decision: "adopt", issueNumber: 17, reason: "ok" } }]);
   assert.equal(state.kr100.radar[0].version, 2);
   assert.equal(state.kr100.radarKey, "k");
 });
+
+for (const [view, render, formId, fields] of [
+  ["knowledge", renderKnowledge100, "kr100-review-form", { status: "approved", reviewNote: "evidence checked" }],
+  ["radar", renderRadar100, "kr100-decision-form", { decision: "adopt", reason: "evidence checked", issueNumber: "17" }],
+]) {
+  test(`kr100: ${view} writes require confirmation, current version and loaded selection`, async (t) => {
+    forms(t);
+    const writes = [];
+    const common = { title: "synthetic", baselineSha: "a".repeat(40) };
+    const original = view === "knowledge"
+      ? { ...common, statement: "statement", category: "pattern", sourceRefs: ["fixture:evidence"],
+        status: "candidate", reviewNote: "" }
+      : { ...common, sourceVersion: "v1", sourceUrl: "https://example.invalid/fixture", summary: "summary",
+        decision: "candidate", reason: "", issueNumber: null };
+    const { controller, click, submit, state, toasts } = setup(createKr100Controller, view, {
+      async readWorkbench(_, { kind }) {
+        return { items: kind === view ? [{ key: "k", version: 2, payload: original }] : [] };
+      },
+      async saveWorkbenchRecord(body) { writes.push(body); return {}; },
+    });
+    await controller.sync();
+    click(`kr100-${view}`, "k");
+    const form = render(state).match(new RegExp('<form id="' + formId + '"[^>]*>.*?</form>', "s"))?.[0];
+    assert.ok(form, "current selection exposes the real form");
+    assert.match(form, /data-key="k" data-version="2"/);
+    assert.match(form, /name="confirm" required/);
+    const dataset = { key: /data-key="([^"]+)"/.exec(form)[1], version: /data-version="([^"]+)"/.exec(form)[1] };
+    const confirmed = { ...fields, confirm: "on" };
+    const storage = state.snapshot.storage;
+    for (const invalid of [
+      { name: "unconfirmed", fields: { confirm: undefined } },
+      { name: "missing version", dataset: { version: undefined } },
+      { name: "stale version", dataset: { version: "1" } },
+      { name: "future version", dataset: { version: "3" } },
+      { name: "unknown record", dataset: { key: "other" } },
+      { name: "closed selection", selected: "" },
+      { name: "pending read", loading: true },
+      { name: "storage read-only", readOnly: true },
+      { name: "invalid decision", fields: { status: "unsupported", decision: "unsupported" } },
+    ]) {
+      state.kr100[view + "Key"] = invalid.selected ?? "k";
+      state.kr100[view + "State"] = invalid.loading ? "loading" : "ready";
+      state.snapshot.storage = invalid.readOnly ? { status: "read-only" } : storage;
+      submit(formId, { ...dataset, ...invalid.dataset }, { ...confirmed, ...invalid.fields });
+      assert.deepEqual(writes, [], invalid.name);
+      assert.deepEqual([state.kr100.busy, toasts], ["", []], invalid.name);
+    }
+    state.snapshot.storage = storage;
+    state.kr100[view + "Key"] = "k";
+    state.kr100[view + "State"] = "ready";
+    submit(formId, dataset, confirmed);
+    await flush();
+    const expected = view === "knowledge"
+      ? { kind: view, key: "k", expectedVersion: 2, payload: { ...original, ...fields } }
+      : { kind: view, expectedVersion: 2, payload: { ...original, ...fields, issueNumber: 17 } };
+    assert.deepEqual(writes, [expected]);
+    assert.equal(toasts.length, 1);
+    assert.equal(state.kr100[view + "State"], "ready");
+  });
+}

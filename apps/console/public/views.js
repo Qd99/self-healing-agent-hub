@@ -15,6 +15,7 @@ import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { consoleHref, linkedView } from "./console-route.js";
 import { renderMobileGroups, renderSidebar, renderTopbar } from "./navigation.js";
+import { renderShellStatus } from "./prototype-shell.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
 import { overviewReports, renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
@@ -141,7 +142,7 @@ export function renderShell(s) {
     ${report ? "" : renderTopbar(s, pages, pageActions(s))}
     <main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s, report)}</main>
     ${report || s.mobileNav ? "" : renderMobileGroups(s, pages)}
-  </div>`;
+  </div>${renderShellStatus(s)}`;
 }
 
 function relatedPages(s) {

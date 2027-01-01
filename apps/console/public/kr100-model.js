@@ -1,8 +1,3 @@
-// Pure helpers for the other group (HUB-UI-07-D / #100): knowledge
-// lifecycle + promotion gate, radar candidates + decisions. Existing
-// workbench/records only (kind=knowledge|radar|evaluation, append-only
-// versions). Reference counts and radar value/evidence/cost scores have
-// no backend fields yet, so they stay "未采集" here, never invented.
 import { evaluationSummary } from "./v20/shared/evaluation-summary.js";
 
 export const KR100_VIEWS = Object.freeze(["knowledge", "radar"]);
@@ -10,18 +5,18 @@ export const isKr100View = (view) => KR100_VIEWS.includes(view);
 
 export function initialKr100State() {
   return {
-    // knowledge history (all versions, newest first) + evaluation records
     knowledge: [], knowledgeTotal: 0, evaluations: [],
     knowledgeState: "idle", knowledgeError: "",
     stage: "all", knowledgeKey: "", showNewKnowledge: false,
-    // radar history (all versions, newest first)
+    knowledgeTab: "entries", layout: "list",
+    evaluationState: "idle", evaluationError: "",
     radar: [], radarTotal: 0, radarState: "idle", radarError: "",
     decision: "all", radarKey: "", showNewRadar: false,
-    busy: "",
+    radarTab: "candidates", radarDraftDecision: "",
+    busy: "", workbenchOpen: false,
   };
 }
 
-/** Lifecycle stages; `referenced` has no backend count yet (see header). */
 export const KNOWLEDGE_STAGES = Object.freeze([
   ["all", "全部"],
   ["candidate", "候选 · 待审核"],
@@ -43,7 +38,6 @@ export const KNOWLEDGE_CATEGORIES = Object.freeze([
   ["pitfall", "坑"], ["suggestion", "建议"],
 ]);
 
-/** Server decision enum for radar records (workbench-records.mjs). */
 export const RADAR_DECISIONS = Object.freeze([
   ["candidate", "候选", "warning"],
   ["adopt", "采纳", "success"],
@@ -57,7 +51,7 @@ export const RADAR_DECISIONS = Object.freeze([
 export const decisionMeta = (decision) =>
   RADAR_DECISIONS.find(([value]) => value === decision) || [decision, decision || "未知", "neutral"];
 
-/** Latest version per key, preserving newest-first input order. */
+// History is newest first; retain the first version of each key.
 export function latestByKey(records) {
   const seen = new Map();
   for (const record of records || [])
@@ -70,11 +64,7 @@ export function versionsOf(records, key) {
     .sort((a, b) => b.version - a.version);
 }
 
-/**
- * Knowledge rows for a lifecycle filter. `referenced` returns [] on
- * purpose: no reference-count field exists, callers show the 待后端 note
- * instead of guessing from sourceRefs (those are evidence, not usage).
- */
+// Evidence references do not measure knowledge usage.
 export function knowledgeRows(records, stage) {
   const latest = latestByKey(records);
   if (stage === "all") return latest;
@@ -91,7 +81,7 @@ export function lifecycleCounts(records) {
     approved: count("approved"),
     stale: count("stale"),
     rejected: count("rejected"),
-    referenced: null, // 未采集，待后端引用计数
+    referenced: null,
   };
 }
 
@@ -103,7 +93,6 @@ const DIFF_FIELDS = [
   ["sourceVersion", "来源版本"], ["issueNumber", "关联 Issue"],
 ];
 
-/** Field-level diff between two record versions (real payload compare). */
 export function versionDiff(current, previous) {
   if (!current || !previous) return [];
   const rows = [];
@@ -117,7 +106,6 @@ export function versionDiff(current, previous) {
   return rows;
 }
 
-/** Evolution timeline: every knowledge version, newest first. */
 export function evolutionTimeline(records, limit = 20) {
   return [...(records || [])]
     .sort((a, b) => String(b.at).localeCompare(String(a.at)) || b.version - a.version)
@@ -128,11 +116,7 @@ export function evolutionTimeline(records, limit = 20) {
     }));
 }
 
-/**
- * Promotion-gate eval evidence: latest evaluation record's baseline vs
- * candidate samples. Evaluation records are not linked to a knowledge
- * key yet, so `linked` is false and callers must say so.
- */
+// Evaluation records have no knowledge-key binding.
 export function evalGate(evaluations) {
   const latest = latestByKey(evaluations)[0];
   if (!latest) return null;
@@ -147,7 +131,6 @@ export function evalGate(evaluations) {
 
 const DAY = 86_400_000;
 
-/** Radar aging from first-seen / last-update real timestamps. */
 export function radarAge(records, key, now = Date.now()) {
   const versions = versionsOf(records, key);
   if (!versions.length) return null;
@@ -184,7 +167,6 @@ export function radarCounts(records, now = Date.now()) {
   };
 }
 
-/** Issue link only when the snapshot repo really is owner/name. */
 export function issueUrl(repo, issueNumber) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo || "") || !Number.isSafeInteger(issueNumber))
     return "";

@@ -4,6 +4,7 @@ import {
 import { conversionIssue } from "./requirement-pool.js";
 import { taskPriorities, taskTypes } from "./v20/api/contract.generated.js";
 import { createTaskIssueReader } from "./task-issue.js";
+import { workbenchScope } from "./workbench-model.js";
 
 // Each reset replaces the local state, even when the next login opens the same project.
 export function createWorkspaceContext({ state, render, requireAuthentication }, name, initial, source) {
@@ -120,6 +121,14 @@ export function createWorkspace97Controller(options) {
 
   function handleChange({ target }) {
     const { form, name, value } = target;
+    if (target.id === "wb-req-sort") {
+      const w = state.workbench;
+      if (target.isConnected === false || state.view !== "requirements" ||
+          w?.scope !== workbenchScope(state) || !["updated-desc", "priority-desc"].includes(value)) return true;
+      w.reqSort = value;
+      render();
+      return true;
+    }
     if (form?.id !== "ws97-convert-form") return false;
     const ws = get();
     if (!formIssue(ws, form)) return true;
@@ -168,7 +177,17 @@ export function createWorkspace97Controller(options) {
       render();
       globalThis.document?.getElementById("report-pause")?.focus();
     }
-    else if (action === "ws97-task-open") { ws.drawerTaskId = id; render(); }
+    else if (action === "ws97-task-open") {
+      if (button.isConnected === false) return true;
+      if (ws.drawerTaskId !== id) ws.drawerTab = "detail";
+      ws.drawerTaskId = id; render();
+    }
+    else if (action === "ws97-task-tab") {
+      const tab = button.dataset.tab;
+      if (button.isConnected === false || id !== ws.drawerTaskId ||
+          !["detail", "history", "changes", "files"].includes(tab)) return true;
+      ws.drawerTab = tab; render();
+    }
     else if (action === "ws97-task-close") { ws.drawerTaskId = ""; render(); }
     else if (action === "ws97-approval-select") {
       ws.approvalTaskId = id;
@@ -185,6 +204,16 @@ export function createWorkspace97Controller(options) {
       render();
     } else if (action === "ws97-requirement-convert-cancel") {
       selectConversion(ws, null); render();
+    } else if (action === "ws97-requirement-reader") {
+      const w = state.workbench;
+      const open = ws.readerOpen || w?.mobileDetail || w?.issueEditing || w?.githubSyncOpen || w?.decisionDraft || w?.reviewDraft?.note;
+      if (w?.scope === workbenchScope(state) && open) {
+        if (w.issueEditing || w.decisionDraft || w.reviewDraft?.note) return true;
+        w.mobileDetail = false;
+        w.githubSyncOpen = false;
+      }
+      ws.readerOpen = !open;
+      render();
     } else if (action === "ws97-requirement-new") {
       ws.newOpen = !ws.newOpen; render();
     }

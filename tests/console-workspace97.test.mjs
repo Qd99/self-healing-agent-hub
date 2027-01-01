@@ -77,5 +77,5 @@ test("mobile thumb bar and fullscreen drawer hooks render on every page", async 
   assert.match(css, /@media \(max-width: 900px\)/);
   assert.match(css, /\.ws97-mobilebar button \{[^}]*min-height: 56px/);
   assert.match(css, /\.ws97-drawer \{ position: fixed; inset: 0/);
-  assert.match(css, /\.ws97-chip \{ flex: none; min-height: 48px/);
+  assert.match(css, /\.ws97-inspector-tabs button,[^{]+\{ min-height: 44px/);
 });

@@ -7,8 +7,15 @@ import { buildStatus, stageStatus } from "./jenkins-workspace-model.js";
 
 export function initialRnd98State() {
   return {
+    traceView: "list", testsView: "runs",
+    profiles: null, jobsPage: 1, casesPage: 1, runFilter: "all",
+    enqueueIntent: null, enqueueReceipt: null, enqueuePending: false,
     traceKind: "all", traceSpanId: "",
     quality: null, qualityState: "idle", qualityError: "",
+    qualityToken: "", mergeIntent: null, mergeReceipt: null,
+    retention: null, retentionState: "idle", retentionError: "", retentionToken: "",
+    retentionDetailId: "", retentionDetail: null, retentionDetailState: "idle", retentionDetailError: "",
+    governancePending: false, governanceNotice: "", governanceView: "",
     jobs: null, jobsState: "idle", jobsError: "",
     jobId: "", job: null, jobState: "idle", jobError: "",
     caseId: "", resultFilter: "all",

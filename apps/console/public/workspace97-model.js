@@ -207,8 +207,8 @@ export function requirementTree(items, detailItem) {
 }
 
 export function initialWorkspace97State() {
-  return { drawerTaskId: "", convertNumber: null, convertPriority: "medium",
-    newOpen: false, approvalTaskId: "", summary: null, loading: false };
+  return { drawerTaskId: "", drawerTab: "detail", convertNumber: null, convertPriority: "medium",
+    newOpen: false, readerOpen: false, approvalTaskId: "", summary: null, loading: false };
 }
 
 const timestamp = value => typeof value === "string" ? Date.parse(value) : NaN;

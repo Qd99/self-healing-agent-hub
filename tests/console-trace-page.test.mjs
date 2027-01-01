@@ -105,9 +105,18 @@ test("run records stop at 20 and retain an explicitly opened older task", () => 
     task(`run-${index}`, []),
   );
   const html = render(tasks, { traceSelected: "run-21" });
-  assert.equal(count(html, /data-action="trace-select"/g), 20);
-  assert.match(html, /data-id="run-21" aria-pressed="true"/);
-  assert.ok(!html.includes('data-id="run-20"'));
+  const rails = html.match(new RegExp('<aside class="trace-rail"[^>]*>.*?</aside>', "gs"));
+  assert.equal(rails?.length, 1);
+  const rail = rails[0];
+  assert.equal(count(rail, /data-action="trace-select"/g), 20);
+  assert.match(rail, /data-id="run-21" aria-pressed="true"/);
+  assert.ok(!rail.includes('data-id="run-20"'));
+  assert.deepEqual([...rail.matchAll(/data-action="trace-select" data-id="([^"]+)"/g)].map(([, id]) => id),
+    [...tasks.slice(0, 19), tasks[21]].map(({ task }) => task.id));
+  const lists = html.match(new RegExp('<div[^>]*aria-label="Trace 列表"[^>]*>.*?</table></div>', "gs"));
+  assert.equal(lists?.length, 1);
+  assert.deepEqual([...lists[0].matchAll(/data-action="rnd98-run" data-id="([^"]+)"/g)].map(([, id]) => id),
+    tasks.map(({ task }) => task.id));
 });
 
 test("a snapshot without tasks renders an empty run list", () => {

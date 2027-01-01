@@ -2,6 +2,8 @@ import { consoleHref } from "./console-route.js";
 import { isV20 } from "./workspace-model.js";
 import { icon } from "./icons.js";
 import { escapeHtml as e } from "./model.js";
+import { renderShellTabs } from "./prototype-shell.js";
+import { renderCollabSidebar } from "./collab-views.js";
 
 export const NAV_GROUPS = Object.freeze([
   ["工作区", ["overview", "tasks", "requirements", "approvals"]],
@@ -11,7 +13,7 @@ export const NAV_GROUPS = Object.freeze([
   ["其他", ["knowledge", "radar"]],
 ]);
 
-export const expandedWidth = 204;
+export const expandedWidth = 232;
 export const railWidth = 58;
 
 export function renderMobileGroups(s, pages) {
@@ -69,23 +71,21 @@ export function renderSidebar(s, pages) {
   const navItem = (id) => {
     const page = pages[id];
     if (!page) return "";
-    return `<a href="${consoleHref({view: id})}" class="nav-item ${s.view === id ? "active" : ""}" aria-label="${e(page.title)}" title="${e(page.title)}" ${s.view === id ? 'aria-current="page"' : ""} data-nav="${id}">${icon(page.icon, 18)}<span class="nav-copy">${e(page.title)}</span><span class="nav-tooltip" aria-hidden="true">${e(page.title)}</span></a>`;
+    return `<a href="${consoleHref({view: id})}" class="nav-item ${s.view === id ? "active" : ""}" aria-label="${e(page.title)}" title="${e(page.title)}" ${s.view === id ? 'aria-current="page"' : ""} data-nav="${id}">${icon(page.icon, 18)}<span class="nav-copy">${e(page.title)}</span><span class="nav-tooltip" aria-hidden="true">${e(page.title)}</span></a>${id === s.view ? renderCollabSidebar(s, id) : ""}`;
   };
   const project = s.snapshot?.project?.repo?.split("/").at(-1) || "Agent Hub";
   const projectLabel = e(`当前项目：${project}`);
   const initial = (s.snapshot?.project?.id || project).slice(0, 1).toUpperCase();
-  const collapsed =
-    s.sidebarCollapsed ||
-    ((s.view === "rooms" || s.view === "dm") && !s.navExpandedInChat);
+  const collapsed = s.sidebarCollapsed;
   const groups = NAV_GROUPS.map(
     ([label, ids]) =>
       `<div class="nav-group-label">${e(label)}</div><nav class="nav-list" aria-label="${e(label)}">${ids.map(navItem).join("")}</nav>`,
   ).join("");
   return `<aside id="primary-navigation" class="sidebar ${s.mobileNav ? "mobile-open" : ""}" aria-label="主导航">
     <div class="brand"><a href="#overview" aria-label="heal 工作台"><span class="brand-mark">${icon("Layers", 19)}</span><span class="brand-copy">heal<span class="brand-dot">.</span></span></a><button class="ui-icon-button icon-button sidebar-close" data-action="close-nav" aria-label="关闭导航">${icon("X", 18)}</button></div>
-    <button class="project-switch" type="button" aria-label="${projectLabel}" title="${projectLabel}"><span class="project-avatar">${e(initial)}</span><span class="project-copy"><b>${e(project)}</b><small>工作空间</small></span>${icon("ChevronDown", 15)}</button>
+    <div class="prototype-side-search"><button type="button" data-action="shell-search" aria-label="搜索页面、Agent 和房间">${icon("Search", 14)}<span>搜索</span><kbd>⌘K</kbd></button><button type="button" data-action="new-task" aria-label="新建任务"${!s.snapshot?.capabilities?.trigger || s.authRequired || s.authPending || s.pendingAction ? " disabled" : ""}>${icon("Plus", 16)}</button></div>
     <heal-nav-scroll class="sidebar-scroll">${groups}</heal-nav-scroll>
-    <div class="sidebar-bottom"><nav class="nav-list sidebar-utilities" aria-label="设置">${navItem("settings")}</nav><div class="sidebar-tools"><button class="ui-icon-button icon-button sidebar-theme" data-action="theme" data-theme="${s.theme === "dark" ? "light" : "dark"}" aria-label="切换${s.theme === "dark" ? "浅色" : "深色"}主题" title="切换${s.theme === "dark" ? "浅色" : "深色"}主题">${icon(s.theme === "dark" ? "Moon" : "Sun", 17)}</button><button class="sidebar-collapse ui-icon-button icon-button" data-action="sidebar-toggle" aria-label="${collapsed ? "展开" : "收起"}侧边栏" aria-expanded="${!collapsed}" aria-controls="primary-navigation" title="${collapsed ? "展开" : "收起"}侧边栏">${icon(collapsed ? "PanelLeftOpen" : "PanelLeftClose", 17)}</button></div></div>
+    <div class="sidebar-bottom"><div class="prototype-identity" aria-label="${projectLabel}" title="${projectLabel}"><span class="project-avatar">${e(initial)}</span><span class="prototype-actor">${e(s.authRequired ? "等待登录" : s.snapshot?.auth?.actor || project)}</span><nav class="nav-list sidebar-utilities" aria-label="设置">${navItem("settings")}</nav></div><div class="sidebar-tools"><button class="sidebar-collapse ui-icon-button icon-button" data-action="sidebar-toggle" aria-label="${collapsed ? "展开" : "收起"}侧边栏" aria-expanded="${!collapsed}" aria-controls="primary-navigation" title="${collapsed ? "展开" : "收起"}侧边栏">${icon(collapsed ? "PanelLeftOpen" : "PanelLeftClose", 15)}</button></div></div>
     <div class="sidebar-resize" id="sidebar-resize" data-sidebar-resize role="separator" tabindex="0" aria-controls="primary-navigation" aria-valuemin="${railWidth}" aria-valuemax="360" aria-valuenow="${collapsed ? railWidth : s.sidebarWidth ?? expandedWidth}" aria-orientation="vertical" aria-label="拖拽调整侧边栏宽度" title="拖拽或按左右方向键调整宽度，Home 收起，End 展开"></div>
     ${s.mobileNav ? renderMobileGroups(s, pages) : ""}
   </aside>`;
@@ -103,6 +103,7 @@ export function renderTopbar(s, pages, actions = "") {
     <button type="button" class="mobile-menu" data-action="open-nav" aria-haspopup="dialog" aria-expanded="${Boolean(s.mobileNav)}" aria-controls="primary-navigation">${icon("Menu", 17)}全部模块</button>
   </div>
   <header class="topbar page-heading">
+    ${renderShellTabs(s, pages)}
     <div class="page-identity">
       <nav class="breadcrumb" aria-label="面包屑">
         <a class="project-name truncate" href="#overview" title="${e(project)}">${e(project)}</a><span aria-hidden="true">/</span>
@@ -113,6 +114,9 @@ export function renderTopbar(s, pages, actions = "") {
       ${branch ? `<div class="branch-name truncate">默认分支 · ${e(branch)}</div>` : ""}
     </div>
     <div class="row page-heading-actions">
+      <button type="button" class="btn prototype-search-trigger" data-action="shell-search" aria-label="搜索页面、Agent 和房间">${icon("Search", 14)}搜索 <kbd>⌘K</kbd></button>
+      <button type="button" class="btn" data-action="shell-models">模型 / Key 配置</button>
+      <button type="button" class="btn sidebar-theme" data-action="theme" data-theme="${s.theme === "dark" ? "light" : "dark"}" aria-label="切换${s.theme === "dark" ? "浅色" : "深色"}主题">${icon(s.theme === "dark" ? "Sun" : "Moon", 14)}${s.theme === "dark" ? "浅色" : "深色"}</button>
       <button type="button" class="btn" data-action="nav-report" aria-label="打开概览大屏"${s.snapshot && !s.authRequired ? "" : " disabled"}>${icon("Maximize2", 15)}大屏</button>
       ${actions}
       <a class="topbar-settings" href="#settings" aria-label="连接设置" title="连接设置">${icon("Settings2", 17)}</a>

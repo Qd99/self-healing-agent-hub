@@ -1,4 +1,5 @@
 import { expandedWidth, railWidth } from "../apps/console/public/navigation.js";
+import { createPrototypeShell } from "../apps/console/public/prototype-shell.js";
 import { createWorkspace97Controller } from "../apps/console/public/workspace97-controller.js";
 import { getApprovalFlow } from "../apps/console/public/approvals.js";
 import { firstPendingApprovalId, taskApprovalQueue } from "../apps/console/public/approval-views.js";
@@ -118,6 +119,7 @@ function harness(fetch, { realTasks = false, realRender = false } = {}) {
   const resets = [];
   const scoped = (name) => () => ({ ...controller(), sync() {}, deferRender() { return false; }, reset() { resets.push(name); } });
   const context = {
+    createPrototypeShell,
     parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),

@@ -1,18 +1,4 @@
 /* Quiet navigation and shared page chrome. */
-:root[data-theme="light"] body {
-  --paper: #f5f6f8;
-  --ink: #1a1d26;
-  --nav-tint: #5457d6;
-  --nav-soft: #e9eaf8;
-  --nav-active: #eceef4;
-}
-:root[data-theme="dark"] body {
-  --paper: #101218;
-  --ink: #e8eaf0;
-  --nav-tint: #9296f2;
-  --nav-soft: #26284d;
-  --nav-active: #262b38;
-}
 .mobile-head,
 .mobile-groups {
   display: none;
@@ -488,8 +474,8 @@ body.nav-overlay-open {
     font-size: 11px;
   }
   .mobile-groups a[aria-current] {
-    color: var(--nav-tint);
-    background: var(--nav-soft);
+    color: var(--blue);
+    background: var(--blue-soft);
     font-weight: 700;
   }
   .sidebar:not(.mobile-open) { display: none; }
@@ -556,8 +542,8 @@ body.nav-overlay-open {
     font-size: 15px;
   }
   .sidebar-scroll .nav-item.active {
-    background: var(--nav-soft);
-    box-shadow: inset 0 0 0 2px var(--nav-tint);
+    background: var(--blue-soft);
+    box-shadow: inset 0 0 0 2px var(--blue);
   }
   .topbar .page-identity { flex-basis: 100%; padding-right: 50px; }
   .topbar-settings {

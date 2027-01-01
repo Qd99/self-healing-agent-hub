@@ -1,4 +1,5 @@
 import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "./console-route.js";
+import { createPrototypeShell } from "./prototype-shell.js";
 import { paintConsoleWithPanel } from "./grafana-frame.js";
 import { expandedWidth, railWidth } from "./navigation.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
@@ -37,7 +38,7 @@ const app = document.querySelector("#app");
 const detailDialog = document.querySelector("#detail-dialog");
 const createDialog = document.querySelector("#create-dialog");
 const bulkDialog = document.querySelector("#bulk-dialog");
-const mobileViewport = window.matchMedia("(max-width: 650px)");
+const mobileViewport = window.matchMedia("(max-width: 900px)");
 const toastElement = document.querySelector("#toast");
 const requestedMode =
   new URLSearchParams(location.search).get("demo") === "1"
@@ -65,11 +66,8 @@ const readSidebarWidth = () => {
     return null;
   }
 };
-// Chat focus (#113): rooms/dm auto-collapse the main nav to an icon rail;
-// every module stays one click away, the toggle expands it back.
 const chatFocusView = () => state.view === "rooms" || state.view === "dm";
-const sidebarEffectivelyCollapsed = () =>
-  state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
+const sidebarEffectivelyCollapsed = () => state.sidebarCollapsed;
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
 const initialApproval = {
@@ -131,6 +129,7 @@ let abortController = null;
 let loadSequence = 0;
 let toastTimer;
 let lastFocus = null;
+const prototypeShell = createPrototypeShell({ state, pages, go, render });
 installInteractionFeedback();
 const taskController = createTaskController({
   state,
@@ -190,10 +189,11 @@ const deliveryCanvas = createDeliveryCanvasController({
 });
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
   onSelectRun: () => void workbenchController.sync() });
-const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
+const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication, runMutation });
 const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
 let workspaceEpoch = 0;
 function resetWorkspaceData() {
+  prototypeShell.close();
   workspaceEpoch++;
   filterHistory.clear();
   Object.assign(state, initialApproval);
@@ -280,6 +280,7 @@ function render(manualRefresh = false) {
   monitoringController.reconcile();
   document.documentElement.dataset.theme = state.theme;
   document.documentElement.dataset.view = state.view;
+  prototypeShell.track();
   if (state.reportScreen && (state.view !== "overview" || state.authRequired || !state.snapshot))
     workspace97Controller.closeReport();
   document.documentElement.dataset.reportScreen = String(state.reportScreen);
@@ -610,6 +611,7 @@ function saveLinkedRoute() {
 }
 
 function scrollToPageStart() {
+  document.querySelector("#main-content")?.scrollTo?.({ top: 0 });
   if (mobileViewport.matches) app.scrollTop = 0;
   else window.scrollTo({ top: 0 });
 }
@@ -946,6 +948,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (taskController.handleClick(event, button)) return;
+  if (prototypeShell.click(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (button?.dataset.action === "approval-scope" && state.view === "approvals") {
@@ -1685,10 +1688,7 @@ document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     if (detailDialog.open || createDialog.open || bulkDialog.open) return;
     event.preventDefault();
-    go("tasks");
-    requestAnimationFrame(() =>
-      document.querySelector("#task-search")?.focus(),
-    );
+    prototypeShell.openSearch();
   }
   const tabSelector =
     '[role="tab"], [data-action="overview-tab"], [data-action="trace-tab"]';
@@ -1735,7 +1735,7 @@ function applySidebarLayout(collapsed, width) {
     return;
   }
   // Preserve the shared ui.css sizing contract for legacy consumers.
-  root.style.setProperty("--sidebar", collapsed ? "64px" : `${width ?? 200}px`);
+  root.style.setProperty("--sidebar", collapsed ? "64px" : `${width ?? expandedWidth}px`);
   root.style.setProperty("--nav-width", `${collapsed ? railWidth : width ?? expandedWidth}px`);
 }
 
@@ -1747,10 +1747,7 @@ function setSidebarCollapsed(collapsed) {
   } catch {}
 }
 function toggleSidebar() {
-  // Chat toggles stay local unless expanding a saved desktop collapse.
-  if (chatFocusView() && !state.sidebarCollapsed)
-    state.navExpandedInChat = !state.navExpandedInChat;
-  else setSidebarCollapsed(!state.sidebarCollapsed);
+  setSidebarCollapsed(!state.sidebarCollapsed);
   render();
 }
 

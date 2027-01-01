@@ -9,6 +9,7 @@ const initial = (job) => ({
   job, jobs: null, jobQuery: "", jobsOpen: false, jobUnavailable: false,
   tab: "overview", part: "logs", ciBuildFilters: filters(), selection: null,
   builds: null, detail: null, meta: null, runtime: {}, importsOpen: false, selectionNotice: "",
+  latestStages: null, latestStagesOpen: false,
 });
 const isBuildTab = (tab) => tab === "overview" || tab === "history";
 const sameSelection = (a, b) => a?.buildNumber === b?.buildNumber && a?.timestampMs === b?.timestampMs && a?.stageId === b?.stageId;
@@ -120,7 +121,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     stop(key);
     const lease = new AbortController();
     requests.set(key, lease);
-    const expected = binding(key === "jobs");
+    const expected = binding(key === "jobs" || key === "latest-stages");
     const valid = () => requests.get(key) === lease && binding()?.key === expected.key;
     let retries = 0;
     function resume(fromTimer = false) {
@@ -140,8 +141,9 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
         const value = await invoke({ signal: lease.signal }, expected.query);
         if (!valid()) return;
         const namedBuilds = key === "builds" && (value.jobName != null || value.items?.length);
+        const namedStages = key === "latest-stages" && value.jobName != null;
         if (value.projectId !== expected.projectId || value.sourceFingerprint !== expected.sourceFingerprint ||
-            (namedBuilds && value.jobName !== expected.jobName) ||
+            ((namedBuilds || namedStages) && value.jobName !== expected.jobName) ||
             (value.metadata && value.metadata.jobName !== expected.jobName))
           unavailable("source-changed");
         else receive(value);
@@ -328,6 +330,12 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     loadMeta(work);
     loadRuntime(work, force);
   }
+  function loadLatestStages(work, force = false) {
+    if (!work.latestStagesOpen || requests.has("latest-stages") || (!force && work.latestStages)) return;
+    work.latestStages = { state: "loading" };
+    read("latest-stages", options => api.readJenkinsStages(options),
+      value => { work.latestStages = value; }, status => { work.latestStages = { state: status }; });
+  }
   function waitingForCatalog(work) {
     return work.jobs.state === "loading" && work.job &&
       !isConfiguredJob(work.job, state.snapshot.integrations?.jenkins);
@@ -349,6 +357,7 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
     const work = current();
     if (fresh || force) loadJobs(work);
     if (!work.jobUnavailable && !waitingForCatalog(work)) loadSelected(work, force);
+    loadLatestStages(work, force);
     if (force || fresh) render();
   }
   function applyFilter(work) {
@@ -389,7 +398,15 @@ export function createJenkinsWorkspaceController({ state, api, render, requireAu
       return false;
     }
     const { action, tab, number, timestamp, stage } = button.dataset;
-    if (action === "jenkins-browse-jobs") {
+    if (action === "jenkins-latest-stages-toggle") {
+      work.latestStagesOpen = !work.latestStagesOpen;
+      if (work.latestStagesOpen) loadLatestStages(work);
+      else { stop("latest-stages"); work.latestStages = null; }
+      render();
+    } else if (action === "jenkins-latest-stages-refresh") {
+      loadLatestStages(work, true);
+      render();
+    } else if (action === "jenkins-browse-jobs") {
       const first = jobOptions(work, state.snapshot.integrations?.jenkins)[0];
       if (work.jobQuery.trim() && first) {
         focus(`jenkins-choice-${first.sourceFingerprint}`);
