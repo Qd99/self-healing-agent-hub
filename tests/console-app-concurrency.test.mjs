@@ -1626,3 +1626,41 @@ test("Autoloop uses the real app lifecycle and a current 401 clears its ledger a
   assert.equal(app.state.snapshot, null);
   assert.equal(app.state.autoloopWorkspace.value, null);
 });
+
+for (const outcome of ["success", "failure", "expired", "left-page", "changed-project"]) {
+  test("Autoloop refresh feedback waits for the requested read: " + outcome, async () => {
+    let reads = 0;
+    const pendingRead = deferred();
+    const value = { source: "autoloop", observedAt: "2027-01-01T14:00:00.000Z", seq: 1,
+      totals: { done: 3 }, runs: [], cards: [], agents: [], lines: [], channels: [] };
+    const app = harness(async path => {
+      if (path === "/api/healing/snapshot") return json(snapshot());
+      assert.equal(path, "/api/healing/workbench/autoloop");
+      return ++reads === 1 ? json(value) : pendingRead.promise;
+    });
+    app.setSnapshot(snapshot());
+    app.go("autoloop");
+    await settle();
+    clickAction(app, "refresh");
+    await settle();
+    assert.equal(app.state.autoloopWorkspace.state, "loading");
+    assert.deepEqual(app.toastMessages, [], "snapshot completion alone must not claim Autoloop success");
+    if (outcome === "left-page") app.go("tasks");
+    if (outcome === "changed-project") app.setSnapshot({ ...snapshot(), project: { ...snapshot().project, id: "other-project" } });
+    const status = outcome === "expired" ? 401 : outcome === "failure" ? 502 : 200;
+    pendingRead.resolve(status === 200 ? json({ ...value, seq: 2 })
+      : json({ error: { code: status === 401 ? "AUTH_REQUIRED" : "UPSTREAM_UNAVAILABLE", message: "source rejected refresh" } }, status));
+    await settle();
+    if (["expired", "left-page", "changed-project"].includes(outcome)) {
+      assert.deepEqual(app.toastMessages, []);
+      if (outcome === "expired") assert.equal(app.state.authRequired, true);
+    } else if (outcome === "failure") {
+      assert.equal(app.toastMessages.length, 1);
+      assert.deepEqual(Array.from(app.toastMessages[0]), ["刷新失败：source rejected refresh", "error"]);
+    } else {
+      assert.equal(app.state.autoloopWorkspace.value.seq, 2);
+      assert.equal(app.toastMessages.length, 1);
+      assert.deepEqual(Array.from(app.toastMessages[0]), ["已刷新 Autoloop 工作台", "success"]);
+    }
+  });
+}

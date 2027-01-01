@@ -16,4 +16,7 @@ test("Autoloop has its own Hub route, navigation, search and refresh action", ()
   assert.match(html, /data-action="refresh"/);
   assert.doesNotMatch(html, /collab-pairing/);
   assert.equal(shellSearchItems(state, pages, "autoloop")[0].view, "autoloop");
+  const busy = renderShell({ ...state, autoloopWorkspace: { state: "loading" } })
+    .match(/<button [^>]*data-action="refresh"[^>]*>/)?.[0] || "";
+  assert.match(busy, /aria-busy="true"/);
 });

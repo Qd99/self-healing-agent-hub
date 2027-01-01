@@ -172,7 +172,8 @@ function pageActions(s) {
     });
   if (!["overview", "tasks", "autoloop"].includes(s.view)) return "";
   const refresh = uiButton({
-    label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing,
+    label: "", icon: "RefreshCw", action: "refresh",
+    loading: s.loading || s.refreshing || (s.view === "autoloop" && s.autoloopWorkspace?.state === "loading"),
     className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新",
   });
   if (s.view === "autoloop") return refresh;

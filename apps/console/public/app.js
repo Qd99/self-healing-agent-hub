@@ -463,7 +463,7 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   void rnd98Controller.sync(manualRefresh);
   void ops99Controller.sync(manualRefresh);
   void kr100Controller.sync(manualRefresh);
-  void autoloopWorkspace.sync(manualRefresh);
+  return autoloopWorkspace.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -830,7 +830,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     if (seq === loadSequence) {
       state.loading = false;
       state.refreshing = false;
-      refreshWorkspace({ manualRefresh: !background });
+      await refreshWorkspace({ manualRefresh: !background });
     }
   }
 }
@@ -1200,15 +1200,20 @@ document.addEventListener("click", (event) => {
   else if (action === "mode") loadData(mode === "demo" ? "demo" : "live");
   else if (action === "refresh") {
     const expectedSequence = loadSequence + 1;
+    const autoloopRefresh = state.view === "autoloop" && state.mode === "live";
+    const refreshEpoch = workspaceEpoch;
     loadData().then(() => {
       if (loadSequence !== expectedSequence) return;
+      if (autoloopRefresh && (state.view !== "autoloop" || workspaceEpoch !== refreshEpoch || state.authRequired)) return;
+      const refreshError = state.error || (autoloopRefresh && state.autoloopWorkspace?.state !== "ready"
+        ? state.autoloopWorkspace?.error?.message || "Autoloop 工作台尚未读取成功" : "");
       toast(
-        state.error
-          ? `刷新失败：${state.error}`
+        refreshError
+          ? `刷新失败：${refreshError}`
           : state.mode === "demo"
             ? "已刷新演示工作空间"
-            : "已刷新任务与管理服务数据",
-        state.error ? "error" : "success",
+            : autoloopRefresh ? "已刷新 Autoloop 工作台" : "已刷新任务与管理服务数据",
+        refreshError ? "error" : "success",
       );
       document
         .querySelector('[data-action="refresh"]')
