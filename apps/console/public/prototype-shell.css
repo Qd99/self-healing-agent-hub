@@ -90,6 +90,7 @@ code, pre, kbd, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consol
   .prototype-tab button { min-width: 32px; }
   .topbar .page-heading-actions { width: 100%; overflow-x: auto; justify-content: flex-end; }
   .topbar.page-heading .page-heading-actions > .btn { min-height: 44px; height: 44px; }
+  .topbar .topbar-settings { position: static; flex: 0 0 44px; width: 44px; height: 44px; }
   .content { padding: 16px 16px 96px; }
   .ui-button.ui-button, .ui-icon-button.ui-icon-button, .btn, .prototype-search-results > button { min-height: 44px; }
   .prototype-search input { font-size: 16px; min-height: 32px; }

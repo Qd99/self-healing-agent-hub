@@ -273,6 +273,8 @@ Hub 先在状态文件中提交审批，再使用本机 Git 将每次批准同�
 
 ## 验证范围
 
+Autoloop 页另有实际浏览器守卫：设置 AUTOLOOP_UI_BROWSER=1、NODE_PATH 为已有 Playwright 模块目录、HUB_UI_BROWSER_EXECUTABLE 为 Chromium 路径，执行 node --test tests/console-autoloop-page.test.mjs。它在 375 与 1440 视口检查顶栏控件命中和真实刷新请求。普通 npm test 不启用该浏览器模式；开发环境需单独执行并记录，不把无浏览器的单测当作点击验收。
+
 Hub 侧栏「运维 → Autoloop」在现有工作台内打开 `#autoloop`，沿用顶部标签、搜索、主题、手机导航和管理会话。页面通过 `GET /api/healing/workbench/autoloop` 展示运行概览、运行记录、人工决策卡片、执行器心跳、规则线、通知通道与执行事件；刷新按钮重新读取，并显示快照时间及序号。`index.html` 和 `console-v20.html` 均支持该入口。
 
 该页面只读。连接器继续使用服务端 `HUB_AUTOLOOP_READ_ENABLED` 与 `HUB_AUTOLOOP_STATE_URL` 配置，浏览器不持有独立 Autoloop 服务的机器凭据。未配置、无权读取、服务失败和真实空数据分别展示；切换项目或管理会话后清除旧数据。卡片不等于 Hub 审批，执行事件也不作为 OTLP span。
