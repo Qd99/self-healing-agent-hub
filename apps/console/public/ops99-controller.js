@@ -6,6 +6,7 @@ import { checkFindings } from "./monitoring-findings.js";
 import { createWorkspaceContext } from "./workspace97-controller.js";
 import { createRepairPolicyUI } from "./repair-policy-ui.js";
 import { createProtectedPathsUI } from "./protected-paths-ui.js";
+import { modelConfigBody } from "./collab-model.js";
 
 export function createOps99Controller(options) {
   const { state, api, render, toast } = options;
@@ -162,6 +163,7 @@ export function createOps99Controller(options) {
     const request = ++configRequest;
     const selected = () => isCurrent(o) && o.configAgent === id && request === configRequest;
     o.configAgent = id;
+    o.configToken = String(request);
     o.configState = "loading";
     o.configError = "";
     render();
@@ -292,20 +294,21 @@ export function createOps99Controller(options) {
     }
     if (form.id === "ops99-config-form") {
       event.preventDefault();
-      if (form.isConnected === false || !editable(o, form.dataset.agent)) return true;
+      if (form.isConnected === false || !editable(o, form.dataset.agent) ||
+          !o.configToken || form.dataset.token !== o.configToken) return true;
+      const cfg = o.configByAgent[form.dataset.agent];
+      if (!cfg || cfg.agentId !== form.dataset.agent ||
+          !["provider", "model", "budgetPerRun", "budgetDaily"].every(name => Object.hasOwn(cfg, name)) ||
+          typeof cfg.freeTier !== "boolean" || !cfg.params ||
+          !["temperature", "contextLimit", "toolPermissions"].every(name => Object.hasOwn(cfg.params, name)) ||
+          !Array.isArray(cfg.params.toolPermissions)) {
+        toast("完整模型配置尚未读取，请重新打开配置后再保存", "error");
+        return true;
+      }
       const data = new FormData(form);
-      const num = (name) => {
-        const v = data.get(name)?.toString().trim();
-        return v ? Number(v) : null;
-      };
-      const body = {
-        provider: data.get("provider")?.toString().trim(),
-        model: data.get("model")?.toString().trim(),
-        budgetPerRun: num("budgetPerRun"),
-        budgetDaily: num("budgetDaily"),
-      };
-      const key = data.get("apiKey")?.toString().trim();
-      if (key) body.apiKey = key;
+      let body;
+      try { body = { ...modelConfigBody(data), params: cfg.params, freeTier: cfg.freeTier }; }
+      catch (error) { toast(error.message, "error"); return true; }
       void act(o, "config", () => api.superagentPutModelConfig(form.dataset.agent, body),
         () => toast("模型配置已保存", "success"));
       return true;

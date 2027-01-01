@@ -543,7 +543,9 @@ test("ops99: a pending model save cannot refresh or toast into the next login", 
   const writes = [];
   let reads = 0;
   const { state, controller, click, submit, toasts } = setup(createOps99Controller, "engines", {
-    async superagentModelConfig() { return { config: { model: "one" } }; },
+    async superagentModelConfig() { return { config: { agentId: "A", provider: "stub", model: "one",
+      budgetPerRun: null, budgetDaily: null, freeTier: true,
+      params: { temperature: 0.4, contextLimit: 32000, toolPermissions: ["read"] } } }; },
     async superagentUsage() { return { usage: {} }; },
     superagentPutModelConfig(id, body) { writes.push([id, body]); return saved.promise; },
     async superagentAgents() { reads++; return { agents: [] }; },
@@ -551,8 +553,9 @@ test("ops99: a pending model save cannot refresh or toast into the next login", 
   });
   click("ops99-config-open", "A");
   await flush();
-  submit("ops99-config-form", { agent: "A" }, { provider: "stub", model: "two", budgetDaily: "7" });
-  assert.deepEqual(writes, [["A", { provider: "stub", model: "two", budgetPerRun: null, budgetDaily: 7 }]]);
+  submit("ops99-config-form", { agent: "A", token: state.ops99.configToken }, { provider: "stub", model: "two", budgetDaily: "7" });
+  assert.deepEqual(writes, [["A", { provider: "stub", model: "two", budgetPerRun: null, budgetDaily: 7,
+    freeTier: true, params: { temperature: 0.4, contextLimit: 32000, toolPermissions: ["read"] } }]]);
   state.authRequired = true;
   await controller.sync();
   state.authRequired = false;

@@ -321,7 +321,7 @@ function configDrawer(s, o, agent) {
       ["Key", cfg.keyMasked ? e(cfg.keyMasked) : b.keyStatus === "revoked" ? "已撤销" : "未配置"],
       ["今日已用 / 累计", e(`${money(usage.dailySpend)} / ${money(usage.costTotal)} · ${usage.runCount ?? "未知"} 个 Run`)],
     ])}
-    <form id="ops99-config-form" class="o99-form" data-agent="${e(agent.id)}">
+    <form id="ops99-config-form" class="o99-form" data-agent="${e(agent.id)}" data-token="${e(o.configToken)}">
       <label>Provider<input class="ui-input" name="provider" required maxlength="64" value="${e(cfg.provider || "")}"></label>
       <label>模型<input class="ui-input" name="model" required maxlength="128" value="${e(cfg.model || "")}"></label>
       <label>单 Run 预算<input class="ui-input" name="budgetPerRun" type="number" min="0" step="any" value="${e(cfg.budgetPerRun ?? "")}"></label>
