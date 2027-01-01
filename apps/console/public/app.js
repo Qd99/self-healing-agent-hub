@@ -17,6 +17,7 @@ import { changeDeliverySelection, createDeliveryCanvasController } from "./v20/a
 import { createRnd98Controller } from "./rnd98-controller.js";
 import { createOps99Controller } from "./ops99-controller.js";
 import { createKr100Controller } from "./kr100-controller.js";
+import { createAutoloopWorkspace } from "./autoloop-workspace.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
 import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
@@ -191,6 +192,7 @@ const rnd98Controller = createRnd98Controller({ state, api, render, toast, requi
   onSelectRun: () => void workbenchController.sync() });
 const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication, runMutation });
 const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+const autoloopWorkspace = createAutoloopWorkspace({ state, api, render, requireAuthentication: expireWorkspaceSession });
 let workspaceEpoch = 0;
 function resetWorkspaceData() {
   prototypeShell.close();
@@ -207,6 +209,7 @@ function resetWorkspaceData() {
   rnd98Controller.reset();
   ops99Controller.reset();
   kr100Controller.reset();
+  autoloopWorkspace.reset();
   resetTrace();
 }
 restoreLinkedRoute(initialRoute);
@@ -460,6 +463,7 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   void rnd98Controller.sync(manualRefresh);
   void ops99Controller.sync(manualRefresh);
   void kr100Controller.sync(manualRefresh);
+  void autoloopWorkspace.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();

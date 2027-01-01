@@ -22,6 +22,7 @@ import { overviewReports, renderOverview97, renderTasks97, renderRequirements97 
 import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
 import { renderActivity99, renderEngines99, renderHealing99, renderMetrics99 } from "./ops99-views.js";
 import { renderKnowledge100, renderRadar100 } from "./kr100-views.js";
+import { renderAutoloopWorkspace } from "./autoloop-workspace.js";
 import {
   renderRulesPage,
   renderRoutingDetail,
@@ -46,6 +47,7 @@ export const pages = {
   requirements: { title: "需求", icon: "ListTodo" },
   rooms: { title: "群聊", icon: "MessageSquare" },
   agents: { title: "Agents", icon: "Bot" },
+  autoloop: { title: "Autoloop", icon: "RefreshCw" },
   dm: { title: "私聊", icon: "Send" },
   trace: {title:"链路追踪",icon:"GitBranch"},
   "ai-evaluations": { title: "AI评测集", icon: "Sparkles" },
@@ -168,11 +170,12 @@ function pageActions(s) {
       label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批",
       icon: "LockKeyhole", tone: "neutral",
     });
-  if (!["overview", "tasks"].includes(s.view)) return "";
+  if (!["overview", "tasks", "autoloop"].includes(s.view)) return "";
   const refresh = uiButton({
     label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing,
     className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新",
   });
+  if (s.view === "autoloop") return refresh;
   const importCI = s.view === "tasks" ? uiButton({
     label: "导入 CI", icon: "Download", action: "ci-import-open",
     disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired,
@@ -223,6 +226,7 @@ function renderPage(s, report) {
     settings: renderConnectionSettings,
     rooms: renderRoomsPage,
     agents: renderAgentsPage,
+    autoloop: renderAutoloopWorkspace,
     dm: renderDmPage,
   };
   const stale =

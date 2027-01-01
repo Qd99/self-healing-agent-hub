@@ -9,7 +9,7 @@ export const NAV_GROUPS = Object.freeze([
   ["工作区", ["overview", "tasks", "requirements", "approvals"]],
   ["协作", ["rooms", "agents", "dm"]],
   ["研发", ["trace", "tests", "ai-evaluations", "delivery", "jenkins"]],
-  ["运维", ["metrics", "ai-metrics", "healing", "engines", "activity"]],
+  ["运维", ["metrics", "ai-metrics", "healing", "autoloop", "engines", "activity"]],
   ["其他", ["knowledge", "radar"]],
 ]);
 

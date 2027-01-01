@@ -3,7 +3,7 @@ import {
   renderAutoloopAgents, renderAutoloopCards, renderAutoloopChannels,
   renderAutoloopOverview, renderAutoloopRuns, renderAutoloopTrace,
 } from "./v20/domains/autoloop/index.js";
-import { e, empty } from "./v20/shared/view.js";
+import { e, empty, formatTime } from "./v20/shared/view.js";
 import { panel } from "./v20/shared/workspace.js";
 import { createWorkspaceContext } from "./workspace97-controller.js";
 import { currentWorkspace, liveWorkspace } from "./workspace97-model.js";
@@ -18,7 +18,7 @@ export function createAutoloopWorkspace(options) {
 
   async function sync(manual = false) {
     const source = get();
-    if (state.view !== "agents" || !isCurrent(source) ||
+    if (state.view !== "autoloop" || !isCurrent(source) ||
         (!manual && ["loading", "ready"].includes(source.state))) return;
     const sequence = ++request;
     const current = () => isCurrent(source) && sequence === request;
@@ -46,7 +46,7 @@ export function createAutoloopWorkspace(options) {
 }
 
 export function renderAutoloopWorkspace(state) {
-  if (state.view !== "agents") return "";
+  if (state.view !== "autoloop") return "";
   const source = currentWorkspace(state, "autoloopWorkspace") || initial();
   const content = !liveWorkspace(state)
     ? empty("请先连接管理会话", "Autoloop 只读数据仅在当前登录会话内显示，演示模式不读取。")
@@ -60,8 +60,10 @@ export function renderAutoloopWorkspace(state) {
       panel("执行事件", renderAutoloopTrace(source));
   const error = liveWorkspace(state) && source.error
     ? `<p class="v-error" role="alert">${e(source.error.code || "读取失败")} · ${e(source.error.message)}</p>` : "";
+  const observed = liveWorkspace(state) && source.state === "ready"
+    ? `<p class="v-note">快照时间 ${e(formatTime(source.value.observedAt))} · 序号 ${e(source.value.seq)}${source.value.hasMore ? " · 列表已截断，还有更多记录" : ""}</p>` : "";
   return `<section class="autoloop-workspace" aria-labelledby="autoloop-workspace-title">
     <header><h2 id="autoloop-workspace-title">Autoloop 工作台</h2>
-      <p class="v-note">只读 · 运行记录、人工决策卡片、执行器心跳与通知通道。使用页面刷新重新读取。</p></header>
+      <p class="v-note">只读 · 运行记录、人工决策卡片、执行器心跳与通知通道。使用页面刷新重新读取。</p>${observed}</header>
     ${error}${content}</section>`;
 }

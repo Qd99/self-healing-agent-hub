@@ -9,7 +9,7 @@ const prototypeGroups = [
   ["工作区", ["overview", "tasks", "requirements", "approvals"]],
   ["协作", ["rooms", "agents", "dm"]],
   ["研发", ["trace", "tests", "ai-evaluations", "delivery", "jenkins"]],
-  ["运维", ["metrics", "ai-metrics", "healing", "engines", "activity"]],
+  ["运维", ["metrics", "ai-metrics", "healing", "autoloop", "engines", "activity"]],
   ["其他", ["knowledge", "radar"]],
 ];
 const managementRoutes = [
@@ -30,11 +30,11 @@ function renderHash(hash, tasks = []) {
   });
 }
 
-test("sidebar groups expose all nineteen module names and routes in order", () => {
+test("sidebar groups expose the prototype modules and Autoloop in order", () => {
   assert.deepEqual(NAV_GROUPS, prototypeGroups);
   assert.deepEqual(prototypeGroups.flatMap(([, ids]) => ids.map((id) => pages[id].title)), [
     "概览", "任务", "需求", "审批", "群聊", "Agents", "私聊", "链路追踪", "测试", "AI评测集",
-    "交付", "Jenkins", "指标", "AI指标", "自愈", "引擎", "活动", "知识库", "技术雷达",
+    "交付", "Jenkins", "指标", "AI指标", "自愈", "Autoloop", "引擎", "活动", "知识库", "技术雷达",
   ]);
 });
 

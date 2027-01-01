@@ -273,6 +273,10 @@ Hub 先在状态文件中提交审批，再使用本机 Git 将每次批准同�
 
 ## 验证范围
 
+Hub 侧栏「运维 → Autoloop」在现有工作台内打开 `#autoloop`，沿用顶部标签、搜索、主题、手机导航和管理会话。页面通过 `GET /api/healing/workbench/autoloop` 展示运行概览、运行记录、人工决策卡片、执行器心跳、规则线、通知通道与执行事件；刷新按钮重新读取，并显示快照时间及序号。`index.html` 和 `console-v20.html` 均支持该入口。
+
+该页面只读。连接器继续使用服务端 `HUB_AUTOLOOP_READ_ENABLED` 与 `HUB_AUTOLOOP_STATE_URL` 配置，浏览器不持有独立 Autoloop 服务的机器凭据。未配置、无权读取、服务失败和真实空数据分别展示；切换项目或管理会话后清除旧数据。卡片不等于 Hub 审批，执行事件也不作为 OTLP span。
+
 `npm test` 覆盖真实 HTTP 会话、CSRF、创建/持久重启、批量部分成功、配置独立版本、Worker 返回范围、诊断/两级审批/执行、租约失效、取消与迟到回执、人工核对、幂等、容量只读降级、原子写失败、候选文件边界和静态目录隔离。`npm run lint` 检查 JS/MJS 运行源码；`npm run build` 覆盖框架类型与静态构建。
 
 这些测试使用隔离的本地 Agent/HTTP 夹具，不代表已经连接用户的生产 AI、GitHub、Grafana 或 Kubernetes。静态 Site 不能运行本 Node 服务；实际部署需要把此服务放在可访问的运行环境中。

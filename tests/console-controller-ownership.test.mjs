@@ -394,14 +394,52 @@ for (const [name, create, view, method] of [
       async superagentRuns() { return { runs: [] }; },
     });
     const initial = structuredClone(state[name]);
+    if (name === "ops99") delete initial.protectedPathsToken;
     state.pendingAction = "session-logout";
     await controller.sync();
     assert.equal(calls, 0);
     state.pendingAction = "";
+    let protectedPathsToken;
+    if (name === "ops99") {
+      controller.reset();
+      state.snapshot.storage = { status: "ready" };
+      state.snapshot.protectedPathChange = {
+        changeId: "a".repeat(64), previousPaths: ["deploy/"], protectedPaths: ["infra/"],
+      };
+      const html = renderEngines99(state, () => "");
+      protectedPathsToken = state.ops99.protectedPathsToken;
+      assert.equal(typeof protectedPathsToken, "string");
+      assert.ok(protectedPathsToken.trim());
+      assert.ok(html.includes(`data-session="${protectedPathsToken}"`));
+      Object.assign(state.ops99, {
+        agents: [{ id: "cached-agent" }], runs: [{ id: "cached-run" }],
+        usageByAgent: { "cached-agent": { costTotal: 7 } },
+        configByAgent: { "cached-agent": { model: "cached-model" } },
+        configAgent: "cached-agent", configState: "ready",
+        findings: { items: [{ id: "cached-finding" }] }, findingId: "cached-finding",
+        alertRules: [{ name: "cached-rule" }], activeAlerts: [{ name: "cached-alert" }],
+        dispatchNote: "cached-dispatch-note", protectedPathsError: "cached-approval-error",
+        repairPolicy: { status: "ready", data: { active: { repo: "org/A" }, pending: null },
+          token: "cached-policy-token", error: "cached-policy-error", note: "cached-policy-note", busy: false },
+      });
+    }
     await controller.sync();
+    if (name === "ops99") assert.equal(calls, 1);
     assert.deepEqual(auth, [error]);
+    if (name === "ops99") assert.equal(Object.hasOwn(state.ops99, "protectedPathsToken"), false);
     assert.deepEqual(state[name], initial);
     assert.equal(state.authRequired, true);
+    if (name === "ops99") {
+      state.authRequired = false;
+      controller.reset();
+      const html = renderEngines99(state, () => "");
+      const nextToken = state.ops99.protectedPathsToken;
+      assert.equal(typeof nextToken, "string");
+      assert.ok(nextToken.trim());
+      assert.notEqual(nextToken, protectedPathsToken);
+      assert.ok(html.includes(`data-session="${nextToken}"`));
+      assert.deepEqual(state.ops99, { ...initial, protectedPathsToken: nextToken });
+    }
   });
 }
 

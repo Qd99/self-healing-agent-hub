@@ -24,7 +24,7 @@ function ledger(marker = "REAL") {
   };
 }
 function setup(api = { async callExisting() { return ledger(); } }) {
-  const state = { mode: "live", view: "agents", snapshot: { mode: "live", csrfToken: "fixture-session-A",
+  const state = { mode: "live", view: "autoloop", snapshot: { mode: "live", csrfToken: "fixture-session-A",
     project: { id: "A", repo: "org/A" }, storage: { status: "read-only" } }, pendingAction: "" };
   const auth = [], renders = [];
   const controller = createAutoloopWorkspace({ state, api, render: () => renders.push(renderAutoloopWorkspace(state)),
@@ -108,7 +108,7 @@ test("G05: server ledger and error text are escaped; cards never become writable
 });
 
 test("G05: unrelated pages and blocked sessions neither read nor expose cached data", async () => {
-  for (const patch of [{ view: "rooms" }, { view: "dm" }, { mode: "demo" }, { authRequired: true },
+  for (const patch of [{ view: "agents" }, { view: "rooms" }, { view: "dm" }, { mode: "demo" }, { authRequired: true },
     { authPending: true }, { pendingAction: "session-logout" }, { snapshot: null }]) {
     let reads = 0;
     const f = setup({ async callExisting() { reads++; return ledger(); } });
