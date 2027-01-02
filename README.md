@@ -131,6 +131,7 @@ JSON 存储默认由一个实例独占。需要同机多个 Hub 进程消费同�
 
 ## 文档与代码
 
+- [工程规则](AGENTS.md)
 - [V20 兼容迁移与验收](docs/design/console-v20-integration.md)
 - [工作台指南](docs/console-guide.md)
 - [真实管理 API 与部署](docs/console-api.md)
