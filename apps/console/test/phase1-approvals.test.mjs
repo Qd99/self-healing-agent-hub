@@ -178,6 +178,7 @@ test("protected-path handler lookup uses the exact change id and latest activity
       protectedPathChange: null,
       activity: [
         { actor: "旧操作者", message: "已批准 repo 保护清单第 1 版，变更 chg-10。", at: "2027-01-02T01:00:00.000Z" },
+        { actor: "误匹配", message: "备注里提到变更 chg-1 但不是审批记录", at: "2027-01-02T03:00:00.000Z" },
         { actor: "新操作者", message: "已批准 repo 保护清单第 2 版，变更 chg-1。", at: "2027-01-02T02:00:00.000Z" },
       ],
     },

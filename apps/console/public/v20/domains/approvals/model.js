@@ -152,13 +152,8 @@ export function latestHandler(item, snapshot) {
         [...(snapshot?.activity ?? [])]
           .filter((row) => {
             const message = String(row.message || "");
-            const id = String(item.id);
-            return (
-              message === id ||
-              message.includes(`变更 ${id}`) ||
-              message.endsWith(` ${id}`) ||
-              message.endsWith(` ${id}。`)
-            );
+            const id = String(item.id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            return new RegExp(`(?:^|，)变更 ${id}。?$`).test(message);
           })
           .sort((left, right) => Date.parse(right.at || 0) - Date.parse(left.at || 0))[0]
           ?.actor || "未记录",
