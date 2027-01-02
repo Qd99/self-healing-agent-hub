@@ -88,6 +88,7 @@ spec:
       annotations:
         hub.release/bundle: {{ .Values.bundle | quote }}
         hub.release/chart: {{ .Values.chartHash | quote }}
+        hub.release/capacity: {{ .Values.capacityHash | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -107,23 +108,42 @@ spec:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {cpu: 130m, memory: 120Mi}
           command: ["node","-e"]
+          env:
+            - name: HUB_CAPACITY
+              value: {{ .Values.capacityJson | quote }}
           args:
             - |
+              const fs = require('node:fs');
               const read = path => require('node:fs').readFileSync('/data/' + path);
               const hash = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
-              const chart = read('release.tgz'), bundle = require('node:fs').readFileSync('/runtime/runtime.tgz');
-              if (hash(chart) !== '{{ .Values.chartHash }}' || hash(bundle) !== '{{ .Values.bundle }}') process.exit(1);
+              const capacity = JSON.parse(process.env.HUB_CAPACITY);
+              const path = '/runtime/runtime.tgz';
+              const size = fs.statSync(path).size;
+              if (!size || size > capacity.compressed_bytes) process.exit(1);
+              (async () => {
+              const digest = require('node:crypto').createHash('sha256');
+              for await (const chunk of fs.createReadStream(path)) digest.update(chunk);
+              const chart = read('release.tgz');
+              if (hash(chart) !== '{{ .Values.chartHash }}' || digest.digest('hex') !== '{{ .Values.bundle }}') process.exit(1);
               const files = new Map([
-                ['/runtime.tgz',bundle],
                 ['/index.yaml',read('index.yaml')],
                 ['/hub-release-{{ .Values.tag }}.tgz',chart]
               ]);
               require('node:http').createServer((req, res) => {
+                if (req.url === '/runtime.tgz' && ['GET','HEAD'].includes(req.method)) {
+                  res.writeHead(200,{'Content-Length':size});
+                  if (req.method === 'HEAD') return res.end();
+                  const stream = fs.createReadStream(path);
+                  stream.on('error', () => res.destroy());
+                  res.on('close', () => stream.destroy());
+                  return stream.pipe(res);
+                }
                 const body = files.get(req.url);
                 if (!body || !['GET','HEAD'].includes(req.method)) return res.writeHead(404).end();
                 res.writeHead(200,{'Content-Length':body.length});
                 res.end(body);
               }).listen(8080);
+              })().catch(() => process.exit(1));
           readinessProbe:
             httpGet: {port: 8080, path: /index.yaml}
             periodSeconds: 3

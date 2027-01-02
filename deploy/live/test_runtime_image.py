@@ -184,7 +184,7 @@ class RuntimeImage(unittest.TestCase):
         self.assertCountEqual(calls, [("GET", path) for path in objects])
 
     def test_reject_invalid_input_before_io(self):
-        large = bytes(source.MAX_ARCHIVE_BYTES + 1)
+        large = bytes(source.CAPACITY["compressed_bytes"] + 1)
         for raw, expected in [(b"", sha(b"")), (large, sha(large)), (RAW, "0" * 64),
                               (RAW, sha(RAW).upper()), (RAW, sha(RAW) + "\n"), (RAW, sha(RAW)[:-1]),
                               (RAW, None), (bytearray(RAW), sha(RAW))]:
@@ -196,7 +196,7 @@ class RuntimeImage(unittest.TestCase):
     def test_limit_is_inclusive_and_relative_upload_without_state_is_valid(self):
         self.registry.origin = ""
         self.registry.state = ""
-        raw = bytes(source.MAX_ARCHIVE_BYTES)
+        raw = bytes(source.CAPACITY["compressed_bytes"])
         self.assertEqual(runtime_image.publish(raw, sha(raw)), runtime_image.manifest_digest(raw, sha(raw)))
 
     def test_only_a_session_in_this_repository_may_receive_a_blob(self):

@@ -48,36 +48,7 @@ spec:
 set -eu
 umask 077
 env -i PATH="$PATH" SOURCE_SHA="$SOURCE_SHA" TREE_SHA="$TREE_SHA" BUNDLE_SHA="$BUNDLE_SHA" node --input-type=module <<'VERIFY'
-import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-
-for (const [key, size] of [['SOURCE_SHA', 40], ['TREE_SHA', 40], ['BUNDLE_SHA', 64]]) {
-  const value = process.env[key]
-  if (value.length !== size || /[^a-f0-9]/i.test(value)) throw Error('Invalid ' + key)
-}
-const response = await fetch('http://10.43.32.55:8080/runtime.tgz', {
-  redirect: 'error', signal: AbortSignal.timeout(30000)
-})
-if (response.status !== 200) throw Error('Package HTTP ' + response.status)
-const bytes = Buffer.from(await response.arrayBuffer())
-const digest = createHash('sha256').update(bytes).digest('hex')
-if (digest !== process.env.BUNDLE_SHA.toLowerCase()) throw Error('SHA-256 mismatch')
-writeFileSync('runtime.tgz', bytes, { flag: 'wx' })
-
-// Reject unsafe names and links before extracting even a correctly hashed archive.
-function list(flags) {
-  return execFileSync('tar', [flags, 'runtime.tgz'], { encoding: 'utf8' }).trimEnd().split('\\n')
-}
-const paths = list('-tzf')
-const entries = list('-tvzf')
-if (paths.length !== entries.length || paths.some((path, i) =>
-  !/^[a-zA-Z0-9_./-]+$/.test(path) || path.startsWith('/') || path.split('/').includes('..') ||
-  !/^[-d]/.test(entries[i]) || !entries[i].endsWith(path) || entries[i].includes(' link to '))) {
-  throw Error('Unsafe runtime entry')
-}
-mkdirSync('runtime')
-execFileSync('tar', ['-xzf', 'runtime.tgz', '-C', 'runtime'])
+__VERIFY_RUNTIME__
 VERIFY
 
 (
@@ -113,12 +84,15 @@ try {
 SMOKE
 )
 
-env -i PATH="$PATH" SOURCE_SHA="$SOURCE_SHA" TREE_SHA="$TREE_SHA" BUNDLE_SHA="$BUNDLE_SHA" node <<'RELEASE'
-const fs = require('node:fs')
+env -i PATH="$PATH" SOURCE_SHA="$SOURCE_SHA" TREE_SHA="$TREE_SHA" BUNDLE_SHA="$BUNDLE_SHA" node --input-type=module <<'RELEASE'
+import { createReadStream, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 const { SOURCE_SHA: sha, TREE_SHA: tree, BUNDLE_SHA } = process.env
-const sha256 = require('node:crypto').createHash('sha256').update(fs.readFileSync('runtime.tgz')).digest('hex')
+const hash = createHash('sha256')
+for await (const chunk of createReadStream('runtime.tgz')) hash.update(chunk)
+const sha256 = hash.digest('hex')
 if (sha256 !== BUNDLE_SHA.toLowerCase()) throw Error('Archive changed during smoke test')
-fs.writeFileSync('release.json', JSON.stringify({ sha, tree, sha256 }), { flag: 'wx' })
+writeFileSync('release.json', JSON.stringify({ sha, tree, sha256 }), { flag: 'wx' })
 RELEASE
 '''
                 }

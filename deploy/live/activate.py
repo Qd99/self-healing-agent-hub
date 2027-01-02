@@ -24,6 +24,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from capacity import CAPACITY
 
 ROOT = Path("/root/src/self-healing-agent-hub")
 PROC = Path("/proc")
@@ -71,19 +72,20 @@ def read(path, limit=32 * MIB):
 
 
 def unpack(bundle, release, target):
-    compressed = read(bundle, 700 * 1024)
+    compressed = read(bundle, CAPACITY["compressed_bytes"])
     require(hashlib.sha256(compressed).hexdigest() == release["sha256"], "digest")
     with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-        payload = stream.read(8 * MIB + 1)
-    require(len(payload) <= 8 * MIB, "archive-size")
+        payload = stream.read(CAPACITY["tar_bytes"] + 1)
+    require(len(payload) <= CAPACITY["tar_bytes"], "archive-size")
     parents = {str(p) for name in (*TREES, *EXAMPLES) for p in Path(name).parents}
     seen = set()
     files = {}
+    runtime_bytes = 0
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
         require(archive.pax_headers.get("comment") == release["sha"], "archive-commit")
         for item in archive:
             name = item.name
-            require(len(seen) < 4096 and name not in seen and
+            require(len(seen) < CAPACITY["entries"] and name not in seen and
                     re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*", name),
                     "archive-path")
             seen.add(name)
@@ -95,6 +97,8 @@ def unpack(bundle, release, target):
                 continue
             require(item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and
                     (below or name in EXAMPLES), "archive-file")
+            runtime_bytes += item.size
+            require(runtime_bytes <= CAPACITY["runtime_bytes"], "runtime-size")
             path = target / name
             path.parent.mkdir(parents=True, exist_ok=True)
             body = archive.extractfile(item).read()

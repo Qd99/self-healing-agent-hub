@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 import channel
 import runtime_image
+from capacity import CAPACITY
 
 class ImageDelivery(unittest.TestCase):
     def setUp(self):
@@ -49,7 +50,9 @@ class ImageDelivery(unittest.TestCase):
 
     def test_no_shortcut_without_pinned_volume(self):
         _,chart=channel.chart(self.d)
-        old={"hub.release/bundle":self.c["sha256"],"hub.release/chart":hashlib.sha256(chart).hexdigest()}
+        policy = json.dumps(CAPACITY, sort_keys=True, separators=(",", ":"))
+        old={"hub.release/bundle":self.c["sha256"],"hub.release/chart":hashlib.sha256(chart).hexdigest(),
+             "hub.release/capacity":hashlib.sha256(policy.encode()).hexdigest()}
         pod={"metadata":{"annotations":old}}
         channel.kube.return_value={"metadata":{"generation":4},"spec":{"replicas":1,"template":pod},"status":{"observedGeneration":4,"availableReplicas":1,"readyReplicas":1,"updatedReplicas":1,"replicas":1}}
         channel.publish(self.c,self.d)
@@ -57,6 +60,9 @@ class ImageDelivery(unittest.TestCase):
         pod["spec"]={"volumes":[{"name":"runtime","image":{"reference":"127.0.0.1:30500/healing-hub/runtime@"+self.digest}}]}
         channel.publish(self.c,self.d)
         self.assertEqual(channel.subprocess.run.call_count,1)
+        old["hub.release/capacity"] = "stale"
+        channel.publish(self.c,self.d)
+        self.assertEqual(channel.subprocess.run.call_count,2)
 
     def test_refuse_wrong_digest_before_helm(self):
         runtime_image.publish.return_value="sha256:"+"0"*64
@@ -74,6 +80,8 @@ class ImageDelivery(unittest.TestCase):
         _,chart=channel.chart(self.d)
         pod={"metadata":{"annotations":{"hub.release/bundle":self.c["sha256"],"hub.release/chart":hashlib.sha256(chart).hexdigest()}},
              "spec":{"volumes":[{"name":"runtime","image":{"reference":"127.0.0.1:30500/healing-hub/runtime@"+self.digest}}]}}
+        policy = json.dumps(CAPACITY, sort_keys=True, separators=(",", ":"))
+        pod["metadata"]["annotations"]["hub.release/capacity"] = hashlib.sha256(policy.encode()).hexdigest()
         status={"observedGeneration":3,"availableReplicas":0,"readyReplicas":0,"updatedReplicas":1,"replicas":2}
         channel.kube.return_value={"metadata":{"generation":4},"spec":{"replicas":1,"template":pod},"status":status}
         channel.publish(self.c,self.d)

@@ -12,6 +12,7 @@ import time
 import tempfile
 from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+from capacity import CAPACITY
 import activate
 import channel
 from source import ROOT, candidate, check, gate, head
@@ -22,14 +23,32 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def jenkins(path):
+def jenkins(path, *, bundle=None, expected_hash=None):
     auth=Path("/root/defect-pipeline/jenkins-api-token").read_text().strip()
     value=base64.b64encode(("pipeline-webhook:"+auth).encode()).decode()
     req=Request("http://10.43.213.26:8080/job/healing-hub-release/"+path,headers={"Authorization":"Basic "+value})
-    with build_opener(ProxyHandler({}),NoRedirect).open(req,timeout=16) as r:
-        data=r.read(1048577)
-        check(r.status==200 and len(data)<=1048576,"invalid Jenkins response")
-        return data
+    limit = CAPACITY["compressed_bytes"] if bundle is not None else CAPACITY["metadata_bytes"]
+    with build_opener(ProxyHandler({}),NoRedirect).open(req,timeout=CAPACITY["transfer_seconds"]) as r:
+        check(r.status == 200, "invalid Jenkins response")
+        if bundle is None:
+            data = r.read(limit + 1)
+            check(len(data) <= limit, "invalid Jenkins response")
+            return data
+        digest = hashlib.sha256()
+        size = 0
+        with tempfile.NamedTemporaryFile(dir=bundle.parent, prefix="verified-", delete=False) as output:
+            pending = Path(output.name)
+            try:
+                while chunk := r.read(min(65536, limit - size + 1)):
+                    size += len(chunk)
+                    check(size <= limit, "Jenkins artifact too large")
+                    digest.update(chunk)
+                    output.write(chunk)
+                check(size > 0 and digest.hexdigest() == expected_hash, "artifact mismatch")
+                output.flush()
+                pending.replace(bundle)
+            finally:
+                pending.unlink(missing_ok=True)
 
 
 def artifact(c):
@@ -47,9 +66,8 @@ def artifact(c):
         check(build["result"]=="SUCCESS","Jenkins rejected candidate; inspect and explicitly retry")
         url=f"{number}/artifact/"
         check(json.loads(jenkins(url+"release.json"))==c,"receipt mismatch")
-        raw=jenkins(url+"runtime.tgz")
-        check(hashlib.sha256(raw).hexdigest()==c["sha256"],"artifact mismatch")
-        (ROOT/"snapshots"/c["sha"]/"verified.tgz").write_bytes(raw)
+        jenkins(url+"runtime.tgz", bundle=ROOT/"snapshots"/c["sha"]/"verified.tgz",
+                expected_hash=c["sha256"])
         return number
     if not job["inQueue"] and not any(row["building"] for row in job["builds"]):
         subprocess.run(["bash",ROOT/"devops-live.sh","build","trigger","healing-hub-release",

@@ -8,7 +8,8 @@ from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPException, HTTPResponse
 from typing import Iterator
 
-from source import MAX_ARCHIVE_BYTES, check
+from source import check
+from capacity import CAPACITY
 
 
 _REGISTRY = "127.0.0.1:30500"
@@ -29,7 +30,7 @@ def _json(value: dict) -> bytes:
 
 
 def _image(raw: bytes, expected_hash: str) -> tuple[bytes, bytes, bytes]:
-    check(isinstance(raw, bytes) and 0 < len(raw) <= MAX_ARCHIVE_BYTES, "invalid runtime size or type")
+    check(isinstance(raw, bytes) and 0 < len(raw) <= CAPACITY["compressed_bytes"], "invalid runtime size or type")
     check(isinstance(expected_hash, str) and re.fullmatch("[0-9a-f]{64}", expected_hash),
           "invalid runtime hash")
     check(hashlib.sha256(raw).hexdigest() == expected_hash, "runtime hash mismatch")
@@ -68,7 +69,7 @@ def manifest_digest(raw: bytes, expected_hash: str) -> str:
 def _request(method: str, path: str, media: str = _BINARY,
              body: bytes | None = None) -> Iterator[HTTPResponse]:
     # Direct HTTPConnection ignores environment proxies and never follows redirects.
-    connection = HTTPConnection(_REGISTRY, timeout=15)
+    connection = HTTPConnection(_REGISTRY, timeout=CAPACITY["transfer_seconds"])
     connection.set_debuglevel(0)
     try:
         header = "Accept" if method == "GET" else "Content-Type"

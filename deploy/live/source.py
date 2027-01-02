@@ -7,10 +7,10 @@ import re
 import subprocess
 import tarfile
 from pathlib import Path
+from capacity import CAPACITY, report_usage
 
 REPO = "Qd99/self-healing-agent-hub"
 ROOT = Path(__file__).resolve().parent
-MAX_ARCHIVE_BYTES = 700 * 1024  # Match the compressed input bound in activate.unpack.
 GATES = ["npm ci --ignore-scripts --no-audit --no-fund", "npm run lint",
          "node scripts/generate-contract.mjs --check", "npm run build",
          "Exercise paired behavior gate offline", "npm test"]
@@ -48,7 +48,7 @@ def gate(sha):
     return run[0]["id"]
 
 
-def compressed_bundle(files, sha):
+def tar_payload(files, sha):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w", pax_headers={"comment": sha}) as output:
         for name, mode, data in files:
@@ -56,7 +56,7 @@ def compressed_bundle(files, sha):
             item.size = len(data)
             item.mode = mode
             output.addfile(item, io.BytesIO(data))
-    return gzip.compress(out.getvalue(), mtime=0)
+    return out.getvalue()
 
 
 def package(archive, manifest, sha, tree):
@@ -65,7 +65,9 @@ def package(archive, manifest, sha, tree):
             and (row["path"].startswith(PATHS) or row["path"] in EXAMPLES)}
     check(EXAMPLES.union({"apps/console/public/index.html","apps/healing-hub/src/index.mjs"})<=wanted.keys(),
           "missing runtime files")
-    check(sum(item.get("size",0) for item in wanted.values())<=7000000,"runtime size limit")
+    check(len(wanted) <= CAPACITY["entries"], "runtime file count limit")
+    runtime_bytes = sum(item.get("size", 0) for item in wanted.values())
+    check(runtime_bytes <= CAPACITY["runtime_bytes"], "runtime size limit")
     files = []
     with tarfile.open(archive,"r:gz") as source:
         check(source.pax_headers.get("comment")==sha,"archive commit mismatch")
@@ -80,12 +82,11 @@ def package(archive, manifest, sha, tree):
             check(hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==row["sha"],
                   "Git blob identity mismatch")
             files.append((name, int(row["mode"][-3:], 8), data))
-    result = compressed_bundle(files, sha)
-    # Preserve existing digests. Only regroup verified files if path order exceeds the cap.
-    if len(result) > MAX_ARCHIVE_BYTES:
-        files.sort(key=lambda file: (Path(file[0]).suffix, file[0]))
-        result = compressed_bundle(files, sha)
-    check(len(result)<=MAX_ARCHIVE_BYTES,"bundle too large")
+    payload = tar_payload(files, sha)
+    check(len(payload) <= CAPACITY["tar_bytes"], "runtime tar size limit")
+    result = gzip.compress(payload, mtime=0)
+    check(len(result) <= CAPACITY["compressed_bytes"], "bundle too large")
+    report_usage(len(result), len(payload), runtime_bytes, len(files))
     return result
 
 

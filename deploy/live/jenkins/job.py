@@ -1,7 +1,12 @@
 """Print Jenkins create-job XML for healing-hub-release, without contacting Jenkins."""
 import argparse
+import json
 from pathlib import Path
+import sys
 from xml.etree import ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from capacity import CAPACITY
 
 NAME = "healing-hub-release"
 parser = argparse.ArgumentParser(description=__doc__)
@@ -26,6 +31,9 @@ definition = ET.SubElement(job, "definition", {
     "plugin": "workflow-cps",
 })
 script = Path(__file__).with_name("Jenkinsfile").read_text(encoding="utf-8")
+verifier = Path(__file__).with_name("verify-runtime.mjs").read_text(encoding="utf-8")
+verifier = verifier.replace("__CAPACITY_JSON__", json.dumps(CAPACITY, sort_keys=True, separators=(",", ":")))
+script = script.replace("__VERIFY_RUNTIME__", verifier.rstrip().replace("\\", "\\\\"))
 ET.SubElement(definition, "script").text = script
 ET.SubElement(definition, "sandbox").text = "true"
 ET.SubElement(job, "triggers")

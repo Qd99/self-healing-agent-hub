@@ -9,6 +9,7 @@ import runtime_image
 import tarfile
 import tempfile
 from source import ROOT, check
+from capacity import CAPACITY
 
 NAME = "healing-hub-live"
 
@@ -43,8 +44,11 @@ def publish(candidate,decision,dry=False):
     if not dry:
         check(runtime_image.publish(raw_bundle,candidate["sha256"])==digest,"registry image mismatch")
     tag,raw=chart(decision)
+    capacity_json = json.dumps(CAPACITY, sort_keys=True, separators=(",", ":"))
+    capacity_hash = hashlib.sha256(capacity_json.encode()).hexdigest()
     values={"runtimeDigest":digest,"approved":bool(decision),"bundle":candidate["sha256"],"chartHash":hashlib.sha256(raw).hexdigest(),
-            "chartData":base64.b64encode(raw).decode(),"tag":tag}
+            "chartData":base64.b64encode(raw).decode(),"tag":tag,
+            "capacityJson":capacity_json,"capacityHash":capacity_hash}
     if not dry:
         deployment=kube("deployment","hub-packages")
         meta=deployment.get("spec",{}).get("template",{}).get("metadata",{}).get("annotations",{})
@@ -55,6 +59,7 @@ def publish(candidate,decision,dry=False):
         ready=(generation and status.get("observedGeneration")==generation and replicas>0 and
                all(status.get(key)==replicas for key in ("updatedReplicas","readyReplicas","availableReplicas","replicas")))
         if (ready and meta.get("hub.release/bundle")==values["bundle"] and meta.get("hub.release/chart")==values["chartHash"]
+            and meta.get("hub.release/capacity") == capacity_hash
             and any(v.get("name")=="runtime" and v.get("image",{}).get("reference")==reference for v in volumes)):
             return
     with tempfile.NamedTemporaryFile(mode="w") as f:

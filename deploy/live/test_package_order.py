@@ -1,4 +1,4 @@
-"""Tar ordering may improve compression but cannot change a release file."""
+"""Capacity growth must preserve deterministic verified release files."""
 import gzip
 import hashlib
 import io
@@ -7,6 +7,7 @@ import random
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import activate
 import source
@@ -61,12 +62,12 @@ class OrderTest(unittest.TestCase):
         self.input.write_bytes(pack(files, f"self-healing-agent-hub-{COMMIT}/"))
         return source.package(self.input, rows, COMMIT, TREE)
 
-    def test_reorder_preserves_verified_files_modes_and_determinism(self):
+    def test_growth_preserves_verified_files_modes_and_determinism(self):
         files = fixture()
         self.assertGreater(len(pack(files)), 700 * 1024)
         rows = manifest(files)
         body = self.build(files, rows)
-        self.assertLessEqual(len(body), 700 * 1024)
+        self.assertEqual(body, pack(files))
         rows["tree"].reverse()
         self.assertEqual(body, self.build(files, rows))
         blob = self.root / "release.tgz"
@@ -87,8 +88,9 @@ class OrderTest(unittest.TestCase):
     def test_still_rejects_oversize_and_bad_blob(self):
         files = fixture(False)
         rows = manifest(files)
-        with self.assertRaisesRegex(RuntimeError, "bundle too large"):
-            self.build(files, rows)
+        with patch.dict(source.CAPACITY, compressed_bytes=len(pack(files)) - 1):
+            with self.assertRaisesRegex(RuntimeError, "bundle too large"):
+                self.build(files, rows)
         rows["tree"][-1]["sha"] = "0" * 40
         with self.assertRaisesRegex(RuntimeError, "Git blob identity mismatch"):
             self.build(files, rows)

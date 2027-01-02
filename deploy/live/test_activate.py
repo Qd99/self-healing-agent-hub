@@ -165,6 +165,8 @@ class Interruption(Fixture):
     def setUp(self):
         super().setUp()
         shutil.copy(a.__file__, self.parent / "activate.py")
+        for name in ("capacity.py", "capacity.json"):
+            shutil.copy(Path(a.__file__).with_name(name), self.parent / name)
         self.up = self.parent / "up"
         self.up.touch()
         self.events = self.parent / "events"
@@ -607,6 +609,9 @@ class Switch(Fixture):
         a.unpack(old_bundle, self.old, self.root)
         self.manifest.write_text(json.dumps(self.old))
         shutil.copy(self.parent / "fixture/configs/healing-config.json", self.config)
+        # Pin the legacy user's rules; example defaults may change between releases.
+        shutil.copy(self.root / "configs/healing-rules.example.json",
+                    self.root / "configs/healing-rules.json")
         self.data.rename(self.parent / "fixture-state")
         subprocess.run([NODE, "--input-type=module", "-e", """
             import { createHealingService } from './apps/healing-hub/src/console-service.mjs';
