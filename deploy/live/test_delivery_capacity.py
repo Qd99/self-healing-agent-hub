@@ -148,6 +148,30 @@ class OCICapacity(Loopback, fixtures.PackageFixture):
         for call in connection.call_args_list:
             self.assertEqual(call.kwargs["timeout"], 7)
 
+    def test_accepted_file_over_legacy_read_limit_remains_reconcilable(self):
+        files = fixtures.runtime_files()
+        name = "apps/console/public/padding.txt"
+        files[name] = b"x" * (32 * fixtures.MIB + 1)
+        body = self.package(self.prepare(files))
+        receipt = dict(sha=fixtures.COMMIT, tree=fixtures.TREE, sha256=sha(body))
+        bundle = self.root / "snapshots" / fixtures.COMMIT / "verified.tgz"
+        bundle.parent.mkdir(parents=True)
+        bundle.write_bytes(body)
+        live = self.root / "live"
+        activate.unpack(bundle, receipt, live)
+        (live / activate.MANIFEST).write_text(json.dumps(receipt))
+        (self.root / "channel.json").write_text(json.dumps(receipt))
+        with patch.object(release, "ROOT", self.root), patch.object(activate, "ROOT", live), \
+                patch.object(release, "head", return_value=fixtures.COMMIT), \
+                patch.object(release.channel, "synced", return_value=True):
+            release.reconcile(False)
+            with (live / name).open("ab") as output:
+                output.write(b"!")
+            with self.assertRaisesRegex(RuntimeError, "live file drift"):
+                release.reconcile(False)
+        with self.assertRaisesRegex(activate.Refused, "file-too-large"):
+            activate.read(live / name)
+
 
 class JenkinsHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):

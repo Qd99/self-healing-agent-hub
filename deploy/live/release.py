@@ -132,7 +132,8 @@ def reconcile(live):
         with tempfile.TemporaryDirectory() as d:
             files=activate.unpack(ROOT/"snapshots"/sha/"verified.tgz",current,Path(d))
             for path,expect in files.items():
-                check(hashlib.sha256(activate.read(activate.ROOT/path)).digest()==expect,"live file drift")
+                body = activate.read(activate.ROOT/path, CAPACITY["runtime_bytes"])
+                check(hashlib.sha256(body).digest()==expect,"live file drift")
         print("already serving",sha)
         return
     ci=gate(sha)

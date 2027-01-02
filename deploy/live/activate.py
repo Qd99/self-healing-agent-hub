@@ -278,10 +278,10 @@ def request(port, path, mime, token="", probe="", expected=200):
 def health(root, port, token, probe=""):
     public = root / PUBLIC
     html = request(port, "/", "text/html", probe=probe)
-    require(html == read(public / "index.html") and b'name="console-default-mode" content="live"' in html
+    require(html == read(public / "index.html", CAPACITY["runtime_bytes"]) and b'name="console-default-mode" content="live"' in html
             and b'src="./app.js"' in html, "entry-html")
     script = request(port, "/app.js", "text/javascript", probe=probe)
-    require(script == read(public / "app.js"), "entry-script")
+    require(script == read(public / "app.js", CAPACITY["runtime_bytes"]), "entry-script")
     request(port, API, "application/json", probe=probe, expected=401)
     snap = json.loads(request(port, API, "application/json", token, probe))
     require(snap["auth"]["required"] is True and snap["mode"] == "live" and snap["apiVersion"] == 1
@@ -337,7 +337,7 @@ if (forbidden) process.exitCode = 1;
 def preflight(root, data, runtime):
     for entry in (ENTRY, PUBLIC + "/app.js"):
         check = subprocess.run([runtime.node, "--check", "--input-type=module"],
-                               input=read(root / entry), cwd=root, env={}, timeout=8,
+                               input=read(root / entry, CAPACITY["runtime_bytes"]), cwd=root, env={}, timeout=8,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         require(check.returncode == 0, "syntax")
     dirs = [data / name for name in STORES]
@@ -630,7 +630,7 @@ def prepare(bundle, release, root, work, journal, production_gate):
     if old.get("sha") == release["sha"]:
         require(all(old.get(k) == v for k, v in release.items()), "conflicting-release")
         for path, digest in files.items():
-            require(hashlib.sha256(read(root / path)).digest() == digest, "runtime-drift")
+            require(hashlib.sha256(read(root / path, CAPACITY["runtime_bytes"])).digest() == digest, "runtime-drift")
         return "unchanged", None
 
     (stage / MANIFEST).write_text(json.dumps(release) + "\n")
