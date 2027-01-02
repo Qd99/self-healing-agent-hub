@@ -6,3 +6,17 @@ export {
   taskOffers,
 } from "./actions.js";
 export { projectTaskList, renderProjectTasks } from "./project-list.js";
+export {
+  LEASE_LABELS,
+  leaseState,
+  museTaskRows,
+  museTaskList,
+  exportSummary,
+} from "./muse-model.js";
+export { tasksPageState, retryBlocked } from "./muse-controller.js";
+export {
+  renderMuseTasks,
+  renderTaskInspector,
+  renderCreateTaskDialog,
+  renderBulkDialog,
+} from "./muse-views.js";

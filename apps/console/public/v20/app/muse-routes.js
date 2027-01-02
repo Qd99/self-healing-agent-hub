@@ -47,6 +47,7 @@ export function parseMuseRoute(hash = "") {
   const selected = Object.hasOwn(museRegistry, target) ? target : "overview";
   const taskId =
     selected === "tasks" && params.get("task") ? params.get("task") : null;
+  const view = params.get("view");
   return {
     page: selected,
     taskId,
@@ -54,6 +55,18 @@ export function parseMuseRoute(hash = "") {
       selected === "tasks" && scopes.has(params.get("scope"))
         ? params.get("scope")
         : "all",
+    view:
+      selected === "tasks" && ["list", "board", "gantt", "project"].includes(view)
+        ? view
+        : "list",
+    pageNo: Math.max(1, Number(params.get("page")) || 1),
+    days: [1, 7, 30].includes(Number(params.get("days")))
+      ? Number(params.get("days"))
+      : 7,
+    roomId:
+      (selected === "chat" || selected === "dm") && params.get("room")
+        ? params.get("room")
+        : null,
     record: params.get("record")?.slice(0, 180) || undefined,
     approvalId: selected === "approvals" ? params.get("id") : null,
     openConfig: Boolean(alias?.openConfig),
@@ -68,12 +81,20 @@ export function museHref({
   scope = "all",
   record,
   approvalId,
+  view,
+  pageNo,
+  days,
+  roomId,
 } = {}) {
   const target = Object.hasOwn(museRegistry, page) ? page : "overview";
   const params = new URLSearchParams();
   if (target === "tasks" && taskId) params.set("task", taskId);
   if (target === "tasks" && scope !== "all" && scopes.has(scope))
     params.set("scope", scope);
+  if (target === "tasks" && view && view !== "list") params.set("view", view);
+  if (target === "tasks" && pageNo > 1) params.set("page", String(pageNo));
+  if (target === "overview" && days && days !== 7) params.set("days", String(days));
+  if ((target === "chat" || target === "dm") && roomId) params.set("room", roomId);
   if (record) params.set("record", record);
   if (target === "approvals" && approvalId) params.set("id", approvalId);
   return `#${target}${params.size ? `?${params}` : ""}`;

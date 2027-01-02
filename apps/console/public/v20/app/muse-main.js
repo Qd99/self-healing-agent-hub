@@ -3,6 +3,7 @@ import { createEventStream } from "../api/sse.js";
 import { createSessionController } from "../session/controller.js";
 import { e, icon, renderSession } from "../shared/view.js";
 import { can, readonlyReason } from "../shared/can.js";
+import { createRequestLock } from "../shared/request-lock.js";
 import {
   collectApprovals,
   decisionBody,
@@ -12,12 +13,29 @@ import {
   renderApprovalsPage,
   renderInspector,
 } from "../domains/approvals/index.js";
+import { overviewState, renderOverviewPage } from "../domains/overview/index.js";
 import {
-  overviewModel,
-  renderOverview,
-  renderTasks,
-  taskListModel,
+  exportSummary,
+  renderBulkDialog,
+  renderCreateTaskDialog,
+  renderMuseTasks,
+  renderTaskInspector,
+  retryBlocked,
+  tasksPageState,
 } from "../domains/tasks/index.js";
+import { loadChatState, renderChatPage, renderRoomNav } from "../domains/chat/index.js";
+import {
+  loadAgentsState,
+  renderAgentsPage,
+  renderRevokeDialog,
+} from "../domains/agents/index.js";
+import {
+  readFullConfig,
+  renderConfigDrawer,
+  renderRotateDialog,
+  saveMergedConfig,
+  writeAllowed,
+} from "../domains/config/index.js";
 import { renderRequirements } from "../domains/approvals/index.js";
 import { renderMonitor } from "../domains/observability/index.js";
 import { renderSettings } from "../domains/operations/index.js";
@@ -56,6 +74,15 @@ function writePref(host, key, value) {
 
 function skeleton(title, detail) {
   return `<section class="muse-skel"><h1>${e(title)}</h1><p>${e(detail)}</p></section>`;
+}
+
+function formValues(form, names) {
+  const values = {};
+  for (const name of names) {
+    const field = form.elements?.namedItem?.(name);
+    values[name] = field?.value ?? "";
+  }
+  return values;
 }
 
 export function mountMuse({
@@ -102,12 +129,52 @@ export function mountMuse({
   let sse = { status: "connecting", attempt: 0, lastEventAt: 0 };
   let streamStarted = false;
   let disposed = false;
+  const clock = () => (typeof now === "function" ? now() : Date.now());
+  const writeLock = createRequestLock();
+  let taskUi = {
+    query: "",
+    page: route.pageNo || 1,
+    view: route.view || "list",
+    selected: new Map(),
+    createOpen: false,
+    createDraft: {},
+    bulkType: null,
+    error: null,
+  };
+  let overviewDays = route.days || 7;
+  let metricsState = { state: "unconfigured" };
+  let chatState = { rooms: [], room: null, messages: [], runs: [], error: null };
+  let dmState = { rooms: [], room: null, messages: [], runs: [], error: null };
+  let chatDraft = "";
+  let agentsState = { agents: [], runtimes: [], error: null };
+  let pairing = { step: 1, code: null, expiresAt: null, copied: false };
+  let revokeTarget = null;
+  let rotateOpen = false;
+  let configState = {
+    agents: [],
+    agentId: null,
+    config: null,
+    usage: null,
+    loadedAt: null,
+    error: null,
+    rotatedOnce: null,
+    pendingKey: "",
+  };
+  let pageError = null;
 
   const persistTabs = () => writePref(host, TAB_KEY, JSON.stringify(tabs));
   const openTab = (page) => {
     if (!tabs.some((tab) => tab.page === page)) tabs.push({ page });
     persistTabs();
   };
+  const writable = () => writeAllowed(sessionState.snapshot);
+
+  async function callSuper(method, ...args) {
+    if (typeof api.superagent === "function") return api.superagent(method, ...args);
+    if (typeof api[method] === "function") return api[method](...args);
+    throw Object.assign(new Error("协作接口未接入"), { status: 501 });
+  }
+  const superApi = { superagent: callSuper };
 
   const stream = createEventStream({
     ...(fetchImpl ? { fetchImpl } : {}),
@@ -131,8 +198,79 @@ export function mountMuse({
         stream.stop();
       }
       render();
+      if (next.snapshot) void loadRouteData();
     },
   });
+
+  async function loadRouteData() {
+    if (!sessionState.snapshot) return;
+    pageError = null;
+    try {
+      if (route.page === "overview" && typeof api.readExisting === "function") {
+        try {
+          const value = await api.readExisting("metricsRead", {
+            query: { metric: "cpu", range: overviewDays === 1 ? "1h" : "7d" },
+          });
+          metricsState = { state: "ready", value };
+        } catch {
+          metricsState = { state: "unconfigured" };
+        }
+      }
+      if (route.page === "chat" || route.page === "dm") {
+        const loaded = await loadChatState(superApi, {
+          roomId: route.roomId,
+          dm: route.page === "dm",
+        });
+        if (route.page === "dm") dmState = loaded;
+        else chatState = loaded;
+      }
+      if (route.page === "agents" || configOpen) {
+        agentsState = await loadAgentsState(superApi);
+        configState.agents = agentsState.agents;
+        if (configOpen) await loadSelectedConfig(configState.agentId || agentsState.agents[0]?.id);
+      }
+    } catch (error) {
+      pageError = error.message || "读取失败";
+      if (route.page === "chat") chatState = { ...chatState, error: pageError };
+      if (route.page === "dm") dmState = { ...dmState, error: pageError };
+      if (route.page === "agents") agentsState = { ...agentsState, error: pageError };
+      if (route.page === "tasks") taskUi.error = pageError;
+    }
+    render();
+  }
+
+  async function loadSelectedConfig(agentId) {
+    if (!agentId) {
+      configState = { ...configState, agentId: null, config: null, usage: null, loadedAt: null };
+      return;
+    }
+    try {
+      const config = await readFullConfig(superApi, agentId);
+      let usage = null;
+      try {
+        usage = (await callSuper("superagentUsage", agentId)).usage;
+      } catch {
+        usage = { costTotal: 0, runCount: 0 };
+      }
+      configState = {
+        ...configState,
+        agentId,
+        config,
+        usage,
+        loadedAt: config?.updatedAt ?? null,
+        error: config ? null : "尚未读取到完整模型配置。",
+        rotatedOnce: null,
+      };
+    } catch (error) {
+      configState = {
+        ...configState,
+        agentId,
+        config: null,
+        loadedAt: null,
+        error: error.message || "读取模型配置失败",
+      };
+    }
+  }
 
   function paintStatus(bar) {
     const snap = sessionState.snapshot;
@@ -165,19 +303,20 @@ export function mountMuse({
     const canAct = (action) => can(snapshot, action === "approvalDecide" ? "approve" : action);
     switch (route.page) {
       case "overview":
-        return renderOverview(overviewModel(snapshot), {
-          taskHref: (id) => museHref({ page: "tasks", taskId: id }),
-          can: canAct,
-        });
-      case "tasks":
-        return renderTasks(
-          taskListModel(snapshot, { query: "", page: 1, scope: route.scope }),
-          {
-            taskHref: (id) => museHref({ page: "tasks", taskId: id }),
-            can: canAct,
-            selected: new Map(),
-          },
+        return renderOverviewPage(
+          overviewState(snapshot, { days: overviewDays, now: clock() }, metricsState),
+          { error: pageError },
         );
+      case "tasks": {
+        const state = tasksPageState(snapshot, {
+          query: taskUi.query,
+          scope: route.scope,
+          page: taskUi.page,
+          view: taskUi.view === "project" ? "list" : taskUi.view,
+          taskId: route.taskId,
+        });
+        return renderMuseTasks(state.model, snapshot, taskUi, { error: taskUi.error });
+      }
       case "requirements":
         return renderRequirements(
           { items: { state: "unconfigured" } },
@@ -197,15 +336,26 @@ export function mountMuse({
       case "engine":
         return renderSettings(snapshot, {}, { can: canAct, draft: {}, monitoringCheck: null });
       case "chat":
-        return skeleton("群聊", "暂无协作房间。Phase 1 仅保留路由骨架，不模拟消息。");
+        return renderChatPage(chatState, snapshot, { draft: chatDraft, conflict: approvalUi.conflict }, {
+          writable: writable(),
+          approvals: collectApprovals(snapshot),
+        });
       case "dm":
-        return skeleton("私聊", "暂无私聊会话。真实空态，不填充演示对话。");
+        return renderChatPage(dmState, snapshot, { draft: chatDraft, conflict: approvalUi.conflict }, {
+          dm: true,
+          writable: writable(),
+          approvals: collectApprovals(snapshot),
+        });
       case "agents":
-        return skeleton("Agents", "尚未读取到已配对节点。当前不伪造在线百分比。");
+        return renderAgentsPage(agentsState, pairing, snapshot, {
+          demo,
+          now: clock(),
+          writable: writable(),
+        });
       default:
         return skeleton(
           museRegistry[route.page]?.title || "页面",
-          "此路由已登记。Phase 1 展示真实空态骨架，不填充演示数据。",
+          "此路由已登记。当前展示真实空态骨架，不填充演示数据。",
         );
     }
   }
@@ -222,7 +372,13 @@ export function mountMuse({
               id === "approvals" && pending
                 ? `<span class="cnt" id="apprCnt">${pending}</span>`
                 : "";
-            return `<a class="${route.page === id ? "sel" : ""}" href="${museHref({ page: id })}" data-route="${e(id)}">${icon(item.icon, 15)}<span>${e(item.title)}</span>${badge}</a>`;
+            const sub =
+              id === "chat"
+                ? renderRoomNav(chatState.rooms, chatState.room?.id)
+                : id === "dm"
+                  ? renderRoomNav(dmState.rooms, dmState.room?.id, { dm: true })
+                  : "";
+            return `<a class="${route.page === id ? "sel" : ""}" href="${museHref({ page: id })}" data-route="${e(id)}">${icon(item.icon, 15)}<span>${e(item.title)}</span>${badge}</a>${sub}`;
           })
           .join("");
         return `<h3>${e(group)}</h3>${links}`;
@@ -244,10 +400,17 @@ export function mountMuse({
       route.page === "approvals"
         ? approvalItems.find((item) => item.id === approvalUi.selectedId)
         : null;
-    const inspector =
-      inspectorOpen && snapshot
-        ? `<aside class="muse-inspector" aria-label="检查器">${renderInspector(selected, inspectorTab, snapshot)}</aside>`
-        : "";
+    let inspector = "";
+    if (inspectorOpen && snapshot) {
+      if (route.page === "tasks") {
+        const row = route.taskId
+          ? tasksPageState(snapshot, { taskId: route.taskId, query: taskUi.query, scope: route.scope }).selectedRow
+          : null;
+        inspector = `<aside class="muse-inspector" aria-label="检查器">${renderTaskInspector(row, inspectorTab, snapshot)}</aside>`;
+      } else {
+        inspector = `<aside class="muse-inspector" aria-label="检查器">${renderInspector(selected, inspectorTab, snapshot)}</aside>`;
+      }
+    }
     return `<div class="muse-app ${collapsed ? "is-collapsed" : ""} ${navOpen ? "nav-open" : ""}" style="--side-w:${sideWidth}px">
       <aside class="muse-sidebar" aria-label="主导航">
         <a class="muse-brand" href="#overview"><span class="mark">≋</span><span>heal.</span></a>
@@ -284,7 +447,11 @@ export function mountMuse({
     </div>
     ${paletteOpen ? renderPalette() : ""}
     ${configOpen ? renderConfig(snapshot) : ""}
-    ${modal ? renderApprovalModal(modal.item, modal, busy) : ""}`;
+    ${modal ? renderApprovalModal(modal.item, modal, busy) : ""}
+    ${taskUi.createOpen && snapshot ? renderCreateTaskDialog(snapshot, taskUi.createDraft, !can(snapshot, "trigger") || busy) : ""}
+    ${taskUi.bulkType ? renderBulkDialog(taskUi.bulkType, taskUi.selected.size, busy) : ""}
+    ${revokeTarget ? renderRevokeDialog(revokeTarget) : ""}
+    ${rotateOpen ? renderRotateDialog() : ""}`;
   }
 
   function renderPalette() {
@@ -300,13 +467,9 @@ export function mountMuse({
   }
 
   function renderConfig(snapshot) {
-    return `<aside class="muse-drawer" role="dialog" aria-label="全局配置">
-      <h2>全局配置</h2>
-      <p>监控配置请到 <a href="#metrics">指标</a>，路由规则请到 <a href="#engine">引擎</a>。</p>
-      ${snapshot ? renderConnectionSources(snapshot, sessionState.status) : "<p>登录后显示连接状态。</p>"}
-      <p class="v-muted">交付写操作将在 Phase 4 对 dev / sit / prod 开放，且每次都需要二次确认。当前仅保留路由骨架。</p>
-      <div class="acts"><button class="muse-btn" data-action="config-close">关闭</button>${snapshot ? `<button class="muse-btn" data-action="logout">退出登录</button>` : ""}</div>
-    </aside>`;
+    return renderConfigDrawer(snapshot, configState, {
+      connections: snapshot ? renderConnectionSources(snapshot, sessionState.status) : "<p>登录后显示连接状态。</p>",
+    });
   }
 
   function render() {
@@ -323,12 +486,15 @@ export function mountMuse({
     }
     const active = doc.activeElement;
     const keepPalette = paletteOpen && active?.id === "muse-palette-q";
-    const caret = keepPalette ? active.selectionStart : null;
+    const keepQuery = active?.id === "v20-task-query";
+    const keepChat = active?.id === "v20-chat-input";
+    const caret = keepPalette || keepQuery || keepChat ? active.selectionStart : null;
     root.innerHTML = renderShell(content);
     const bar = root.querySelector("[data-sse-status]");
     if (bar) paintStatus(bar);
-    if (keepPalette) {
-      const input = doc.getElementById("muse-palette-q");
+    const restoreId = keepPalette ? "muse-palette-q" : keepQuery ? "v20-task-query" : keepChat ? "v20-chat-input" : null;
+    if (restoreId) {
+      const input = doc.getElementById?.(restoreId);
       input?.focus();
       if (caret != null) input?.setSelectionRange?.(caret, caret);
     }
@@ -338,6 +504,11 @@ export function mountMuse({
     route = next;
     openTab(next.page);
     if (next.openConfig) configOpen = true;
+    if (next.page === "overview") overviewDays = next.days || 7;
+    if (next.page === "tasks") {
+      taskUi.page = next.pageNo || 1;
+      taskUi.view = next.view || "list";
+    }
     if (next.page === "approvals") {
       const items = collectApprovals(sessionState.snapshot);
       approvalUi.selectedId =
@@ -349,6 +520,7 @@ export function mountMuse({
     }
     if (writeHash) host.location.hash = museHref(next);
     render();
+    if (sessionState.snapshot) void loadRouteData();
   }
 
   async function submitApproval() {
@@ -401,6 +573,24 @@ export function mountMuse({
     }
   }
 
+  async function mutateTask(action, { id, body, key }) {
+    const requestId = writeLock.begin(key);
+    if (!requestId) return;
+    busy = true;
+    render();
+    try {
+      await api.mutateExisting(action, { id, body: { ...body, requestId } });
+      writeLock.succeed();
+      await session.refresh();
+    } catch (error) {
+      writeLock.failKeep();
+      taskUi.error = error.message || "任务写操作失败";
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
   async function click(event) {
     const actionEl = event.target.closest?.("[data-action]");
     if (!actionEl) return;
@@ -408,7 +598,10 @@ export function mountMuse({
     if (actionEl.disabled) return;
     if (name === "refresh" || name === "approval-refresh") {
       approvalUi.conflict = null;
-      return session.refresh();
+      taskUi.error = null;
+      pageError = null;
+      await session.refresh();
+      return loadRouteData();
     }
     if (name === "logout") return session.logout();
     if (name === "theme") {
@@ -438,10 +631,12 @@ export function mountMuse({
     }
     if (name === "config-open") {
       configOpen = true;
-      return render();
+      render();
+      return loadRouteData();
     }
     if (name === "config-close") {
       configOpen = false;
+      configState.rotatedOnce = null;
       return render();
     }
     if (name === "tab-switch")
@@ -504,17 +699,259 @@ export function mountMuse({
       return render();
     }
     if (name === "approval-confirm") return submitApproval();
+    if (name === "overview-period") {
+      overviewDays = Number(actionEl.dataset.days) || 7;
+      return setRoute({ ...route, page: "overview", days: overviewDays });
+    }
+    if (name === "task-view") {
+      taskUi.view = actionEl.dataset.view;
+      return setRoute({ ...route, view: taskUi.view, pageNo: taskUi.page });
+    }
+    if (name === "task-scope") {
+      taskUi.page = 1;
+      return setRoute({ ...route, scope: actionEl.dataset.scope, pageNo: 1, view: taskUi.view });
+    }
+    if (name === "task-page") {
+      taskUi.page = Number(actionEl.dataset.page) || 1;
+      return setRoute({ ...route, pageNo: taskUi.page, view: taskUi.view });
+    }
+    if (name === "task-reset") {
+      taskUi.query = "";
+      taskUi.page = 1;
+      return setRoute({ ...route, scope: "all", pageNo: 1, view: taskUi.view });
+    }
+    if (name === "task-open") {
+      inspectorOpen = true;
+      inspectorTab = 0;
+      return setRoute({ ...route, taskId: actionEl.dataset.id, view: taskUi.view, pageNo: taskUi.page });
+    }
+    if (name === "task-select") {
+      const id = actionEl.dataset.id;
+      const item = sessionState.snapshot?.tasks.find((row) => row.task.id === id);
+      if (!item) return;
+      if (taskUi.selected.has(id)) taskUi.selected.delete(id);
+      else if (taskUi.selected.size < 100) taskUi.selected.set(id, item.revision);
+      return render();
+    }
+    if (name === "task-select-page") {
+      const model = tasksPageState(sessionState.snapshot, {
+        query: taskUi.query,
+        scope: route.scope,
+        page: taskUi.page,
+      }).model;
+      for (const row of model.items) {
+        if (taskUi.selected.size >= 100) break;
+        taskUi.selected.set(row.id, row.revision);
+      }
+      return render();
+    }
+    if (name === "task-clear-selection") {
+      taskUi.selected = new Map();
+      return render();
+    }
+    if (name === "task-create-open") {
+      taskUi.createOpen = true;
+      return render();
+    }
+    if (name === "task-create-close") {
+      taskUi.createOpen = false;
+      return render();
+    }
+    if (name === "task-bulk-open") {
+      taskUi.bulkType = actionEl.dataset.type;
+      return render();
+    }
+    if (name === "task-bulk-close") {
+      taskUi.bulkType = null;
+      return render();
+    }
+    if (name === "task-bulk-confirm") {
+      const type = taskUi.bulkType;
+      const items = [...taskUi.selected.entries()].map(([id, revision]) => ({ id, revision }));
+      taskUi.bulkType = null;
+      return mutateTask("taskBulk", {
+        key: `bulk:${type}:${items.map((item) => item.id).join(",")}`,
+        body: { type, items },
+      });
+    }
+    if (name === "task-cancel" || name === "task-retry" || name === "task-verify" || name === "task-reconcile") {
+      const item = sessionState.snapshot?.tasks.find((row) => row.task.id === actionEl.dataset.id);
+      if (!item) return;
+      if (name === "task-retry" && retryBlocked(item)) {
+        taskUi.error = "该任务须先完成核对，不能直接重试。";
+        return render();
+      }
+      const action = {
+        "task-cancel": "taskCancel",
+        "task-retry": "taskRetry",
+        "task-verify": "taskVerify",
+        "task-reconcile": "taskReconcile",
+      }[name];
+      const body =
+        name === "task-reconcile"
+          ? { expectedRevision: item.revision, outcome: "no-changes", note: "已在检查器确认外部结果" }
+          : { expectedRevision: item.revision };
+      return mutateTask(action, {
+        id: item.task.id,
+        key: `${action}:${item.task.id}:${item.revision}`,
+        body,
+      });
+    }
+    if (name === "task-export") {
+      const rows = tasksPageState(sessionState.snapshot, {
+        query: taskUi.query,
+        scope: route.scope,
+        page: 1,
+        pageSize: 100,
+      }).model.all;
+      const blob = JSON.stringify(exportSummary(rows), null, 2);
+      taskUi.error = null;
+      root.dataset.export = blob;
+      return render();
+    }
+    if (name === "room-create" || name === "dm-create") {
+      if (!writable()) return;
+      const agents = agentsState.agents.length
+        ? agentsState.agents
+        : (await loadAgentsState(superApi).catch(() => ({ agents: [] }))).agents;
+      const body =
+        name === "dm-create"
+          ? { type: "dm", name: "私聊", memberAgentIds: agents[0] ? [agents[0].id] : [] }
+          : { type: "project", name: "协作房间" };
+      if (name === "dm-create" && !agents[0]) {
+        pageError = "创建私聊前需要至少一台已配对 Agent。";
+        return render();
+      }
+      await callSuper("superagentCreateRoom", body);
+      return loadRouteData();
+    }
+    if (name === "pair-generate") {
+      if (!writable()) return;
+      const created = await callSuper("superagentPairingCode", {});
+      pairing = {
+        step: 2,
+        code: created.pairingCode,
+        expiresAt: created.expiresAt,
+        copied: false,
+      };
+      return render();
+    }
+    if (name === "pair-copy") {
+      pairing = { ...pairing, copied: true, step: 3 };
+      try {
+        await host.navigator?.clipboard?.writeText?.(`heal-agent pair --code ${pairing.code}`);
+      } catch {
+        /* Clipboard is optional. */
+      }
+      pairing.step = 4;
+      return render();
+    }
+    if (name === "runtime-revoke-ask") {
+      revokeTarget = actionEl.dataset.id;
+      return render();
+    }
+    if (name === "runtime-revoke-cancel") {
+      revokeTarget = null;
+      return render();
+    }
+    if (name === "runtime-revoke-confirm") {
+      const id = revokeTarget;
+      revokeTarget = null;
+      await callSuper("superagentRevokeRuntime", id);
+      return loadRouteData();
+    }
+    if (name === "key-rotate-ask") {
+      rotateOpen = true;
+      return render();
+    }
+    if (name === "key-rotate-cancel") {
+      rotateOpen = false;
+      return render();
+    }
+    if (name === "key-rotate-confirm") {
+      rotateOpen = false;
+      if (!writable() || !configState.agentId) return;
+      const apiKey = configState.pendingKey;
+      if (!apiKey) {
+        configState.error = "请先填写新 Key，再确认轮换。";
+        return render();
+      }
+      await callSuper("superagentRotateKey", configState.agentId, { apiKey });
+      configState.pendingKey = "";
+      configState.rotatedOnce = apiKey;
+      render();
+      configState.rotatedOnce = apiKey;
+      return;
+    }
   }
 
   async function submit(event) {
     const form = event.target;
-    if (form.id !== "v20-login-form") return;
-    event.preventDefault();
-    const input = form.elements.namedItem("token");
-    const token = input.value;
-    input.value = "";
-    form.reset();
-    await session.login(token);
+    if (form.id === "v20-login-form") {
+      event.preventDefault();
+      const input = form.elements.namedItem("token");
+      const token = input.value;
+      input.value = "";
+      form.reset();
+      await session.login(token);
+      return;
+    }
+    if (form.id === "v20-task-create") {
+      event.preventDefault();
+      const values = formValues(form, ["title", "type", "priority", "branch", "description"]);
+      taskUi.createOpen = false;
+      return mutateTask("taskCreate", {
+        key: `create:${values.title}:${values.type}`,
+        body: {
+          title: values.title,
+          type: values.type,
+          priority: values.priority,
+          branch: values.branch,
+          description: values.description || values.title,
+        },
+      });
+    }
+    if (form.id === "v20-chat-form") {
+      event.preventDefault();
+      const text = String(form.elements?.namedItem?.("text")?.value || chatDraft || "").trim();
+      const room = (route.page === "dm" ? dmState : chatState).room;
+      if (!text || !room || !writable()) return;
+      await callSuper("superagentPostMessage", room.id, { text });
+      chatDraft = "";
+      await loadRouteData();
+      const state = route.page === "dm" ? dmState : chatState;
+      if (!state.messages.some((msg) => msg.sender && msg.sender !== "system" && msg.text !== text)) {
+        /* waiting banner is derived after reload */
+      }
+      return;
+    }
+    if (form.id === "v20-config-form") {
+      event.preventDefault();
+      if (!writable()) {
+        configState.error = "当前快照只读，保存与轮换已禁用。";
+        return render();
+      }
+      const values = formValues(form, ["budgetPerRun", "budgetDaily", "apiKey"]);
+      if (values.apiKey) configState.pendingKey = values.apiKey;
+      try {
+        const fresh = await readFullConfig(superApi, configState.agentId);
+        await saveMergedConfig(
+          superApi,
+          configState.agentId,
+          fresh,
+          {
+            budgetPerRun: values.budgetPerRun === "" ? null : Number(values.budgetPerRun),
+            budgetDaily: values.budgetDaily === "" ? null : Number(values.budgetDaily),
+          },
+          configState.loadedAt,
+        );
+        configState.pendingKey = "";
+        await loadSelectedConfig(configState.agentId);
+      } catch (error) {
+        configState.error = error.message;
+      }
+      return render();
+    }
   }
 
   function input(event) {
@@ -524,6 +961,17 @@ export function mountMuse({
     }
     if (event.target.matches?.("[data-approval-comment]") && modal)
       modal.comment = event.target.value.slice(0, 500);
+    if (event.target.id === "v20-task-query") {
+      taskUi.query = event.target.value.slice(0, 200);
+      taskUi.page = 1;
+      render();
+    }
+    if (event.target.id === "v20-chat-input") chatDraft = event.target.value.slice(0, 4000);
+    if (event.target.name === "apiKey") configState.pendingKey = event.target.value;
+    if (event.target.name === "agentId") {
+      configState.agentId = event.target.value;
+      void loadSelectedConfig(event.target.value).then(render);
+    }
   }
 
   function keydown(event) {
@@ -543,6 +991,10 @@ export function mountMuse({
       paletteOpen = false;
       modal = null;
       configOpen = false;
+      taskUi.createOpen = false;
+      taskUi.bulkType = null;
+      revokeTarget = null;
+      rotateOpen = false;
       render();
     }
   }

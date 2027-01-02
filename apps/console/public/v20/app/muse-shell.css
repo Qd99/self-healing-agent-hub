@@ -140,6 +140,7 @@ a { color: var(--acc); text-decoration: none; }
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
+  min-height: 0;
   background: var(--panel);
 }
 .muse-topbar {
@@ -200,6 +201,7 @@ a { color: var(--acc); text-decoration: none; }
 .muse-body.no-inspector { grid-template-columns: minmax(0, 1fr); }
 .muse-page {
   overflow: auto;
+  min-height: 0;
   padding: 24px 32px 44px;
 }
 .muse-page h1 { margin: 0 0 6px; font-size: 18px; }
@@ -276,7 +278,7 @@ a { color: var(--acc); text-decoration: none; }
   .muse-app,
   .muse-app.is-collapsed {
     grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr) auto;
     height: 100dvh;
     min-height: 100dvh;
   }
@@ -291,15 +293,19 @@ a { color: var(--acc); text-decoration: none; }
   }
   .muse-body { grid-template-columns: 1fr; min-height: 0; }
   .muse-inspector { display: none; }
-  .muse-page { padding: 16px 16px 32px; }
+  .muse-page { padding: 16px 16px 32px; overflow: auto; }
+  .muse-app { overflow: hidden; }
   .muse-status {
     height: auto;
     min-height: 28px;
-    gap: 6px 10px;
-    padding: 4px 10px 6px;
+    gap: 1px 10px;
+    padding: 3px 10px 4px;
+    line-height: 1.2;
     font-size: 11px;
     white-space: normal;
     flex-wrap: wrap;
+    align-items: flex-start;
+    align-content: flex-start;
     overflow: visible;
   }
   .muse-topbar .muse-topbtn[data-action="nav-toggle"] { display: inline-flex; }

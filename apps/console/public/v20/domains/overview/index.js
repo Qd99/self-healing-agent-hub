@@ -1,5 +1,8 @@
 import { e, formatTime } from "../../shared/view.js";
 import { projectScope } from "../../shared/project-scope.js";
+export { overviewPageModel } from "./model.js";
+export { overviewState } from "./controller.js";
+export { renderOverviewPage } from "./views.js";
 
 // Count identifiable tasks bound to this project, not same-repository history.
 // Duplicate IDs within this scope do not yield an unambiguous task.

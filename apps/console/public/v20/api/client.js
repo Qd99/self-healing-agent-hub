@@ -45,6 +45,11 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         }
         return;
       }
+      if (
+        typeof path === "string" &&
+        path.startsWith("/api/healing/superagent/")
+      )
+        return;
       const id = Object.keys(operations).find(
         (key) =>
           operations[key].method === method && operations[key].path === path,
@@ -185,6 +190,20 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         csrfAvailable = true;
         return projection(result.snapshot);
       });
+    },
+    async superagent(method, ...args) {
+      if (typeof legacy[method] !== "function" || !method.startsWith("superagent"))
+        throw failure("INVALID_ACTION", "不支持的协作接口。");
+      assertIdle();
+      if (!activeScope) throw failure("AUTH_REQUIRED", "请先连接管理服务。");
+      const write = !["superagentRooms", "superagentMessages", "superagentAgents", "superagentRuns", "superagentEvents", "superagentModelConfig", "superagentUsage"].includes(method);
+      if (write && !csrfAvailable)
+        throw failure("CSRF_REQUIRED", "请先连接管理服务，再执行此操作。");
+      const started = generation;
+      const value = await legacy[method](...args);
+      if (started !== generation)
+        throw failure("STALE_RESPONSE", "已忽略上一次会话的协作结果。");
+      return value;
     },
     logout({ currentSession = false } = {}) {
       return withAuthentication(async () => {
