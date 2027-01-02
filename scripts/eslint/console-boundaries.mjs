@@ -34,7 +34,8 @@ export default {
         const old = relativePath(publicDir, target);
         const allowed =
           (own === "api/client.js" && old === "api-client.js") ||
-          (own === "shared/view.js" && ["model.js", "icons.js"].includes(old));
+          (own === "shared/view.js" && ["model.js", "icons.js"].includes(old)) ||
+          (own === "shared/markdown.js" && old === "vendor/marked-18.4.0.js");
         if (!allowed) report(node, value);
         return;
       }

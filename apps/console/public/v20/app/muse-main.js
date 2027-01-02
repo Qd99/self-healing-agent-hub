@@ -78,6 +78,19 @@ import {
   activityMuseModel,
   renderActivityPage,
 } from "../domains/activity/index.js";
+import { loadTests, renderTestsPage, triggerEval } from "../domains/tests/index.js";
+import {
+  loadDelivery,
+  mutateDelivery,
+  renderDeliveryConfirm,
+  renderDeliveryPage,
+} from "../domains/delivery/index.js";
+import {
+  loadKnowledge,
+  renderKnowledgeMusePage,
+  saveKnowledgeDoc,
+} from "../domains/knowledge/index.js";
+import { loadRadar, registerRadar, renderRadarPageMuse } from "../domains/radar/index.js";
 import {
   isMuseLegacyHash,
   museGroups,
@@ -215,6 +228,11 @@ export function mountMuse({
   let jenkinsUi = { buildNumber: "" };
   let activityUi = { query: "", page: 1, pageSize: 15, exportText: "" };
   const jenkinsLock = createRequestLock();
+  const deliveryLock = createRequestLock();
+  let phase4 = { tests: {}, delivery: {}, knowledge: {}, radar: {} };
+  let testsUi = { tab: "runs" };
+  let deliveryUi = { confirm: null };
+  let knowledgeUi = { query: "", selectedId: null, editing: false };
 
   const persistTabs = () => writePref(host, TAB_KEY, JSON.stringify(tabs));
   const openTab = (page) => {
@@ -325,6 +343,33 @@ export function mountMuse({
             { readExisting: (...args) => api.readExisting(...args) },
             sessionState.snapshot,
           );
+        if (route.page === "tests")
+          phase4.tests = await loadTests(
+            {
+              hub: (...args) => api.hub(...args),
+              readExisting: (...args) => api.readExisting(...args),
+            },
+            sessionState.snapshot,
+            route,
+          );
+        if (route.page === "delivery")
+          phase4.delivery = await loadDelivery({
+            hub: (...args) => api.hub(...args),
+            readExisting: (...args) => api.readExisting(...args),
+          });
+        if (route.page === "knowledge")
+          phase4.knowledge = await loadKnowledge(
+            {
+              hub: (...args) => api.hub(...args),
+              readExisting: (...args) => api.readExisting(...args),
+            },
+            knowledgeUi,
+          );
+        if (route.page === "radar")
+          phase4.radar = await loadRadar({
+            hub: (...args) => api.hub(...args),
+            readExisting: (...args) => api.readExisting(...args),
+          });
       }
     } catch (error) {
       pageError = error.message || "读取失败";
@@ -430,6 +475,14 @@ export function mountMuse({
         return renderJenkinsPage(snapshot, phase3.jenkins, jenkinsUi);
       case "activity":
         return renderActivityPage(snapshot, activityUi, sse);
+      case "tests":
+        return renderTestsPage(snapshot, phase4.tests, { ...testsUi, record: route.record });
+      case "delivery":
+        return renderDeliveryPage(snapshot, phase4.delivery);
+      case "knowledge":
+        return renderKnowledgeMusePage(snapshot, phase4.knowledge, knowledgeUi);
+      case "radar":
+        return renderRadarPageMuse(snapshot, phase4.radar);
       case "chat":
         return renderChatPage(chatState, snapshot, { draft: chatDraft, conflict: approvalUi.conflict }, {
           writable: writable(),
@@ -546,7 +599,8 @@ export function mountMuse({
     ${taskUi.createOpen && snapshot ? renderCreateTaskDialog(snapshot, taskUi.createDraft, !can(snapshot, "trigger") || busy) : ""}
     ${taskUi.bulkType ? renderBulkDialog(taskUi.bulkType, taskUi.selected.size, busy) : ""}
     ${revokeTarget ? renderRevokeDialog(revokeTarget) : ""}
-    ${rotateOpen ? renderRotateDialog() : ""}`;
+    ${rotateOpen ? renderRotateDialog() : ""}
+    ${deliveryUi.confirm ? renderDeliveryConfirm(deliveryUi.confirm, busy) : ""}`;
   }
 
   function renderPalette() {
@@ -1093,6 +1147,83 @@ export function mountMuse({
       }
       return;
     }
+    if (name === "tests-tab") {
+      testsUi.tab = actionEl.dataset.tab;
+      return render();
+    }
+    if (name === "eval-run") {
+      if (!writable()) return;
+      const requestId = deliveryLock.begin("eval-run");
+      if (!requestId) return;
+      try {
+        await triggerEval({ hub: (...args) => api.hub(...args) }, { requestId, datasetId: "behavior-regression" });
+        deliveryLock.succeed("eval-run");
+        await loadRouteData();
+      } catch (error) {
+        deliveryLock.failKeep("eval-run");
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (name === "delivery-ask") {
+      if (!writable()) return;
+      const environment = actionEl.dataset.env;
+      const action = actionEl.dataset.op;
+      deliveryUi.confirm = {
+        environment,
+        action,
+        version: phase4.delivery?.deploy?.environments?.find((row) => row.id === environment)?.version || "未指定版本",
+        impact: `${environment} · ${action}`,
+      };
+      return render();
+    }
+    if (name === "delivery-cancel") {
+      if (event.target.closest?.(".muse-modal") && event.target.dataset.action !== "delivery-cancel") return;
+      deliveryUi.confirm = null;
+      return render();
+    }
+    if (name === "delivery-confirm") {
+      const pending = deliveryUi.confirm;
+      if (!pending || busy || !writable()) return;
+      const key = `deploy:${pending.environment}:${pending.action}`;
+      const requestId = deliveryLock.begin(key);
+      if (!requestId) return;
+      busy = true;
+      render();
+      try {
+        await mutateDelivery(
+          { hub: (...args) => api.hub(...args) },
+          pending.action === "unfreeze" ? "freeze" : pending.action,
+          {
+            requestId,
+            environment: pending.environment,
+            action: pending.action,
+            version: pending.version,
+            impact: pending.impact,
+          },
+        );
+        deliveryLock.succeed(key);
+        deliveryUi.confirm = null;
+        await loadRouteData();
+      } catch (error) {
+        deliveryLock.failKeep(key);
+        pageError = error.message;
+      } finally {
+        busy = false;
+        render();
+      }
+      return;
+    }
+    if (name === "knowledge-create") {
+      knowledgeUi.editing = true;
+      return render();
+    }
+    if (name === "knowledge-open") {
+      knowledgeUi.selectedId = actionEl.dataset.id;
+      inspectorOpen = true;
+      return render();
+    }
   }
 
   async function submit(event) {
@@ -1255,6 +1386,54 @@ export function mountMuse({
       }
       return;
     }
+    if (form.id === "v20-knowledge-search") {
+      event.preventDefault();
+      knowledgeUi.query = form.elements?.namedItem?.("query")?.value || "";
+      return loadRouteData();
+    }
+    if (form.id === "v20-knowledge-form") {
+      event.preventDefault();
+      if (!writable()) return;
+      const requestId = deliveryLock.begin("knowledge-save");
+      if (!requestId) return;
+      try {
+        await saveKnowledgeDoc(
+          { hub: (...args) => api.hub(...args) },
+          {
+            requestId,
+            title: form.elements?.namedItem?.("title")?.value,
+            body: form.elements?.namedItem?.("body")?.value,
+            source: form.elements?.namedItem?.("source")?.value,
+          },
+        );
+        deliveryLock.succeed("knowledge-save");
+        knowledgeUi.editing = false;
+        await loadRouteData();
+      } catch (error) {
+        deliveryLock.failKeep("knowledge-save");
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (form.id === "v20-radar-register") {
+      event.preventDefault();
+      if (!writable()) return;
+      try {
+        await registerRadar(
+          { hub: (...args) => api.hub(...args) },
+          {
+            sourceUrl: form.elements?.namedItem?.("sourceUrl")?.value,
+            reason: form.elements?.namedItem?.("reason")?.value,
+          },
+        );
+        await loadRouteData();
+      } catch (error) {
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
     if (form.id === "v20-activity-filter") {
       event.preventDefault();
       activityUi.query = form.elements?.namedItem?.("query")?.value || "";
@@ -1332,6 +1511,7 @@ export function mountMuse({
       taskUi.bulkType = null;
       revokeTarget = null;
       rotateOpen = false;
+      deliveryUi.confirm = null;
       render();
     }
   }

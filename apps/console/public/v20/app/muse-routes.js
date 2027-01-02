@@ -72,6 +72,18 @@ export function parseMuseRoute(hash = "") {
         ? params.get("day")
         : null,
     record: params.get("record")?.slice(0, 180) || undefined,
+    governancePage:
+      selected === "tests" && params.get("record") === "unattended"
+        ? Math.max(1, Number(params.get("page")) || 1)
+        : undefined,
+    batchId:
+      selected === "tests" && params.get("record") === "unattended"
+        ? params.get("batchId") || undefined
+        : undefined,
+    revision:
+      selected === "tests" && params.get("record") === "unattended" && params.get("revision")
+        ? Number(params.get("revision"))
+        : undefined,
     approvalId: selected === "approvals" ? params.get("id") : null,
     openConfig: Boolean(alias?.openConfig),
     openMonitor: Boolean(alias?.openMonitor),
@@ -91,6 +103,9 @@ export function museHref({
   days,
   roomId,
   day,
+  governancePage,
+  batchId,
+  revision,
 } = {}) {
   const target = Object.hasOwn(museRegistry, page) ? page : "overview";
   const params = new URLSearchParams();
@@ -103,6 +118,11 @@ export function museHref({
   if ((target === "chat" || target === "dm") && roomId) params.set("room", roomId);
   if (target === "tasks" && day) params.set("day", day);
   if (record) params.set("record", record);
+  if (target === "tests" && record === "unattended") {
+    if (governancePage && governancePage !== 1) params.set("page", String(governancePage));
+    if (batchId) params.set("batchId", batchId);
+    if (revision) params.set("revision", String(revision));
+  }
   if (target === "approvals" && approvalId) params.set("id", approvalId);
   return `#${target}${params.size ? `?${params}` : ""}`;
 }

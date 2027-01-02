@@ -56,6 +56,7 @@ export const HUB_LAYERS = Object.freeze({
   "apps/healing-hub/src/superagent-model.mjs": 1,
   "apps/healing-hub/src/superagent-service.mjs": 2,
   "apps/healing-hub/src/phase3-ops.mjs": 2,
+  "apps/healing-hub/src/phase4-ops.mjs": 2,
   "apps/healing-hub/src/worker-protocol.mjs": 2,
   "apps/healing-hub/src/repair-policy.mjs": 2,
   "apps/healing-hub/src/repair-scope.mjs": 2,

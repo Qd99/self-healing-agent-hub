@@ -161,11 +161,15 @@ test("the keyboard-scrollable reader keeps its key on refresh but changes it for
 });
 
 test("both classic entries load the same requirements stylesheet", async () => {
-  for (const page of ["index.html", "console-v20.html"]) {
-    const html = await readFile(
-      new URL(`../apps/console/public/${page}`, import.meta.url),
-      "utf8",
-    );
-    assert.match(html, /href="\.\/workbench-requirements\.css"/);
-  }
+  const html = await readFile(
+    new URL("../apps/console/public/index.html", import.meta.url),
+    "utf8",
+  );
+  assert.match(html, /name="console-default-mode" content="live"/);
+  assert.match(html, /v20\/app\/muse-main\.js/);
+  const legacy = await readFile(
+    new URL("../apps/console/public/console-v20.html", import.meta.url),
+    "utf8",
+  );
+  assert.match(legacy, /href="\.\/workbench-requirements\.css"/);
 });

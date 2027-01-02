@@ -3,30 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <meta
-      name="description"
-      content="Heal SuperAgent 工作台：真实任务、审批与协作入口。"
-    />
     <meta name="console-default-mode" content="live" />
     <title>heal — Hub SuperAgent</title>
-    <link rel="stylesheet" href="./shared/muse-tokens.css" />
-    <link rel="stylesheet" href="./app/muse-shell.css" />
-    <link rel="stylesheet" href="./app/overlays.css" />
-    <link rel="stylesheet" href="./domains/approvals/approvals.css" />
-    <link rel="stylesheet" href="./domains/chat/chat.css" />
-    <link rel="stylesheet" href="./app/phase3.css" />
-    <link rel="stylesheet" href="./app/shell.css" />
-    <link rel="stylesheet" href="./domains/delivery/canvas.css" />
-    <script type="module" src="./app/muse-main.js"></script>
+    <script>
+      (function () {
+        var dest = new URL("../", location.href);
+        dest.search = location.search;
+        dest.hash = location.hash;
+        location.replace(dest.pathname + dest.search + dest.hash);
+      })();
+    </script>
   </head>
   <body>
-    <div id="v20-app"></div>
-    <dialog
-      id="v20-task-detail"
-      class="v-task-dialog"
-      aria-labelledby="task-detail-title"
-    ></dialog>
-    <noscript>请启用 JavaScript 以使用工作台。</noscript>
+    <p>正在进入唯一工作台入口…</p>
+    <noscript><a href="../">打开工作台</a></noscript>
   </body>
 </html>

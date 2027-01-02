@@ -7,6 +7,7 @@ import { parseRequirementRejection } from "./workbench-records.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createSuperagentService } from "./superagent-service.mjs";
 import { aggregateAiMetrics, createPhase3Ops } from "./phase3-ops.mjs";
+import { createPhase4Ops } from "./phase4-ops.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
@@ -129,6 +130,7 @@ export function createConsoleServer({
   });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
   const phase3 = createPhase3Ops({ dataDir: storageRoot, clock });
+  const phase4 = createPhase4Ops({ dataDir: storageRoot, clock });
   const collaboration = new Map();
   const streams = new Set();
   const masterKey = readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY");
@@ -373,7 +375,7 @@ export function createConsoleServer({
       }
       return true;
     }
-      const spans = /^\/advanced\/trace\/([a-f0-9]{16,32})\/spans$/.exec(route);
+    const spans = /^\/advanced\/trace\/([a-f0-9]{16,32})\/spans$/.exec(route);
     if (spans) {
       requireMethod(request, "GET");
       request.resume();
@@ -399,6 +401,65 @@ export function createConsoleServer({
         source: items.length ? "otlp" : "none",
         configured: true,
       });
+      return true;
+    }
+    return false;
+  }
+  async function handlePhase4(route, request, response, identity) {
+    const write = async () => {
+      auth.assertWrite(request, identity);
+      const snapshot = await service.snapshot();
+      if (snapshot.storage?.status === "read-only")
+        throw new ConsoleError(503, "STORE_READ_ONLY", "主存储只读，暂停新的写入。");
+      return snapshot;
+    };
+    if (route === "/evals" || route === "/evals/datasets") {
+      requireMethod(request, "GET");
+      request.resume();
+      json(response, 200, await phase4.readEvals());
+      return true;
+    }
+    if (route === "/evals/runs") {
+      requireMethod(request, "POST");
+      await write();
+      json(response, 201, await phase4.createEvalRun(await readBody(request), identity.actor));
+      return true;
+    }
+    if (route === "/deploy/environments") {
+      requireMethod(request, "GET");
+      request.resume();
+      json(response, 200, await phase4.readDeploy({ configured: false, note: "Argo CD 观测走既有 /workbench/delivery-environment。" }));
+      return true;
+    }
+    if (route === "/deploy/releases" || route === "/deploy/freeze" || route === "/deploy/rollback") {
+      requireMethod(request, "POST");
+      await write();
+      const body = await readBody(request);
+      const action = body.action || (route.endsWith("releases") ? "release" : route.endsWith("freeze") ? "freeze" : "rollback");
+      json(response, 200, await phase4.mutateDeploy(action, body, identity.actor));
+      return true;
+    }
+    if (route === "/knowledge/docs") {
+      if (request.method === "POST") {
+        await write();
+        json(response, 201, await phase4.saveKnowledge(await readBody(request), identity.actor));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await phase4.listKnowledge({ query: params.get("q") || "", page: Number(params.get("page") || 1) }));
+      }
+      return true;
+    }
+    if (route === "/topology/services") {
+      if (request.method === "POST") {
+        await write();
+        json(response, 200, await phase4.registerTopology(await readBody(request)));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await phase4.readTopology());
+      }
       return true;
     }
     return false;
@@ -455,9 +516,17 @@ export function createConsoleServer({
           response.end();
           return;
         }
-        if (revision && ["/", "/index.html", "/console-v20.html"].includes(path))
+        if (path === "/console-v20.html") {
+          requireMethod(request, ["GET", "HEAD"]);
+          const query = new URL(request.url, "http://localhost").searchParams.toString();
+          response.writeHead(307, { Location: `/${query ? `?${query}` : ""}`, "Cache-Control": "no-store" });
+          response.end();
+          return;
+        }
+        if (revision && ["/", "/index.html"].includes(path))
           response.setHeader("Server-Timing", `heal-ui;desc="${revision}"`);
-        await staticFile(request, response, assetRoot, path === "/v20/" ? "/v20/index.html" : path, canonicalStorage);
+        const assetPath = path === "/" ? "/index.html" : path === "/v20/" ? "/v20/index.html" : path;
+        await staticFile(request, response, assetRoot, assetPath, canonicalStorage);
         return;
       }
       if (!path.startsWith(API_PREFIX + "/"))
@@ -757,6 +826,7 @@ export function createConsoleServer({
         return;
       }
       if (await handlePhase3(route, request, response, identity)) return;
+      if (await handlePhase4(route, request, response, identity)) return;
       if(await advancedRoutes.manager(route,request,response,identity))return;
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);
@@ -1062,7 +1132,7 @@ export function createConsoleServer({
   server.on("listening", () => service.reportObservation.start(assertSafeStorage));
   server.on("close", () => {
     clearInterval(sampleTimer);
-    void Promise.all([closeService(), issueDrafts.close(), closeCollaboration(), phase3.close()]).catch(() => {});
+    void Promise.all([closeService(), issueDrafts.close(), closeCollaboration(), phase3.close(), phase4.close()]).catch(() => {});
   });
   server.shutdown = () =>
     (shutdownPromise ||= (async () => {
@@ -1073,7 +1143,7 @@ export function createConsoleServer({
           server.closeIdleConnections?.();
         });
       }
-      await Promise.all([closeService(), issueDrafts.close(), closeCollaboration(), phase3.close()]);
+      await Promise.all([closeService(), issueDrafts.close(), closeCollaboration(), phase3.close(), phase4.close()]);
     })());
   return server;
 }

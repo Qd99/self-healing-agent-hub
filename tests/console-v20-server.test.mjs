@@ -44,7 +44,6 @@ test("legacy and V20 assets share one authenticated, unchanged API v1", async (t
 
   for (const [path, name] of [
     ["/", "index.html"],
-    ["/console-v20.html", "console-v20.html"],
     ["/v20-compatible.css", "v20-compatible.css"],
     ["/app.js", "app.js"],
     ["/api-client.js", "api-client.js"],
@@ -53,6 +52,8 @@ test("legacy and V20 assets share one authenticated, unchanged API v1", async (t
     assert.equal(response.status, 200, path);
     assert.equal(await response.text(), await readFile(join(publicDir, name), "utf8"), path);
   }
+  const legacyEntry = await get("/console-v20.html", { redirect: "manual" });
+  assert.equal(legacyEntry.status, 307);
   // The same browser session must work from both entry URLs. Neither page
   // may bypass CSRF merely because the presentation variant changed.
   const login = await get("/api/healing/session", {
@@ -66,7 +67,7 @@ test("legacy and V20 assets share one authenticated, unchanged API v1", async (t
   const cookie = setCookie.split(";")[0];
   const session = (await login.json()).snapshot;
   assert.ok(session.csrfToken);
-  for (const page of ["/", "/console-v20.html"]) {
+  for (const page of ["/", "/v20/"]) {
     const response = await get("/api/healing/snapshot", {
       headers: { Cookie: cookie, Referer: base + page },
     });

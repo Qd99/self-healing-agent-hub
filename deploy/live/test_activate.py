@@ -500,7 +500,7 @@ class Switch(Fixture):
     def test_rejects_broken_entry_script(self):
         data = self.parent / "probe"
         a.inventory(self.data, dest=data, pid=self.proc.pid)
-        (self.root / a.PUBLIC / "app.js").write_text("const = broken")
+        (self.root / a.PUBLIC / "v20/app/muse-main.js").write_text("const = broken")
         with self.assertRaisesRegex(a.Refused, "syntax"):
             a.preflight(self.root, data, self.runtime(self.root))
         self.assertEqual(self.actions, [])
@@ -689,7 +689,7 @@ class Switch(Fixture):
                                  json.dumps({"enabled": False, "expectedRevision": before}),
                                  {"Content-Type": "application/json", "Authorization": "Bearer " + SECRET})
                     replies.append(conn.getresponse().status)
-                (self.root / a.PUBLIC / "app.js").write_bytes(b"")
+                (self.root / a.PUBLIC / "v20/app/muse-main.js").write_bytes(b"")
         before = json.loads(self.primary.read_bytes())["revision"]
         self.after_start = write_then_break
         with self.assertRaisesRegex(a.Refused, "rolled-back"):

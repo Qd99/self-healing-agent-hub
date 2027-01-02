@@ -207,6 +207,10 @@ export function inspectorEmptyCopy(page) {
   if (page === "jenkins") return "选择构建或阶段后，在此查看详情、历史、变更与文件。";
   if (page === "activity") return "选择活动或审计记录后，在此查看详情、历史、变更与文件。";
   if (page === "tasks") return "选择任务后，在此查看详情、历史、变更与文件。";
+  if (page === "tests") return "选择测试运行、失败用例或评测批次后，在此查看详情、历史、变更与文件。";
+  if (page === "delivery") return "选择发布环境、发布记录或回滚目标后，在此查看详情、历史、变更与文件。";
+  if (page === "knowledge") return "选择知识文档或账本记录后，在此查看详情、历史、变更与文件。";
+  if (page === "radar") return "选择雷达项或服务依赖节点后，在此查看详情、历史、变更与文件。";
   return "选择当前页记录后，在此查看详情、历史、变更与文件。";
 }
 

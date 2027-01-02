@@ -1,6 +1,9 @@
 import { e, empty, formatTime } from "../../shared/view.js";
 import { notConnected, panel, properties, sourceContent } from "../../shared/workspace.js";
 import { records } from "../../shared/ledger-table.js";
+export { loadRadar, registerRadar } from "./controller.js";
+export { renderRadarPageMuse } from "./views.js";
+export { topologyEmpty } from "./model.js";
 
 const decisions = { candidate: "候选", adopt: "建议采纳", optimize: "建议优化", implemented: "已实现",
   "in-progress": "进行中", reject: "不采纳", insufficient: "证据不足" };

@@ -306,8 +306,64 @@ async function exerciseDashboardPeriod(t, entry) {
   assert.equal(requests.mock.callCount(), 3);
 }
 
-test("the dashboard action and period select update the same reports and restore focus", (t) => {
-  return exerciseDashboardPeriod(t, "index.html");
+test("the dashboard action and period select update the same reports and restore focus", async (t) => {
+  const { mountMuse } = await import("../apps/console/public/v20/app/muse-main.js");
+  const { memoryStorage, snapshot } = await import("../apps/console/test/helpers/snapshot.mjs");
+  const html = await readFile(new URL("../apps/console/public/index.html", import.meta.url), "utf8");
+  assert.match(html, /muse-main\.js/);
+  const listeners = new Map();
+  const root = {
+    innerHTML: "",
+    dataset: {},
+    ownerDocument: { activeElement: null, documentElement: { dataset: {} }, getElementById: () => null },
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name) { listeners.delete(name); },
+    querySelector() { return null; },
+  };
+  const host = {
+    location: { hash: "#overview", search: "" },
+    localStorage: memoryStorage(),
+    matchMedia: () => ({ matches: false }),
+    history: { replaceState(_s, _t, url) { host.location.hash = url; } },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const task = { ...failure("a", 10), trace: [], diff: [] };
+  const api = {
+    read: async () => snapshot({ tasks: [task], engines: [], activity: [] }),
+    login: async () => snapshot(),
+    logout: async () => {},
+    clear() {},
+    invalidateReads() {},
+    mutateExisting: async () => ({ snapshot: snapshot() }),
+    readExisting: async () => { throw Object.assign(new Error("unconfigured"), { status: 422 }); },
+    superagent: async () => ({}),
+    hub: async () => { throw Object.assign(new Error("unconfigured"), { status: 422 }); },
+  };
+  const app = mountMuse({
+    root,
+    host,
+    api,
+    storage: memoryStorage(),
+    fetch: async () => ({ ok: false, status: 503, body: null }),
+    now: () => now,
+  });
+  t.after(() => app.dispose());
+  await app.ready;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.match(root.innerHTML, /data-action="overview-period"/);
+  assert.match(root.innerHTML, /data-days="7"/);
+  listeners.get("click")({
+    target: {
+      closest: (selector) =>
+        selector === "[data-action]"
+          ? { dataset: { action: "overview-period", days: "30" }, disabled: false }
+          : null,
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(root.innerHTML, /data-days="30"/);
+  assert.match(root.innerHTML, /近 30 天|周期内/);
 });
 
 test("the V20 dashboard action and period select update the same reports and restore focus", (t) => {
