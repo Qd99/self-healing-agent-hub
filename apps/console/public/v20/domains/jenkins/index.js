@@ -90,6 +90,10 @@ export function renderJenkins(s, { taskHref, can, draft, jenkinsBuilds }) {
     )
   );
 }
-export { loadJenkins, loadJenkinsDetail, importJenkins } from "./controller.js";
-export { renderJenkinsPage } from "./views.js";
-export { jenkinsPageModel } from "./model.js";
+export { loadJenkins, loadJenkinsDetail, loadJenkinsConsole, importJenkins, triggerJenkins } from "./controller.js";
+export {
+  renderJenkinsPage,
+  renderJenkinsInspector,
+  renderJenkinsConfirm,
+} from "./views.js";
+export { jenkinsPageModel, classifyJenkinsJob } from "./model.js";

@@ -71,7 +71,13 @@ import {
 import {
   importJenkins,
   loadJenkins,
+  loadJenkinsDetail,
+  loadJenkinsConsole,
+  renderJenkinsConfirm,
+  renderJenkinsInspector,
   renderJenkinsPage,
+  triggerJenkins,
+  classifyJenkinsJob,
 } from "../domains/jenkins/index.js";
 import {
   exportActivity,
@@ -225,7 +231,23 @@ export function mountMuse({
   let metricsUi = { monitorOpen, conflict: null, check: null, draft: null, draftRevision: null };
   let healingUi = { confirm: null };
   let engineUi = { conflict: null, simType: "lint-error" };
-  let jenkinsUi = { buildNumber: "" };
+  let jenkinsUi = {
+    buildNumber: "",
+    jobName: "all",
+    status: "all",
+    query: "",
+    selected: null,
+    logOpen: false,
+    part: "logs",
+    page: 1,
+    stageId: null,
+    consoleStart: 0,
+    confirm: null,
+    notice: "",
+    noticeError: false,
+  };
+  let jenkinsSeq = 0;
+  let jenkinsAbort = null;
   let activityUi = { query: "", page: 1, pageSize: 15, exportText: "" };
   const jenkinsLock = createRequestLock();
   const deliveryLock = createRequestLock();
@@ -276,6 +298,87 @@ export function mountMuse({
       if (next.snapshot) void loadRouteData();
     },
   });
+
+  async function loadJenkinsLog() {
+    const selected = jenkinsUi.selected;
+    const snapshot = sessionState.snapshot;
+    if (!selected || !snapshot) return render();
+    const feed = phase3.jenkins?.feeds?.[selected.jobName]?.value;
+    const build = (feed?.items ?? []).find(
+      (item) => item.number === selected.number && item.timestampMs === selected.timestampMs,
+    );
+    const stageId = jenkinsUi.stageId || build?.stages?.[0]?.id || null;
+    jenkinsUi.stageId = stageId;
+    const part = jenkinsUi.part || "logs";
+    const source = feed?.sourceFingerprint || build?.sourceFingerprint;
+    const jobQuery =
+      selected.jobName && selected.jobName !== snapshot.integrations?.jenkins?.jobName
+        ? { job: selected.jobName }
+        : {};
+    jenkinsAbort?.abort();
+    jenkinsAbort = new AbortController();
+    const seq = ++jenkinsSeq;
+    let detail;
+    if (part === "console" || (part === "logs" && !stageId)) {
+      detail = await loadJenkinsConsole(
+        api,
+        {
+          projectId: snapshot.project.id,
+          source,
+          number: selected.number,
+          timestampMs: selected.timestampMs,
+          start: jenkinsUi.consoleStart || 0,
+          ...jobQuery,
+        },
+        { signal: jenkinsAbort.signal },
+      );
+      if (detail.state === "ready") detail = { ...detail, value: { ...detail.value, part: "console" } };
+    } else {
+      const query = {
+        projectId: snapshot.project.id,
+        source,
+        number: selected.number,
+        timestampMs: selected.timestampMs,
+        part,
+        ...jobQuery,
+        ...(part === "logs" ? { stageId, ...(jenkinsUi.page > 1 ? { page: jenkinsUi.page } : {}) } : {}),
+      };
+      detail = await loadJenkinsDetail(
+        { readExisting: (...args) => api.readExisting(...args) },
+        query,
+        { signal: jenkinsAbort.signal },
+      );
+      if (
+        part === "logs" &&
+        (detail.state === "forbidden" ||
+          detail.value?.state === "forbidden" ||
+          detail.value?.state === "not-collected")
+      ) {
+        const fallback = await loadJenkinsConsole(
+          api,
+          {
+            projectId: snapshot.project.id,
+            source,
+            number: selected.number,
+            timestampMs: selected.timestampMs,
+            start: jenkinsUi.consoleStart || 0,
+            ...jobQuery,
+          },
+          { signal: jenkinsAbort.signal },
+        );
+        if (fallback.state === "ready" && fallback.value?.data?.text) {
+          detail = {
+            ...fallback,
+            value: { ...fallback.value, part: "console", fallbackFrom: detail.value?.state || detail.state },
+          };
+          jenkinsUi.part = "console";
+        }
+      }
+    }
+    if (seq !== jenkinsSeq || detail.state === "aborted") return;
+    phase3.jenkins = { ...phase3.jenkins, detail };
+    render();
+  }
 
   async function loadRouteData() {
     if (!sessionState.snapshot) return;
@@ -338,11 +441,20 @@ export function mountMuse({
           phase3.engine = await loadEngine({
             hub: (...args) => (api.hub ? api.hub(...args) : Promise.reject(new Error("引擎策略未接入"))),
           });
-        if (route.page === "jenkins")
-          phase3.jenkins = await loadJenkins(
+        if (route.page === "jenkins") {
+          jenkinsAbort?.abort();
+          jenkinsAbort = new AbortController();
+          const seq = ++jenkinsSeq;
+          const loaded = await loadJenkins(
             { readExisting: (...args) => api.readExisting(...args) },
             sessionState.snapshot,
+            jenkinsUi,
+            { signal: jenkinsAbort.signal, sequence: seq },
           );
+          if (seq !== jenkinsSeq || loaded?.aborted) return;
+          phase3.jenkins = loaded;
+          if (jenkinsUi.logOpen && jenkinsUi.selected) await loadJenkinsLog();
+        }
         if (route.page === "tests")
           phase4.tests = await loadTests(
             {
@@ -555,6 +667,8 @@ export function mountMuse({
           ? tasksPageState(snapshot, { taskId: route.taskId, query: taskUi.query, scope: route.scope, day: route.day }).selectedRow
           : null;
         inspector = `<aside class="muse-inspector" aria-label="检查器">${renderTaskInspector(row, inspectorTab, snapshot)}</aside>`;
+      } else if (route.page === "jenkins") {
+        inspector = `<aside class="muse-inspector" aria-label="检查器">${renderJenkinsInspector(snapshot, phase3.jenkins, jenkinsUi)}</aside>`;
       } else {
         inspector = `<aside class="muse-inspector" aria-label="检查器">${renderInspector(selected, inspectorTab, snapshot, inspectorEmptyCopy(route.page))}</aside>`;
       }
@@ -600,7 +714,8 @@ export function mountMuse({
     ${taskUi.bulkType ? renderBulkDialog(taskUi.bulkType, taskUi.selected.size, busy) : ""}
     ${revokeTarget ? renderRevokeDialog(revokeTarget) : ""}
     ${rotateOpen ? renderRotateDialog() : ""}
-    ${deliveryUi.confirm ? renderDeliveryConfirm(deliveryUi.confirm, busy) : ""}`;
+    ${deliveryUi.confirm ? renderDeliveryConfirm(deliveryUi.confirm, busy) : ""}
+    ${jenkinsUi.confirm ? renderJenkinsConfirm(jenkinsUi.confirm, busy) : ""}`;
   }
 
   function renderPalette() {
@@ -749,6 +864,154 @@ export function mountMuse({
     if (!actionEl) return;
     const name = actionEl.dataset.action;
     if (actionEl.disabled) return;
+    if (name === "jenkins-job") {
+      jenkinsUi.jobName = actionEl.dataset.job || "all";
+      jenkinsUi.selected = null;
+      jenkinsUi.logOpen = false;
+      render();
+      return loadRouteData();
+    }
+    if (name === "jenkins-status") {
+      jenkinsUi.status = actionEl.dataset.status || "all";
+      return render();
+    }
+    if (name === "jenkins-select") {
+      jenkinsUi.selected = {
+        jobName: actionEl.dataset.job,
+        number: Number(actionEl.dataset.number),
+        timestampMs: Number(actionEl.dataset.ts),
+      };
+      return render();
+    }
+    if (name === "jenkins-logs" || name === "jenkins-logs-retry" || name === "jenkins-part" || name === "jenkins-log-page") {
+      if (name === "jenkins-logs") {
+        jenkinsUi.selected = {
+          jobName: actionEl.dataset.job,
+          number: Number(actionEl.dataset.number),
+          timestampMs: Number(actionEl.dataset.ts),
+        };
+        jenkinsUi.part = "logs";
+        jenkinsUi.page = 1;
+        jenkinsUi.consoleStart = 0;
+        jenkinsUi.stageId = null;
+      }
+      if (name === "jenkins-part") {
+        jenkinsUi.part = actionEl.dataset.part || "logs";
+        jenkinsUi.consoleStart = 0;
+      }
+      if (name === "jenkins-log-page") jenkinsUi.page = Number(actionEl.dataset.page) || 1;
+      jenkinsUi.logOpen = true;
+      return loadJenkinsLog();
+    }
+    if (name === "jenkins-stage") {
+      jenkinsUi.selected = {
+        jobName: actionEl.dataset.job || jenkinsUi.selected?.jobName,
+        number: Number(actionEl.dataset.number || jenkinsUi.selected?.number),
+        timestampMs: Number(actionEl.dataset.ts || jenkinsUi.selected?.timestampMs),
+      };
+      jenkinsUi.stageId = actionEl.dataset.stage;
+      jenkinsUi.part = "logs";
+      jenkinsUi.page = 1;
+      jenkinsUi.logOpen = true;
+      render();
+      return loadJenkinsLog();
+    }
+    if (name === "jenkins-console-more") {
+      jenkinsUi.part = "console";
+      jenkinsUi.consoleStart = Number(actionEl.dataset.start) || 0;
+      jenkinsUi.logOpen = true;
+      return loadJenkinsLog();
+    }
+    if (name === "jenkins-logs-close") {
+      jenkinsUi.logOpen = false;
+      return render();
+    }
+    if (name === "jenkins-logs-keep") return;
+    if (name === "jenkins-log-copy") {
+      const text = phase3.jenkins?.detail?.value?.data?.text || "";
+      try {
+        await host.navigator?.clipboard?.writeText?.(text);
+        jenkinsUi.notice = "日志已复制。";
+        jenkinsUi.noticeError = false;
+      } catch {
+        jenkinsUi.notice = "复制失败，请手动选择日志。";
+        jenkinsUi.noticeError = true;
+      }
+      return render();
+    }
+    if (name === "jenkins-import-build") {
+      if (!can(sessionState.snapshot, "importCi")) return;
+      const sourceId = sessionState.snapshot?.integrations?.jenkins?.sourceId;
+      const buildNumber = Number(actionEl.dataset.number);
+      const jobName = actionEl.dataset.job;
+      const key = `jenkins:${sourceId}:${jobName || ""}:${buildNumber}`;
+      const requestId = jenkinsLock.begin(key);
+      if (!requestId) return;
+      try {
+        await importJenkins(api, { sourceId, buildNumber, requestId, jobName });
+        jenkinsLock.succeed(key);
+        jenkinsUi.notice = "已导入失败构建。";
+        jenkinsUi.noticeError = false;
+        await session.refresh();
+        await loadRouteData();
+      } catch (error) {
+        jenkinsLock.failKeep(key);
+        jenkinsUi.notice = error.message;
+        jenkinsUi.noticeError = true;
+        render();
+      }
+      return;
+    }
+    if (name === "jenkins-trigger-ask") {
+      if (!can(sessionState.snapshot, "importCi")) {
+        jenkinsUi.notice = readonlyReason(sessionState.snapshot) || "当前会话没有 Jenkins 写权限。";
+        jenkinsUi.noticeError = true;
+        return render();
+      }
+      jenkinsUi.confirm = {
+        jobName: actionEl.dataset.job,
+        buildNumber: actionEl.dataset.number ? Number(actionEl.dataset.number) : null,
+        branch: sessionState.snapshot?.integrations?.jenkins?.branch || "",
+      };
+      return render();
+    }
+    if (name === "jenkins-trigger-cancel") {
+      jenkinsUi.confirm = null;
+      return render();
+    }
+    if (name === "jenkins-trigger-confirm") {
+      const modal = jenkinsUi.confirm;
+      if (!modal || !can(sessionState.snapshot, "importCi")) return;
+      const key = `jenkins-trigger:${modal.jobName}:${modal.buildNumber || "new"}`;
+      const requestId = jenkinsLock.begin(key);
+      if (!requestId) return;
+      busy = true;
+      render();
+      try {
+        const highRisk = classifyJenkinsJob(modal.jobName).key === "prod";
+        await triggerJenkins(api, {
+          requestId,
+          jobName: modal.jobName,
+          sourceId: sessionState.snapshot?.integrations?.jenkins?.sourceId,
+          confirm: true,
+          ...(highRisk ? { confirmHighRisk: true } : {}),
+          ...(modal.buildNumber ? { buildNumber: modal.buildNumber } : {}),
+        });
+        jenkinsLock.succeed(key);
+        jenkinsUi.confirm = null;
+        jenkinsUi.notice = "已提交 Jenkins 触发。";
+        jenkinsUi.noticeError = false;
+        await loadRouteData();
+      } catch (error) {
+        jenkinsLock.failKeep(key);
+        jenkinsUi.notice = error.message;
+        jenkinsUi.noticeError = true;
+      } finally {
+        busy = false;
+        render();
+      }
+      return;
+    }
     if (name === "refresh" || name === "approval-refresh") {
       approvalUi.conflict = null;
       taskUi.error = null;
@@ -1349,17 +1612,27 @@ export function mountMuse({
       if (!can(sessionState.snapshot, "importCi")) return;
       const sourceId = form.elements?.namedItem?.("sourceId")?.value;
       const buildNumber = Number(form.elements?.namedItem?.("buildNumber")?.value);
+      const jobName = form.elements?.namedItem?.("jobName")?.value;
       jenkinsUi.buildNumber = String(buildNumber || "");
-      const key = `jenkins:${sourceId}:${buildNumber}`;
+      const key = `jenkins:${sourceId}:${jobName || ""}:${buildNumber}`;
       const requestId = jenkinsLock.begin(key);
       if (!requestId) return;
       try {
-        await importJenkins(api, { sourceId, buildNumber, requestId });
+        await importJenkins(api, {
+          sourceId,
+          buildNumber,
+          requestId,
+          ...(jobName ? { jobName } : {}),
+        });
         jenkinsLock.succeed(key);
+        jenkinsUi.notice = "已导入失败构建。";
+        jenkinsUi.noticeError = false;
         await session.refresh();
         await loadRouteData();
       } catch (error) {
         jenkinsLock.failKeep(key);
+        jenkinsUi.notice = error.message;
+        jenkinsUi.noticeError = true;
         pageError = error.message;
         render();
       }
@@ -1483,6 +1756,10 @@ export function mountMuse({
       render();
     }
     if (event.target.id === "v20-chat-input") chatDraft = event.target.value.slice(0, 4000);
+    if (event.target.id === "v20-jenkins-query") {
+      jenkinsUi.query = event.target.value.slice(0, 120);
+      render();
+    }
     if (event.target.name === "apiKey") configState.pendingKey = event.target.value;
     if (event.target.name === "agentId") {
       configState.agentId = event.target.value;

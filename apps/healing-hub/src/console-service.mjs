@@ -688,6 +688,8 @@ export function createHealingService({
     mutate,
     newTask,
     audit,
+    fetchImpl: integrationsFetch,
+    env: integrationsEnv,
   });
   const { approveProtectedPaths, denyProtectedEdit } = createPathProtection({
     audit,
