@@ -3,6 +3,7 @@ import { readonlyReason } from "../../shared/can.js";
 import { approvalWriteState } from "./controller.js";
 import {
   CONFLICT_MESSAGE,
+  SLA_DEFAULT_PILL,
   SLA_UNCONFIGURED,
   approvalKpis,
   collectApprovals,
@@ -18,7 +19,7 @@ const text = (value, fallback = "未提供") =>
 
 function slaBadge(item) {
   if (!item.sla.configured)
-    return `<span class="sla-badge default"><i></i>${e(SLA_UNCONFIGURED)}</span>`;
+    return `<span class="sla-badge default"><i></i>${e(SLA_DEFAULT_PILL)}</span>`;
   return `<span class="sla-badge ${item.sla.remainMs <= 0 ? "over" : "low"}"><i></i>${e(item.sla.label)}</span>`;
 }
 
@@ -45,7 +46,7 @@ export function renderCandidateEvidence(item) {
   return `<div class="sla-ev">
     <p><b>${text(item.title)}</b> ${protectBadge(item)}</p>
     <p>轮次 ${text(item.round)} · 关卡 ${text(item.gate?.title, "无待处理关卡")}</p>
-    <p>候选摘要 ${text(entry?.proposal?.contentHash)}</p>
+    <p class="hash-line">候选摘要 <code>${text(entry?.proposal?.contentHash)}</code></p>
     <p>变更前 ${text(summary(evidence?.beforeState))}</p>
     <p>变更后 ${text(summary(evidence?.afterState))}</p>
     <p>检查通过 ${text(evidence?.checksPass?.join("，"), "未报告")}</p>

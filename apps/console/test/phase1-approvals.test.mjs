@@ -48,7 +48,10 @@ test("live approvals never synthesize SLA countdowns without backend fields", ()
     { status: "待处理", query: "", sla: "全部" },
     { status: "ready" },
   );
-  assert.match(html, /未配置 SLA \/ 默认人工审批（fail-closed）/);
+  assert.match(html, /sla-kpi[\s\S]*未配置 SLA \/ 默认人工审批（fail-closed）/);
+  assert.match(html, /hint2">未配置 SLA \/ 默认人工审批（fail-closed）/);
+  assert.match(html, /sla-badge default"><i><\/i>默认人工审批/);
+  assert.doesNotMatch(html, /sla-badge default[\s\S]*未配置 SLA/);
   assert.match(html, /data-sla="临近超时"[^>]*disabled/);
   assert.doesNotMatch(html, /剩余 \d+ 分钟/);
 });
@@ -138,6 +141,7 @@ test("approval titles and evidence escape untrusted HTML", () => {
   const evidence = renderCandidateEvidence(item);
   assert.match(evidence, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.doesNotMatch(evidence, /<img src=x/);
+  assert.match(evidence, /hash-line/);
 });
 
 test("filter helper hides SLA urgency buckets until the backend provides deadlines", () => {

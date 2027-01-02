@@ -9,6 +9,7 @@ export {
   approvalKpis,
   slaView,
   latestHandler,
+  SLA_DEFAULT_PILL,
   SLA_UNCONFIGURED,
   CONFLICT_MESSAGE,
 } from "./model.js";

@@ -1,4 +1,5 @@
 export const SLA_UNCONFIGURED = "未配置 SLA / 默认人工审批（fail-closed）";
+export const SLA_DEFAULT_PILL = "默认人工审批";
 export const CONFLICT_MESSAGE = "该审批单已在别处更新";
 
 const pendingGate = (entry) =>

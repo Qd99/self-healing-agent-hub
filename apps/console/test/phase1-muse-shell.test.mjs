@@ -65,6 +65,45 @@ test("Muse shell keeps login, refresh hooks and 17-route navigation", async () =
   app.dispose();
 });
 
+test("theme toggle labels the target mode in light and dark", async () => {
+  const doc = {
+    activeElement: null,
+    documentElement: { dataset: {} },
+    getElementById: () => null,
+  };
+  const root = {
+    ...eventTarget(),
+    innerHTML: "",
+    ownerDocument: doc,
+    querySelector: () => null,
+  };
+  const host = {
+    ...eventTarget(),
+    location: { hash: "#approvals", search: "" },
+    localStorage: memoryStorage({ "heal-muse-theme": "dark" }),
+    matchMedia: () => ({ matches: false }),
+    history: { replaceState(_s, _t, url) { host.location.hash = url; } },
+  };
+  const api = {
+    read: async () => snapshot({ tasks: [], engines: [], capabilities: { approve: true } }),
+    login: async () => snapshot({ tasks: [], engines: [] }),
+    logout: async () => {},
+    clear() {},
+    invalidateReads() {},
+  };
+  const app = mountMuse({ root, host, api, storage: memoryStorage() });
+  await app.ready;
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  assert.match(root.innerHTML, /data-action="theme"[^>]*>浅色</);
+  await root.fire("click", {
+    closest: (selector) =>
+      selector === "[data-action]" ? { dataset: { action: "theme" } } : null,
+  });
+  assert.equal(doc.documentElement.dataset.theme, "light");
+  assert.match(root.innerHTML, /data-action="theme"[^>]*>深色</);
+  app.dispose();
+});
+
 test("signed-out Muse shell still renders the compatible login form", async () => {
   const doc = {
     activeElement: null,

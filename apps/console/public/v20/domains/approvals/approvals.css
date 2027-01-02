@@ -40,7 +40,7 @@
 .sla-badge.low { color: var(--green); background: var(--green-soft); }
 .sla-badge.near { color: var(--amber); background: var(--amber-soft); }
 .sla-badge.over { color: var(--red); background: var(--red-soft); }
-.sla-badge.default { color: var(--mut); background: var(--chip); }
+.sla-badge.default { color: var(--mut); background: var(--chip); white-space: nowrap; }
 .risk-badge, .protect-badge {
   display: inline-flex;
   align-items: center;
@@ -66,12 +66,18 @@
   font-size: 13px;
   vertical-align: middle;
 }
+.appr-table th:nth-child(2),
+.appr-table td:nth-child(2) { min-width: 72px; white-space: nowrap; }
+.appr-table th:nth-child(3),
+.appr-table td:nth-child(3) { min-width: 76px; white-space: nowrap; }
+.appr-table th:nth-child(4),
+.appr-table td:nth-child(4),
+.appr-table th:nth-child(5),
 .appr-table td:nth-child(5) { white-space: nowrap; }
-.appr-table th { background: var(--panel2); color: var(--mut); font-weight: 550; }
+.appr-table th { background: var(--panel2); color: var(--mut); font-weight: 550; white-space: nowrap; }
 .appr-table tr.sel td { background: var(--acc-soft); }
 .appr-table .rowacts { display: flex; gap: 8px; flex-wrap: nowrap; }
 .appr-table .rowacts .muse-btn { min-width: 64px; }
-.sla-badge.default { max-width: 220px; white-space: normal; line-height: 1.35; }
 .appr-cards { display: none; gap: 10px; }
 .vcard {
   border: 1px solid var(--line);
@@ -89,6 +95,15 @@
   font-size: 12.5px;
   color: var(--mut);
   line-height: 1.65;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.sla-ev .hash-line,
+.sla-ev code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-family: var(--mono);
+  font-size: 11.5px;
 }
 @media (max-width: 900px) {
   .sla-kpis { grid-template-columns: 1fr 1fr; gap: 8px; }

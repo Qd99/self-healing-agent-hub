@@ -142,7 +142,15 @@ export function mountMuse({
         ? `已断开 / 重连中（第 ${sse.attempt} 次）`
         : "已断开";
     const last = sessionState.loadedAt
-      ? new Date(sessionState.loadedAt).toLocaleString("zh-CN", { hour12: false })
+      ? new Intl.DateTimeFormat(undefined, {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        }).format(new Date(sessionState.loadedAt))
       : "尚无快照";
     const online = (snap?.engines ?? []).filter((engine) => engine.implemented).length;
     const storage = snap?.storage
@@ -256,7 +264,7 @@ export function mountMuse({
           <div class="muse-tabs">${tabHtml}<button class="muse-topbtn" data-action="tab-restore" title="恢复关闭的标签">＋</button></div>
           <div class="muse-topacts">
             <button class="muse-topbtn" data-action="refresh">刷新</button>
-            <button class="muse-topbtn" data-action="theme">${theme === "light" ? "深色" : "浅色"}</button>
+            <button class="muse-topbtn" data-action="theme" aria-label="${theme === "light" ? "切换到深色主题" : "切换到浅色主题"}">${theme === "light" ? "深色" : "浅色"}</button>
             <button class="muse-topbtn" data-action="inspector-toggle">检查器</button>
             ${snapshot ? `<button class="muse-topbtn" data-action="logout">退出</button>` : ""}
           </div>
