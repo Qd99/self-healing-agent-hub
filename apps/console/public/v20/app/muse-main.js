@@ -12,6 +12,7 @@ import {
   renderApprovalModal,
   renderApprovalsPage,
   renderInspector,
+  inspectorEmptyCopy,
 } from "../domains/approvals/index.js";
 import { overviewState, renderOverviewPage } from "../domains/overview/index.js";
 import {
@@ -408,7 +409,7 @@ export function mountMuse({
           : null;
         inspector = `<aside class="muse-inspector" aria-label="检查器">${renderTaskInspector(row, inspectorTab, snapshot)}</aside>`;
       } else {
-        inspector = `<aside class="muse-inspector" aria-label="检查器">${renderInspector(selected, inspectorTab, snapshot)}</aside>`;
+        inspector = `<aside class="muse-inspector" aria-label="检查器">${renderInspector(selected, inspectorTab, snapshot, inspectorEmptyCopy(route.page))}</aside>`;
       }
     }
     return `<div class="muse-app ${collapsed ? "is-collapsed" : ""} ${navOpen ? "nav-open" : ""}" style="--side-w:${sideWidth}px">

@@ -147,6 +147,7 @@ a { color: var(--acc); text-decoration: none; }
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   padding: 7px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
@@ -155,9 +156,9 @@ a { color: var(--acc); text-decoration: none; }
   display: flex;
   align-items: center;
   gap: 3px;
+  flex: 1;
   min-width: 0;
   overflow-x: auto;
-  flex: 1;
 }
 .muse-tab {
   display: flex;
@@ -182,7 +183,7 @@ a { color: var(--acc); text-decoration: none; }
   color: var(--dim);
 }
 .muse-topbar .muse-topbtn[data-action="nav-toggle"] { display: none; }
-.muse-topacts { display: flex; align-items: center; gap: 2px; }
+.muse-topacts { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .muse-topbtn {
   border: 0;
   background: transparent;

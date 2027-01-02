@@ -125,7 +125,13 @@ export function renderMuseTasks(model, snapshot, ui, { error } = {}) {
   if (error || !model.items.length) body = emptyState(model, error);
   else if (model.view === "board") body = boardView(model);
   else if (model.view === "gantt") body = ganttView(model);
-  else body = listView(model, selected);
+  else
+    body = `${listView(model, selected)}<div class="p2-task-cards">${model.items
+      .map(
+        (row) =>
+          `<article class="p2-task-card"><label><input type="checkbox" data-action="task-select" data-id="${e(row.id)}" ${selected.has(row.id) ? "checked" : ""}> <button class="p2-link" data-action="task-open" data-id="${e(row.id)}">${e(row.title)}</button></label><p>${e(row.statusLabel)} ${leaseBadge(row)}</p><p class="v-muted">${e(row.id)}</p></article>`,
+      )
+      .join("")}</div>`;
   const pager = `<footer class="p2-pager"><span>第 ${model.page} / ${model.pageCount} 页 · 共 ${model.total} 项</span>
       <button class="muse-btn" data-action="task-page" data-page="${model.page - 1}" ${model.page <= 1 ? "disabled" : ""}>上一页</button>
       <button class="muse-btn" data-action="task-page" data-page="${model.page + 1}" ${model.page >= model.pageCount ? "disabled" : ""}>下一页</button></footer>`;

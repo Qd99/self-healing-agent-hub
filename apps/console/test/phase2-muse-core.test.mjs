@@ -191,6 +191,8 @@ test("overview zero snapshot stays on an honest empty baseline without prototype
   assert.doesNotMatch(root.innerHTML, /在线 4\/5/);
   assert.match(root.innerHTML, /href="#approvals"/);
   assert.match(root.innerHTML, /href="#tasks\?scope=attention"/);
+  assert.match(root.innerHTML, /选择概览中的待处理事项后/);
+  assert.doesNotMatch(root.innerHTML, /选择审批单后在此查看/);
   app.dispose();
 });
 

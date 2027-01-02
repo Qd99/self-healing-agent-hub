@@ -6,7 +6,18 @@
 .p2-kpi, .p2-panel, .p2-agent, .p2-inline-appr, .p2-msg {
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px;
 }
-.p2-kpi { color: inherit; display: block; }
+.p2-kpi, .p2-bar, .p2-fail, .p2-pending {
+  color: inherit;
+  text-decoration: none;
+}
+.p2-kpi { display: block; }
+.p2-kpi:hover, .p2-kpi:focus-visible,
+.p2-bar:hover, .p2-bar:focus-visible,
+.p2-fail:hover, .p2-fail:focus-visible,
+.p2-pending:hover, .p2-pending:focus-visible {
+  text-decoration: none;
+}
+.p2-kpi:hover, .p2-kpi:focus-visible { border-color: var(--acc); }
 .p2-kpi span, .p2-kpi small { display: block; color: var(--dim); font-size: 11.5px; }
 .p2-kpi b { font-size: 20px; }
 .p2-grid { grid-template-columns: 1.4fr 1fr 0.9fr; }
@@ -15,7 +26,16 @@
 .p2-bar i { display: block; width: 18px; background: var(--acc); border-radius: 4px 4px 0 0; min-height: 2px; }
 .p2-fail, .p2-pending { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px dashed var(--line); color: inherit; }
 .p2-toolbar, .p2-views, .p2-scopes, .p2-bulk, .p2-pager, .p2-acts, .p2-periods { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
-.p2-table-wrap { overflow: auto; }
+.p2-overview, .p2-tasks, .p2-chat, .p2-agents { min-width: 0; max-width: 100%; }
+.p2-table-wrap { overflow-x: auto; max-width: 100%; width: 100%; }
+.p2-task-cards { display: none; }
+.p2-task-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--panel);
+}
+.p2-task-card p { margin: 6px 0 0; }
 .p2-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 12.5px; }
 .p2-table th, .p2-table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
 .p2-table td:nth-child(2) { white-space: normal; min-width: 160px; }
@@ -35,20 +55,25 @@
 .p2-subnav { display: flex; flex-direction: column; padding: 0 8px 8px 22px; gap: 2px; }
 .p2-subnav a { height: 28px; font-size: 12.5px; color: var(--mut); display: flex; align-items: center; }
 .p2-subnav a.sel { color: var(--ink); font-weight: 600; }
-.p2-msgs { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.p2-msgs { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; min-width: 0; max-width: 100%; }
+.p2-msg { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.p2-msg header { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .p2-composer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: end;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
-.p2-composer .muse-btn { min-width: 72px; height: 40px; }
+.p2-composer .muse-btn { min-width: 72px; height: 40px; flex-shrink: 0; }
 .p2-composer textarea, .muse-drawer input, .muse-drawer select, .muse-modal input, .muse-modal select, .muse-modal textarea {
-  width: 100%; border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; background: var(--panel2);
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; background: var(--panel2);
 }
 .agentgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-.wizsteps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
-.wizsteps li { padding: 4px 8px; border-radius: 8px; background: var(--panel3); font-size: 12px; }
+.wizsteps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0 0 10px; list-style: none; max-width: 100%; }
+.wizsteps li { padding: 4px 8px; border-radius: 8px; background: var(--panel3); font-size: 12px; white-space: nowrap; }
 .wizsteps li.sel { background: var(--acc-soft); }
 .codebig { font-size: 18px; letter-spacing: 0.04em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -57,4 +82,6 @@
   .p2-head { flex-direction: column; }
   .p2-periods { width: 100%; }
   .p2-composer { grid-template-columns: 1fr; }
+  .p2-table-wrap { display: none; }
+  .p2-task-cards { display: grid; gap: 8px; }
 }
