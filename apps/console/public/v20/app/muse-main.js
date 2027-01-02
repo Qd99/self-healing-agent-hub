@@ -37,10 +37,47 @@ import {
   saveMergedConfig,
   writeAllowed,
 } from "../domains/config/index.js";
-import { renderRequirements } from "../domains/approvals/index.js";
-import { renderMonitor } from "../domains/observability/index.js";
-import { renderSettings } from "../domains/operations/index.js";
 import { renderConnectionSources } from "../domains/settings/index.js";
+import {
+  loadRequirements,
+  loadIssueDraft,
+  renderRequirementsPage,
+} from "../domains/requirements/index.js";
+import { loadTrace, renderTracePage } from "../domains/trace/index.js";
+import {
+  checkMonitoring,
+  loadMetrics,
+  monitoringBody,
+  renderMetricsPage,
+  saveMonitoring,
+} from "../domains/metrics/index.js";
+import {
+  ackAlert,
+  escalateAlert,
+  loadHealing,
+  renderHealingPage,
+  repairFinding,
+  resolveAlert,
+  silenceAlert,
+} from "../domains/healing/index.js";
+import {
+  loadEngine,
+  renderEnginePage,
+  saveBudget,
+  saveTrust,
+  simulateRule,
+  toggleRule,
+} from "../domains/engine/index.js";
+import {
+  importJenkins,
+  loadJenkins,
+  renderJenkinsPage,
+} from "../domains/jenkins/index.js";
+import {
+  exportActivity,
+  activityMuseModel,
+  renderActivityPage,
+} from "../domains/activity/index.js";
 import {
   isMuseLegacyHash,
   museGroups,
@@ -162,6 +199,22 @@ export function mountMuse({
     pendingKey: "",
   };
   let pageError = null;
+  let monitorOpen = Boolean(route.openMonitor);
+  let phase3 = {
+    requirements: {},
+    trace: {},
+    metrics: {},
+    healing: {},
+    engine: {},
+    jenkins: {},
+  };
+  let reqUi = { issueNumber: null };
+  let metricsUi = { monitorOpen, conflict: null, check: null, draft: null, draftRevision: null };
+  let healingUi = { confirm: null };
+  let engineUi = { conflict: null, simType: "lint-error" };
+  let jenkinsUi = { buildNumber: "" };
+  let activityUi = { query: "", page: 1, pageSize: 15, exportText: "" };
+  const jenkinsLock = createRequestLock();
 
   const persistTabs = () => writePref(host, TAB_KEY, JSON.stringify(tabs));
   const openTab = (page) => {
@@ -183,6 +236,9 @@ export function mountMuse({
       sse = next;
       const bar = root.querySelector("[data-sse-status]");
       if (bar) paintStatus(bar);
+    },
+    onEvent() {
+      if (route.page === "activity" && sessionState.snapshot) void session.refresh();
     },
   });
   const session = createSessionController({
@@ -229,6 +285,46 @@ export function mountMuse({
         agentsState = await loadAgentsState(superApi);
         configState.agents = agentsState.agents;
         if (configOpen) await loadSelectedConfig(configState.agentId || agentsState.agents[0]?.id);
+      }
+      if (typeof api.hub === "function" || typeof api.readExisting === "function") {
+        if (route.page === "requirements") {
+          phase3.requirements = await loadRequirements({
+            hub: (...args) => api.hub(...args),
+            superagent: (...args) => callSuper(...args),
+            readExisting: (...args) => api.readExisting(...args),
+          });
+          if (reqUi.issueNumber)
+            phase3.requirements.draft = await loadIssueDraft(
+              { readExisting: (...args) => api.readExisting(...args) },
+              reqUi.issueNumber,
+            );
+        }
+        if (route.page === "trace")
+          phase3.trace = await loadTrace({
+            hub: (...args) => (api.hub ? api.hub(...args) : Promise.reject(new Error("高级查询未接入"))),
+            readExisting: (...args) => api.readExisting(...args),
+          });
+        if (route.page === "metrics")
+          phase3.metrics = await loadMetrics({
+            hub: (...args) => (api.hub ? api.hub(...args) : Promise.reject(Object.assign(new Error("AI 指标未接入"), { status: 422 }))),
+            readExisting: (...args) => api.readExisting(...args),
+          });
+        if (route.page === "healing")
+          phase3.healing = await loadHealing(
+            {
+              hub: (...args) => (api.hub ? api.hub(...args) : Promise.reject(Object.assign(new Error("告警源未接入"), { status: 422 }))),
+            },
+            sessionState.snapshot,
+          );
+        if (route.page === "engine")
+          phase3.engine = await loadEngine({
+            hub: (...args) => (api.hub ? api.hub(...args) : Promise.reject(new Error("引擎策略未接入"))),
+          });
+        if (route.page === "jenkins")
+          phase3.jenkins = await loadJenkins(
+            { readExisting: (...args) => api.readExisting(...args) },
+            sessionState.snapshot,
+          );
       }
     } catch (error) {
       pageError = error.message || "读取失败";
@@ -301,7 +397,6 @@ export function mountMuse({
   }
 
   function pageContent(snapshot) {
-    const canAct = (action) => can(snapshot, action === "approvalDecide" ? "approve" : action);
     switch (route.page) {
       case "overview":
         return renderOverviewPage(
@@ -320,23 +415,21 @@ export function mountMuse({
         return renderMuseTasks(state.model, snapshot, taskUi, { error: taskUi.error });
       }
       case "requirements":
-        return renderRequirements(
-          { items: { state: "unconfigured" } },
-          { mode: "issues", state: "open", page: 1 },
-          snapshot,
-          (id) => museHref({ page: "tasks", taskId: id }),
-          sessionState.status === "ready",
-        );
+        return renderRequirementsPage(snapshot, phase3.requirements, reqUi);
       case "approvals":
         return renderApprovalsPage(snapshot, approvalUi, sessionState);
       case "metrics":
-        return renderMonitor(
-          { metrics: { state: "unconfigured" }, alerts: { state: "unconfigured" } },
-          { metric: "cpu", range: "1h" },
-          snapshot.monitoring?.namespaces,
-        );
+        return renderMetricsPage(snapshot, phase3.metrics, metricsUi);
       case "engine":
-        return renderSettings(snapshot, {}, { can: canAct, draft: {}, monitoringCheck: null });
+        return renderEnginePage(snapshot, phase3.engine, engineUi);
+      case "trace":
+        return renderTracePage(snapshot, phase3.trace);
+      case "healing":
+        return renderHealingPage(snapshot, phase3.healing, healingUi);
+      case "jenkins":
+        return renderJenkinsPage(snapshot, phase3.jenkins, jenkinsUi);
+      case "activity":
+        return renderActivityPage(snapshot, activityUi, sse);
       case "chat":
         return renderChatPage(chatState, snapshot, { draft: chatDraft, conflict: approvalUi.conflict }, {
           writable: writable(),
@@ -506,6 +599,10 @@ export function mountMuse({
     route = next;
     openTab(next.page);
     if (next.openConfig) configOpen = true;
+    if (next.openMonitor) {
+      monitorOpen = true;
+      metricsUi.monitorOpen = true;
+    }
     if (next.page === "overview") overviewDays = next.days || 7;
     if (next.page === "tasks") {
       taskUi.page = next.pageNo || 1;
@@ -602,6 +699,9 @@ export function mountMuse({
       approvalUi.conflict = null;
       taskUi.error = null;
       pageError = null;
+      metricsUi.conflict = null;
+      engineUi.conflict = null;
+      metricsUi.draft = null;
       await session.refresh();
       return loadRouteData();
     }
@@ -800,6 +900,106 @@ export function mountMuse({
         body,
       });
     }
+    if (name === "metrics-config-toggle") {
+      metricsUi.monitorOpen = !metricsUi.monitorOpen;
+      return render();
+    }
+    if (name === "monitoring-check") {
+      if (!can(sessionState.snapshot, "updateMonitoring")) return;
+      try {
+        const result = await checkMonitoring(api);
+        metricsUi.check = result.check || result;
+        metricsUi.conflict = null;
+      } catch (error) {
+        metricsUi.check = { status: "error", message: error.message };
+      }
+      return render();
+    }
+    if (name === "req-issue") {
+      reqUi.issueNumber = Number(actionEl.dataset.number);
+      inspectorOpen = true;
+      await loadRouteData();
+      return;
+    }
+    if (name === "rule-toggle") {
+      if (!can(sessionState.snapshot, "updateRules")) return;
+      try {
+        await toggleRule(api, actionEl.dataset.id, {
+          enabled: actionEl.dataset.enabled === "1",
+          expectedConfigRevision: sessionState.snapshot.configRevisions?.rules ?? 0,
+        });
+        engineUi.conflict = null;
+        await session.refresh();
+        await loadRouteData();
+      } catch (error) {
+        if (error.status === 409) engineUi.conflict = "配置已被其他会话更新，请刷新后重试。不会静默覆盖。";
+        else pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (name === "alert-ack" || name === "alert-resolve") {
+      if (!writable()) return;
+      try {
+        if (name === "alert-ack") await ackAlert({ hub: (...args) => api.hub(...args) }, actionEl.dataset.id);
+        else await resolveAlert({ hub: (...args) => api.hub(...args) }, actionEl.dataset.id);
+        await loadRouteData();
+      } catch (error) {
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (name === "alert-silence-ask" || name === "alert-escalate-ask") {
+      if (!writable()) return;
+      healingUi.confirm = { kind: name === "alert-silence-ask" ? "silence" : "escalate", id: actionEl.dataset.id };
+      return render();
+    }
+    if (name === "alert-confirm-cancel") {
+      healingUi.confirm = null;
+      return render();
+    }
+    if (name === "alert-confirm-ok") {
+      const pending = healingUi.confirm;
+      healingUi.confirm = null;
+      if (!pending || !writable()) return render();
+      try {
+        if (pending.kind === "silence")
+          await silenceAlert({ hub: (...args) => api.hub(...args) }, { alertId: pending.id, match: pending.id, reason: "操作员确认静默" });
+        else await escalateAlert({ hub: (...args) => api.hub(...args) }, pending.id);
+        await loadRouteData();
+      } catch (error) {
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (name === "finding-repair") {
+      if (!writable() || !can(sessionState.snapshot, "importCi")) return;
+      const finding = (phase3.healing.findings?.value?.items ?? []).find((row) => row.id === actionEl.dataset.id);
+      if (!finding) return;
+      try {
+        await repairFinding({ hub: (...args) => api.hub(...args) }, finding.id, {
+          sourceId: finding.sourceId,
+          sourceFingerprint: finding.sourceFingerprint,
+          buildNumber: finding.buildNumber,
+        });
+        await loadRouteData();
+      } catch (error) {
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (name === "activity-page") {
+      activityUi.page = Number(actionEl.dataset.page) || 1;
+      return render();
+    }
+    if (name === "activity-export") {
+      const model = activityMuseModel(sessionState.snapshot, activityUi);
+      activityUi.exportText = exportActivity(model.all, actionEl.dataset.format);
+      return render();
+    }
     if (name === "task-export") {
       const rows = tasksPageState(sessionState.snapshot, {
         query: taskUi.query,
@@ -930,6 +1130,137 @@ export function mountMuse({
       chatDraft = "";
       await loadRouteData();
       return;
+    }
+    if (form.id === "v20-monitoring-form") {
+      event.preventDefault();
+      if (!can(sessionState.snapshot, "updateMonitoring")) return;
+      const values = formValues(form, [
+        "configRevision",
+        "baseUrl",
+        "dashboardUid",
+        "dashboardSlug",
+        "orgId",
+        "namespaceVariable",
+        "datasourceVariable",
+        "datasourceUid",
+        "datasourceName",
+        "namespaces",
+      ]);
+      metricsUi.draft = values;
+      metricsUi.draftRevision = values.configRevision;
+      try {
+        await saveMonitoring(api, monitoringBody(values, values.configRevision));
+        metricsUi.conflict = null;
+        metricsUi.draft = null;
+        await session.refresh();
+        await loadRouteData();
+      } catch (error) {
+        if (error.status === 409)
+          metricsUi.conflict = "监控配置版本冲突，请一键刷新后再保存。不会静默覆盖。";
+        else metricsUi.conflict = error.message;
+        render();
+      }
+      return;
+    }
+    if (form.id === "v20-rule-sim") {
+      event.preventDefault();
+      const taskType = form.elements?.namedItem?.("taskType")?.value || "lint-error";
+      engineUi.simType = taskType;
+      try {
+        const result = await simulateRule({ hub: (...args) => api.hub(...args) }, { taskType });
+        phase3.engine = { ...phase3.engine, simulation: result };
+      } catch (error) {
+        phase3.engine = { ...phase3.engine, simulation: { message: error.message } };
+      }
+      return render();
+    }
+    if (form.id === "v20-trust-form") {
+      event.preventDefault();
+      if (!can(sessionState.snapshot, "updateRules")) return;
+      try {
+        await saveTrust(
+          { hub: (...args) => api.hub(...args) },
+          {
+            enabled: Boolean(form.elements?.namedItem?.("enabled")?.checked),
+            expectedConfigRevision: Number(form.elements?.namedItem?.("configRevision")?.value || 0),
+          },
+        );
+        engineUi.conflict = null;
+        await loadRouteData();
+      } catch (error) {
+        engineUi.conflict = error.status === 409 ? "配置已被其他会话更新，请刷新后重试。不会静默覆盖。" : error.message;
+        render();
+      }
+      return;
+    }
+    if (form.id === "v20-budget-form") {
+      event.preventDefault();
+      if (!can(sessionState.snapshot, "updateRules")) return;
+      const raw = form.elements?.namedItem?.("dailyLimitUsd")?.value;
+      try {
+        await saveBudget(
+          { hub: (...args) => api.hub(...args) },
+          {
+            dailyLimitUsd: raw === "" ? null : Number(raw),
+            expectedConfigRevision: Number(form.elements?.namedItem?.("configRevision")?.value || 0),
+          },
+        );
+        engineUi.conflict = null;
+        await loadRouteData();
+      } catch (error) {
+        engineUi.conflict = error.status === 409 ? "配置已被其他会话更新，请刷新后重试。不会静默覆盖。" : error.message;
+        render();
+      }
+      return;
+    }
+    if (form.id === "v20-jenkins-import") {
+      event.preventDefault();
+      if (!can(sessionState.snapshot, "importCi")) return;
+      const sourceId = form.elements?.namedItem?.("sourceId")?.value;
+      const buildNumber = Number(form.elements?.namedItem?.("buildNumber")?.value);
+      jenkinsUi.buildNumber = String(buildNumber || "");
+      const key = `jenkins:${sourceId}:${buildNumber}`;
+      const requestId = jenkinsLock.begin(key);
+      if (!requestId) return;
+      try {
+        await importJenkins(api, { sourceId, buildNumber, requestId });
+        jenkinsLock.succeed(key);
+        await session.refresh();
+        await loadRouteData();
+      } catch (error) {
+        jenkinsLock.failKeep(key);
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (form.id === "v20-issue-draft") {
+      event.preventDefault();
+      if (!writable()) return;
+      const number = Number(form.elements?.namedItem?.("number")?.value);
+      try {
+        await api.mutateExisting("issueDraftSave", {
+          body: {
+            number,
+            expectedVersion: Number(form.elements?.namedItem?.("expectedVersion")?.value || 0),
+            baseHash: form.elements?.namedItem?.("baseHash")?.value,
+            baseUpdatedAt: form.elements?.namedItem?.("baseUpdatedAt")?.value,
+            body: form.elements?.namedItem?.("body")?.value,
+          },
+        });
+        await loadRouteData();
+      } catch (error) {
+        pageError = error.message;
+        render();
+      }
+      return;
+    }
+    if (form.id === "v20-activity-filter") {
+      event.preventDefault();
+      activityUi.query = form.elements?.namedItem?.("query")?.value || "";
+      activityUi.pageSize = Number(form.elements?.namedItem?.("pageSize")?.value) || 15;
+      activityUi.page = 1;
+      return render();
     }
     if (form.id === "v20-config-form") {
       event.preventDefault();

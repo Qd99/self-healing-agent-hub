@@ -46,3 +46,6 @@ export function renderAudit(snapshot, options = {}) {
   return panel("Hub 操作记录", body) +
     panel("Autoloop 执行记录", options.views?.renderAutoloopRuns?.(options.autoloop) ?? "", "来自独立的 Autoloop 工作台，不与 Hub 操作记录合计。");
 }
+export { activityMuseModel, exportActivity } from "./model.js";
+export { renderActivityPage } from "./views.js";
+export { activityFeed } from "./controller.js";

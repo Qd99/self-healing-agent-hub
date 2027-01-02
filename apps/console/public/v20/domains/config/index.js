@@ -119,7 +119,7 @@ export function renderConfigDrawer(snapshot, state, { connections = "" } = {}) {
     <h2>全局配置</h2>
     <p>模型 / Key 配置中心。保存预算时会整对象合并，保留 params 与 freeTier。</p>
     ${form}
-    <p>监控配置请到 <a href="#metrics">指标</a>，路由规则请到 <a href="#engine">引擎</a>。</p>
+    <p>监控配置请到 <a href="#metrics">指标 · 监控配置</a>，路由规则请到 <a href="#engine">引擎 · 路由规则</a>。</p>
     ${connections}
     <div class="acts"><button class="muse-btn" data-action="config-close">关闭</button>${snapshot ? `<button class="muse-btn" data-action="logout">退出登录</button>` : ""}</div>
   </aside>`;

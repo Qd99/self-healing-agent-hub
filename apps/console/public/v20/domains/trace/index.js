@@ -166,3 +166,6 @@ export function renderTrace(r, { record, views = {}, page }) {
     )
   );
 }
+export { loadTrace } from "./controller.js";
+export { renderTracePage } from "./views.js";
+export { tracePageModel, waterfallBars } from "./model.js";

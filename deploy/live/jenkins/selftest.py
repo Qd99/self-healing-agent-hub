@@ -215,7 +215,7 @@ with HTTPServer(("127.0.0.1", 0), Package) as server:
         check("metadata-over-budget", capacity_bundle(count=0, pax_headers={"comment": "m" * CAPACITY["metadata_bytes"]}),
               error="Runtime metadata limit")
         long_names = capacity_bundle(count=CAPACITY["entries"] - len(baseline_entries),
-                                     prefix="apps/console/public/" + "/".join(["a" * 45] * 4))
+                                     prefix="apps/console/public/" + "/".join(["a" * 50] * 4))
         listing = sp.check_output(["tar", "-tvzf", "-"], input=long_names)
         print("long-listing bytes=" + str(len(listing)), flush=True)
         assert len(listing) > 1024 * 1024

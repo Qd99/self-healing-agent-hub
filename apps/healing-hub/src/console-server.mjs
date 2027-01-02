@@ -6,6 +6,7 @@ import { createWorkbenchConnectors } from "./workbench-connectors.mjs";
 import { parseRequirementRejection } from "./workbench-records.mjs";
 import { createIssueDraftStore } from "./issue-draft-store.mjs";
 import { createSuperagentService } from "./superagent-service.mjs";
+import { aggregateAiMetrics, createPhase3Ops } from "./phase3-ops.mjs";
 import { createIssuePublisher } from "./issue-publisher.mjs";
 import { createAutoloopConnector } from "./autoloop-connector.mjs";
 import { createServer } from "node:http";
@@ -127,6 +128,7 @@ export function createConsoleServer({
     sharedState: integrationsEnv.HEALING_SHARED_STATE === "1",
   });
   const issuePublisher=createIssuePublisher({env:integrationsEnv,fetchImpl:integrationsFetch,drafts:issueDrafts,workbench,consoleToken});
+  const phase3 = createPhase3Ops({ dataDir: storageRoot, clock });
   const collaboration = new Map();
   const streams = new Set();
   const masterKey = readSecret(integrationsEnv, "SUPERAGENT_MASTER_KEY");
@@ -157,6 +159,249 @@ export function createConsoleServer({
   }
   function closeCollaboration() {
     return Promise.all([...collaboration.values()].map((client) => client.close()));
+  }
+  async function collectUsage() {
+    try {
+      const superagent = await forProject();
+      const listed = await superagent.listAgents();
+      const usageById = {};
+      let costTotal = 0;
+      for (const agent of listed.agents ?? []) {
+        try {
+          const usage = await superagent.agentUsage(agent.id);
+          usageById[agent.id] = usage.usage ?? usage;
+          costTotal += Number(usageById[agent.id]?.costTotal) || 0;
+        } catch {
+          usageById[agent.id] = { costTotal: 0, runCount: 0 };
+        }
+      }
+      return { agents: listed.agents ?? [], usageById, costTotal, available: true };
+    } catch {
+      return { agents: [], usageById: {}, costTotal: 0, available: false };
+    }
+  }
+  async function collectAlertSources(snapshot) {
+    const sources = [];
+    const items = [];
+    const namespace = snapshot.monitoring?.namespaces?.[0];
+    if (namespace) {
+      try {
+        const findings = await service.monitoringFindings.list(
+          new URLSearchParams({ namespace, page: "1" }),
+        );
+        sources.push({ id: "findings", state: "ready", namespace });
+        for (const row of findings.items ?? []) {
+          items.push({
+            id: row.id || row.fingerprint,
+            title: row.title || row.summary || row.name || "监控 Finding",
+            source: "findings",
+            severity: row.severity || row.level || "unknown",
+            status: row.status || "firing",
+            at: row.at || row.updatedAt || row.startsAt || null,
+            summary: row.summary || row.message || "",
+          });
+        }
+      } catch (error) {
+        sources.push({
+          id: "findings",
+          state: error.status === 422 ? "unconfigured" : "error",
+          message: error.message,
+        });
+      }
+    } else {
+      sources.push({ id: "findings", state: "unconfigured", message: "监控命名空间未配置。" });
+    }
+    try {
+      const alerts = await workbench.read("alerts", snapshot, new URLSearchParams());
+      sources.push({ id: "workbench-alerts", state: "ready" });
+      for (const row of alerts.items ?? alerts.alerts ?? []) {
+        items.push({
+          id: row.id || row.fingerprint || row.name,
+          title: row.title || row.name || "告警",
+          source: "alerts",
+          severity: row.severity || "unknown",
+          status: row.status || row.state || "firing",
+          at: row.at || row.updatedAt || null,
+          summary: row.summary || row.message || "",
+        });
+      }
+    } catch (error) {
+      sources.push({
+        id: "workbench-alerts",
+        state: error.status === 422 || error.code === "WORKBENCH_UNCONFIGURED" ? "unconfigured" : "error",
+        message: error.message,
+      });
+    }
+    const persisted = await phase3.listAlertState();
+    const merged = items.map((item) => ({
+      ...item,
+      ...(persisted.overlays[item.id] ?? {}),
+      id: item.id,
+      title: item.title,
+    }));
+    const connected = sources.some((source) => source.state === "ready");
+    return {
+      configured: connected,
+      sources,
+      items: merged,
+      silences: persisted.silences,
+      rules: persisted.rules,
+      routes: persisted.routes,
+      configRevision: persisted.configRevision,
+      connection: connected
+        ? merged.length
+          ? "已接入告警源"
+          : "已接入但当前窗口 0 数据（零基线）"
+        : "未接入数据源（含配置入口）",
+    };
+  }
+  async function handlePhase3(route, request, response, identity) {
+    const write = async () => {
+      auth.assertWrite(request, identity);
+      const snapshot = await service.snapshot();
+      if (snapshot.storage?.status === "read-only")
+        throw new ConsoleError(503, "STORE_READ_ONLY", "主存储只读，暂停新的写入。");
+      return snapshot;
+    };
+    if (route === "/trust-ladder") {
+      if (request.method === "PUT") {
+        await write();
+        json(response, 200, await phase3.saveTrustLadder(await readBody(request)));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        json(response, 200, await phase3.readTrustLadder());
+      }
+      return true;
+    }
+    if (route === "/budget/policy") {
+      if (request.method === "PUT") {
+        await write();
+        json(response, 200, await phase3.saveBudgetPolicy(await readBody(request)));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        const usage = await collectUsage();
+        json(response, 200, await phase3.readBudgetPolicy(usage.available ? { costTotal: usage.costTotal } : null));
+      }
+      return true;
+    }
+    if (route === "/engine/simulate") {
+      requireMethod(request, "POST");
+      auth.assertWrite(request, identity);
+      const snapshot = await service.snapshot();
+      json(response, 200, phase3.simulate(snapshot.rules, await readBody(request)));
+      return true;
+    }
+    if (route === "/engine/breakers") {
+      requireMethod(request, "GET");
+      request.resume();
+      const usage = await collectUsage();
+      json(response, 200, await phase3.listBreakers(usage.available ? { costTotal: usage.costTotal } : null));
+      return true;
+    }
+    const breakerReset = /^\/engine\/breakers\/([A-Za-z0-9._:-]{1,80})\/reset$/.exec(route);
+    if (breakerReset) {
+      requireMethod(request, "POST");
+      await write();
+      await readBody(request);
+      json(response, 200, await phase3.resetBreaker(breakerReset[1]));
+      return true;
+    }
+    if (route === "/metrics/ai") {
+      requireMethod(request, "GET");
+      request.resume();
+      const usage = await collectUsage();
+      json(response, 200, aggregateAiMetrics(usage.agents, usage.usageById));
+      return true;
+    }
+    if (route === "/alerts/instances") {
+      requireMethod(request, "GET");
+      request.resume();
+      json(response, 200, await collectAlertSources(await service.snapshot()));
+      return true;
+    }
+    const alertAction = /^\/alerts\/instances\/([^/]+)\/(ack|resolve|escalate)$/.exec(route);
+    if (alertAction) {
+      requireMethod(request, "POST");
+      await write();
+      await readBody(request);
+      json(response, 200, await phase3.mutateAlert(decodeURIComponent(alertAction[1]), alertAction[2], identity.actor));
+      return true;
+    }
+    if (route === "/alerts/silences") {
+      if (request.method === "POST") {
+        await write();
+        json(response, 201, await phase3.createSilence(await readBody(request), identity.actor));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        const state = await phase3.listAlertState();
+        json(response, 200, { items: state.silences, configRevision: state.configRevision });
+      }
+      return true;
+    }
+    const silenceDelete = /^\/alerts\/silences\/([A-Za-z0-9._:-]{1,80})$/.exec(route);
+    if (silenceDelete) {
+      requireMethod(request, "DELETE");
+      await write();
+      request.resume();
+      json(response, 200, await phase3.deleteSilence(silenceDelete[1]));
+      return true;
+    }
+    if (route === "/alerts/rules") {
+      if (request.method === "PUT") {
+        await write();
+        json(response, 200, await phase3.saveAlertRules(await readBody(request)));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        const state = await phase3.listAlertState();
+        json(response, 200, { items: state.rules, configRevision: state.configRevision });
+      }
+      return true;
+    }
+    if (route === "/alerts/notifications/routes") {
+      if (request.method === "PUT") {
+        await write();
+        json(response, 200, await phase3.saveAlertRoutes(await readBody(request)));
+      } else {
+        requireMethod(request, "GET");
+        request.resume();
+        const state = await phase3.listAlertState();
+        json(response, 200, { items: state.routes, configRevision: state.configRevision });
+      }
+      return true;
+    }
+      const spans = /^\/advanced\/trace\/([a-f0-9]{16,32})\/spans$/.exec(route);
+    if (spans) {
+      requireMethod(request, "GET");
+      request.resume();
+      if (!service.advanced.enabled) {
+        json(response, 200, { traceId: spans[1], items: [], source: "none", configured: false });
+        return true;
+      }
+      const project = await service.advancedProject();
+      const trace = await service.advanced.trace(project, { workflow: "", after: 0, until: Number.MAX_SAFE_INTEGER });
+      const items = (trace.items ?? []).filter((row) => row.traceId === spans[1]);
+      json(response, 200, {
+        traceId: spans[1],
+        items: items.map((row) => ({
+          traceId: row.traceId,
+          spanId: row.spanId,
+          parentSpanId: row.parentSpanId ?? null,
+          name: row.stage || row.agent || row.spanId,
+          kind: row.source === "otlp" ? "http" : "tool",
+          startMs: row.startMs ?? null,
+          endMs: row.endMs ?? null,
+          status: row.status ?? row.state ?? null,
+        })),
+        source: items.length ? "otlp" : "none",
+        configured: true,
+      });
+      return true;
+    }
+    return false;
   }
   const autoloop=createAutoloopConnector({env:integrationsEnv,fetchImpl:integrationsFetch,clock});
   const advancedRoutes=createAdvancedRoutes({service,env:integrationsEnv,consoleToken,workerToken,auth,readBody,requireMethod,json,fetchImpl:integrationsFetch,clock});
@@ -511,6 +756,7 @@ export function createConsoleServer({
         json(response, 200, await service.repairPolicy[operation](await readBody(request), identity.actor));
         return;
       }
+      if (await handlePhase3(route, request, response, identity)) return;
       if(await advancedRoutes.manager(route,request,response,identity))return;
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);
@@ -816,7 +1062,7 @@ export function createConsoleServer({
   server.on("listening", () => service.reportObservation.start(assertSafeStorage));
   server.on("close", () => {
     clearInterval(sampleTimer);
-    void Promise.all([closeService(), issueDrafts.close(), closeCollaboration()]).catch(() => {});
+    void Promise.all([closeService(), issueDrafts.close(), closeCollaboration(), phase3.close()]).catch(() => {});
   });
   server.shutdown = () =>
     (shutdownPromise ||= (async () => {
@@ -827,7 +1073,7 @@ export function createConsoleServer({
           server.closeIdleConnections?.();
         });
       }
-      await Promise.all([closeService(), issueDrafts.close(), closeCollaboration()]);
+      await Promise.all([closeService(), issueDrafts.close(), closeCollaboration(), phase3.close()]);
     })());
   return server;
 }

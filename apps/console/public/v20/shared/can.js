@@ -6,6 +6,12 @@ export function can(snapshot, capability) {
   return snapshot.capabilities?.[capability] === true;
 }
 
+export function writeAllowed(snapshot) {
+  if (!snapshot || snapshot.storage?.status !== "ready") return false;
+  if (snapshot.capabilities?.writable === false) return false;
+  return true;
+}
+
 export function readonlyReason(snapshot) {
   if (!snapshot) return "尚未读取管理快照。";
   if (snapshot.storage?.status !== "ready")

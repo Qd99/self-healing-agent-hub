@@ -27,7 +27,7 @@ export const museGroups = Object.freeze([
   "其他",
 ]);
 const aliases = Object.freeze({
-  settings: { page: "overview", openConfig: true },
+  settings: { page: "metrics", openConfig: true, openMonitor: true },
   rules: { page: "engine" },
   safety: { page: "engine" },
   monitor: { page: "metrics" },
@@ -74,6 +74,7 @@ export function parseMuseRoute(hash = "") {
     record: params.get("record")?.slice(0, 180) || undefined,
     approvalId: selected === "approvals" ? params.get("id") : null,
     openConfig: Boolean(alias?.openConfig),
+    openMonitor: Boolean(alias?.openMonitor),
     legacy: Boolean(alias) || candidate === "",
     sourceHash: candidate,
   };
