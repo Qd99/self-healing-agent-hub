@@ -22,6 +22,7 @@ import { createHealingService } from "./console-service.mjs";
 import { checkGrafanaConnection } from "./grafana-connection.mjs";
 import { readSecret, readSecretFile } from "./secrets.mjs";
 import { parseJenkinsWorkspaceQuery } from "./jenkins-workspace-read.mjs";
+import { parseJenkinsConsoleQuery } from "./jenkins-console.mjs";
 import {
   canonicalPath,
   fail,
@@ -827,6 +828,17 @@ export function createConsoleServer({
       }
       if (await handlePhase3(route, request, response, identity)) return;
       if (await handlePhase4(route, request, response, identity)) return;
+      if (route === "/jenkins/trigger") {
+        requireMethod(request, "POST");
+        auth.assertWrite(request, identity);
+        const snapshot = await service.snapshot();
+        if (snapshot.storage?.status === "read-only")
+          throw new ConsoleError(503, "STORE_READ_ONLY", "主存储只读，暂停新的写入。");
+        if (snapshot.capabilities?.importCi !== true)
+          throw new ConsoleError(403, "FORBIDDEN", "当前会话没有 Jenkins 写权限。");
+        json(response, 200, await service.triggerJenkinsBuild(await readBody(request), snapshot));
+        return;
+      }
       if(await advancedRoutes.manager(route,request,response,identity))return;
       if (route === operations.snapshotRead.route) {
         requireMethod(request, operations.snapshotRead.method);
@@ -999,6 +1011,13 @@ export function createConsoleServer({
         if (new URL(request.url, "http://localhost").searchParams.size)
           throw new ConsoleError(400, "BAD_REQUEST", "Jenkins 阶段查询不接受参数。");
         json(response, 200, await service.readJenkinsStages());
+        return;
+      }
+      if (route === "/jenkins/console") {
+        requireMethod(request, "GET");
+        request.resume();
+        const params = new URL(request.url, "http://localhost").searchParams;
+        json(response, 200, await service.readJenkinsConsole(parseJenkinsConsoleQuery(params)));
         return;
       }
       const jenkinsWorkspaceAction = jenkinsWorkspaceOperations.get(route);

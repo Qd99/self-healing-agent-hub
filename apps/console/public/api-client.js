@@ -340,5 +340,9 @@ export function createApiClient({
     phase3Get: (path) => request(`/api/healing${path}`, { acceptSnapshot: () => false }),
     phase3Send: (path, method, body) =>
       request(`/api/healing${path}`, { method, body: body ?? {}, acceptSnapshot: () => false }),
+    jenkinsTrigger: (body) =>
+      request("/api/healing/jenkins/trigger", { method: "POST", body, acceptSnapshot: () => false }),
+    jenkinsConsole: (query = {}) =>
+      request("/api/healing/jenkins/console?" + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== null).map(([key, value]) => [key, String(value)])), { acceptSnapshot: () => false }),
   };
 }

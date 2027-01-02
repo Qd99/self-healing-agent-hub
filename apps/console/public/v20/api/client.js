@@ -60,7 +60,8 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
           path.startsWith("/api/healing/evals") ||
           path.startsWith("/api/healing/deploy/") ||
           path.startsWith("/api/healing/knowledge/") ||
-          path.startsWith("/api/healing/topology/"))
+          path.startsWith("/api/healing/topology/") ||
+          path.startsWith("/api/healing/jenkins/"))
       )
         return;
       const id = Object.keys(operations).find(
@@ -233,7 +234,7 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         throw failure("INVALID_ACTION", "不支持的管理工作区接口。");
       assertIdle();
       if (!activeScope) throw failure("AUTH_REQUIRED", "请先连接管理服务。");
-      const write = ["phase3Send", "rejectRequirementInbox", "saveIssueDraft", "publishIssueDraft", "repairMonitoringFinding", "writeAdvanced"].includes(method)
+      const write = ["phase3Send", "jenkinsTrigger", "rejectRequirementInbox", "saveIssueDraft", "publishIssueDraft", "repairMonitoringFinding", "writeAdvanced"].includes(method)
         || (method === "phase3Send");
       if (write && !csrfAvailable)
         throw failure("CSRF_REQUIRED", "请先连接管理服务，再执行此操作。");

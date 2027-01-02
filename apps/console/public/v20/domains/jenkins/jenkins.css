@@ -1,0 +1,32 @@
+.jk-page, .jk-jobs, .jk-drawer, .jk-confirm, .jk-inspector { min-width: 0; max-width: 100%; }
+.jk-jobs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.jk-jobs .p3-chip { max-width: 100%; overflow-wrap: anywhere; }
+.jk-search { display: grid; gap: 4px; min-width: 0; flex: 1 1 160px; font-size: 12.5px; }
+.jk-risk { display: inline-block; border-radius: 99px; padding: 1px 8px; font-size: 11px; border: 1px solid var(--line2); }
+.jk-risk.is-prod { color: #fff; background: #b42318; border-color: #b42318; }
+.jk-risk.is-deploy { background: #fff4e5; color: #9a3412; }
+.jk-risk.is-verify { background: var(--acc-soft); }
+.jk-drawer-wrap { justify-content: flex-end; }
+.jk-drawer {
+  width: min(520px, 100%);
+  max-width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  padding: 16px;
+  box-sizing: border-box;
+}
+.jk-confirm.is-prod { border: 2px solid #b42318; }
+.jk-danger { background: #b42318; color: #fff; border-color: #b42318; }
+.jk-inspector, .jk-drawer, .p3-table td, .p3-card { overflow-wrap: anywhere; }
+.jk-page .p3-table { min-width: 760px; }
+.jk-page .p3-table th,
+.jk-page .p3-table td:not(:first-child) { white-space: nowrap; }
+.jk-page .p3-table td:first-child { min-width: 180px; }
+.jk-stage { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; padding: 0; }
+.jk-stage.sel span { font-weight: 700; }
+@media (max-width: 900px) {
+  .jk-drawer { width: 100%; border-left: 0; }
+  .p3-table { min-width: 0; }
+}
