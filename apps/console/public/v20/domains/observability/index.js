@@ -1,11 +1,9 @@
 import { e, empty, formatTime } from "../../shared/view.js";
 import {
   choices,
-  field,
   listTable,
   notConnected,
   panel,
-  properties,
   sourceContent,
   submit,
   text,
@@ -19,9 +17,8 @@ const num = (value) =>
 const metricNames = { cpu: "CPU", memory: "内存", restarts: "重启次数" };
 
 export function renderSeries(series) {
-  const points = series.points.filter(
-    ([t]) => Number.isFinite(t) && Math.abs(t) <= 8.64e15,
-  );
+  const isTimestamp = (t) => Number.isFinite(t) && Math.abs(t) <= 8.64e15;
+  const points = series.points.filter(([t]) => isTimestamp(t));
   const valid = points.filter(([, v]) => Number.isFinite(v));
   if (!valid.length)
     return empty(
@@ -31,8 +28,13 @@ export function renderSeries(series) {
   const values = valid.map(([, v]) => v),
     min = Math.min(...values),
     max = Math.max(...values);
-  const lo = points[0][0],
-    hi = points.at(-1)[0];
+  const { start, end } = series;
+  const hasWindow = isTimestamp(start) && isTimestamp(end) && start < end &&
+    points.every(([t]) => t >= start && t <= end);
+  const times = points.map(([t]) => t);
+  const lo = hasWindow ? start : Math.min(...times);
+  const hi = hasWindow ? end : Math.max(...times);
+  const axisLabel = hasWindow ? "查询窗口" : "采样时间范围；查询窗口未知";
   const scale = Math.max(1, Math.abs(min), Math.abs(max));
   const span = max / scale - min / scale;
   const coordinates = ([t, value]) =>
@@ -63,7 +65,7 @@ export function renderSeries(series) {
     })
     .join(
       "",
-    )}</svg><div class="v-chart-labels"><span>${e(timestamp(lo))}</span><span>${e(timestamp(hi))}</span></div><p class="v-note">最小 ${e(num(min))} · 最大 ${e(num(max))} · 有效 ${valid.length}/${points.length}${series.partial ? " · 含数据源警告" : ""}</p><details><summary>查看采样表</summary>${listTable(
+    )}</svg><div class="v-chart-labels"><span>${e(timestamp(lo))}</span><span>${e(timestamp(hi))}</span></div><p class="v-note">${axisLabel} · 最小 ${e(num(min))} · 最大 ${e(num(max))} · 有效 ${valid.length}/${points.length}${series.partial ? " · 含数据源警告" : ""}</p><details><summary>查看采样表</summary>${listTable(
     ["北京时间", "观测值"],
     points.map(([t, value]) => [
       e(timestamp(t)),
@@ -100,84 +102,7 @@ export function renderMonitor(r, selection, namespaces) {
       "告警属于所选命名空间。",
     ) +
     notConnected(
-      "原型中的其它服务视图、历史告警与 Grafana 面板联动需单独补接。",
-    )
-  );
-}
-
-export function renderTrace(r, { record, views = {} }) {
-  const filters = `<form class="v-inline" data-local="trace">${field("workflow", "任务或工作流 ID", record?.startsWith("workflow:") ? record.slice(9) : "", { max: 160 })}${submit("查采集事件")}</form>`;
-  const jobs = sourceContent(r.jobs, (data) =>
-    listTable(
-      ["作业", "类型", "状态", "更新时间", "操作"],
-      data.items.map((row) => [
-        text(row.id),
-        text(row.kind),
-        text(row.state),
-        when(row.updatedAt || row.createdAt),
-        typeof row.id === "string"
-          ? `<a href="#trace?record=${encodeURIComponent(`job:${row.id}`)}">查看</a>`
-          : text(null),
-      ]),
-      "当前项目没有作业",
-    ),
-  );
-  const detail = !record?.startsWith("job:")
-    ? ""
-    : panel(
-        "作业详情",
-        sourceContent(r.job, (data) =>
-          properties([
-            ["ID", text(data.id)],
-            ["类型", text(data.kind)],
-            ["状态", text(data.state)],
-            ["配置档", text(data.profile)],
-            ["创建", when(data.createdAt)],
-            ["更新", when(data.updatedAt)],
-          ]),
-        ),
-        "",
-        '<a href="#trace">收起详情</a>',
-      );
-  const events = sourceContent(
-    r.trace,
-    (data) =>
-      listTable(
-        ["游标", "任务", "阶段", "来源", "状态", "时间"],
-        data.items.map((row) => [
-          text(row.cursor),
-          text(row.task),
-          text(row.stage),
-          text(row.source),
-          text(row.state),
-          when(row.at),
-        ]),
-        "没有已采集事件",
-      ) +
-      `<p class="v-note">游标 ${text(data.cursor)} · ${data.hasMore ? "只显示首批事件，还有后续记录" : "已到查询末尾"}。</p>`,
-  );
-  return (
-    panel(
-      "作业",
-      sourceContent(
-        r.profiles,
-        (data) =>
-          `<p class="v-note">独立执行配置：${data.enabled ? `已启用 · ${data.profiles.length} 项` : "未启用"}。</p>`,
-      ) + jobs,
-    ) +
-    detail +
-    panel(
-      "已采集的执行事件",
-      filters + events,
-      "只显示已收到的记录，不推断额外 span。",
-    ) +
-    panel(
-      "Autoloop 已登记的执行事件",
-      views.renderAutoloopTrace?.(r.autoloop) ?? "",
-      "来自 Autoloop 工作台的事件明细，不是 OTLP span。",
-    ) +
-    notConnected(
-      "完整瀑布、调用详情、跨源回放依赖真实 OTLP 采集，当前不冒充已接通。",
+      "Grafana 面板联动尚未接入。",
     )
   );
 }

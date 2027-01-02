@@ -1,137 +1,8 @@
-import { existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";
+import { argoEnvironment, existingOperations, jenkinsBuildResults, maxJenkinsStages, operations } from "./console-p1.mjs";
 
-const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const text = (v) => typeof v === "string";
-const nonempty = (v) => text(v) && v.length > 0;
-const integer = (v) => Number.isSafeInteger(v) && v >= 0;
-const date = (v) => text(v) && Number.isFinite(Date.parse(v));
-const one = (v, values) => values.includes(v);
-const check = (condition) => {
-  if (!condition)
-    throw Object.assign(new Error("管理服务返回的数据格式不正确。"), {
-      code: "INVALID_RESPONSE",
-    });
-};
+import { record, text, nonempty, integer, positiveInteger, boundedText, one, check, date } from "./response-primitives.mjs";
 
-function task(item) {
-  check(
-    record(item) &&
-      record(item.task) &&
-      nonempty(item.task.id) &&
-      text(item.title) &&
-      integer(item.revision),
-  );
-  check(record(item.task.metadata) && date(item.task.metadata.createdAt));
-  check(
-    record(item.status) &&
-      one(item.status.status, [
-        "pending",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "skipped",
-      ]),
-  );
-  check(
-    Number.isFinite(item.status.progress) &&
-      item.status.progress >= 0 &&
-      item.status.progress <= 100 &&
-      text(item.status.message),
-  );
-  check(
-    record(item.execution) &&
-      one(item.execution.phase, ["diagnose", "review", "execute", "done"]) &&
-      typeof item.execution.cancelRequested === "boolean",
-  );
-  if (item.reviewState !== undefined)
-    check(one(item.reviewState, ["pending", "approved", "rejected"]));
-  if (item.trace !== undefined) {
-    check(Array.isArray(item.trace));
-    for (const row of item.trace)
-      check(record(row) && text(row.id) && text(row.title) && text(row.status));
-  }
-  if (item.observation !== undefined) {
-    check(record(item.observation) && Array.isArray(item.observation.events));
-    for (const row of item.observation.events)
-      check(
-        record(row) &&
-          text(row.stage) &&
-          text(row.state) &&
-          date(row.observedAt),
-      );
-  }
-  if (item.proposal !== undefined)
-    check(
-      record(item.proposal) &&
-        text(item.proposal.id) &&
-        text(item.proposal.summary),
-    );
-  if (item.result !== undefined) {
-    check(
-      record(item.result) &&
-        typeof item.result.success === "boolean" &&
-        text(item.result.action),
-    );
-    if (item.result.error !== undefined)
-      check(
-        record(item.result.error) &&
-          text(item.result.error.code) &&
-          text(item.result.error.message),
-      );
-  }
-}
-
-function snapshot(value) {
-  check(
-    record(value) &&
-      value.apiVersion === 1 &&
-      value.mode === "live" &&
-      integer(value.revision),
-  );
-  check(
-    record(value.project) &&
-      ["id", "repo", "defaultBranch"].every((key) =>
-        nonempty(value.project[key]),
-      ),
-  );
-  check(
-    record(value.auth) &&
-      typeof value.auth.required === "boolean" &&
-      text(value.auth.actor),
-  );
-  check(
-    record(value.storage) && one(value.storage.status, ["ready", "read-only"]),
-  );
-  check(
-    date(value.generatedAt) &&
-      nonempty(value.csrfToken) &&
-      record(value.capabilities),
-  );
-  check(
-    Array.isArray(value.tasks) &&
-      Array.isArray(value.engines) &&
-      Array.isArray(value.activity),
-  );
-  for (const item of value.tasks) task(item);
-  if (value.protectedPathChange !== undefined) {
-    const change = value.protectedPathChange;
-    check(
-      record(change) && text(change.changeId) && /^[a-f0-9]{64}$/.test(change.changeId),
-    );
-    // Frozen task snapshots predate the limits for newly proposed rules.
-    check(Array.isArray(change.previousPaths) && change.previousPaths.every(nonempty));
-    check(
-      Array.isArray(change.protectedPaths) &&
-        change.protectedPaths.length <= 1000 &&
-        change.protectedPaths.every((path) => nonempty(path) && path.length <= 500),
-    );
-  }
-  for (const item of value.engines)
-    check(record(item) && text(item.id) && text(item.status));
-  for (const item of value.activity)
-    check(record(item) && text(item.id) && text(item.message) && date(item.at));
-}
+import { snapshot } from "./console-snapshot-response.mjs";
 
 /** Validate only the fields consumed by P1; permit compatible additions. */
 export function validateResponse(operationId, value) {
@@ -145,49 +16,65 @@ export function validateResponse(operationId, value) {
   return value;
 }
 
-export const jenkinsWorkspace = Object.freeze({
-  parts: Object.freeze(["logs", "report", "artifacts", "parameters"]),
-  views: Object.freeze(["summary", "queue", "nodes"]),
-  limits: Object.freeze({ builds: 6, artifacts: 100, queue: 50, nodes: 20, slots: 50 }),
-  sourceFingerprint: /^[a-f0-9]{64}$/,
-  stageId: /^[A-Za-z0-9_-]{1,80}$/,
-});
-
-export const isJenkinsArtifactName = (value) =>
-  text(value) && value === value.trim() && value !== "." && value !== ".." &&
-  /^[\p{L}\p{N}._-][\p{L}\p{N} ._()+-]{0,199}$/u.test(value);
+import { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace, validEvidenceFields } from "./jenkins-workspace.mjs";
+export { isJenkinsArtifactName, isJenkinsJobName, jenkinsWorkspace };
 
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
-const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
-export const githubWorkspace = Object.freeze({
-  pageSize: 20,
-  maxPage: 100,
-  issueListReadTimeoutMs: 18_000,
-  scope: "single-page",
-  reviews: Object.freeze([
-    "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING", "unknown",
-  ]),
-  files: Object.freeze([
-    "added", "removed", "modified", "renamed", "copied", "changed", "unchanged", "unknown",
-  ]),
-  checkStatuses: Object.freeze([
-    "queued", "in_progress", "completed", "waiting", "requested", "pending", "unknown",
-  ]),
-  checkConclusions: Object.freeze([
-    "success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure",
-  ]),
-});
+import { githubWorkspace } from "./github-workspace.mjs";
+export { githubWorkspace };
 
 export const isGithubWorkspaceRepo = (value) =>
   text(value) &&
   /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(value) &&
   ![".", ".."].includes(value.split("/")[1]);
 
+function deliveryReceipts(receipts, repo, observedAt) {
+  check(record(receipts) && one(receipts.state, ["ready", "missing", "invalid", "unconfigured"]));
+  const { artifact, activation } = receipts;
+  if (receipts.state !== "ready") {
+    check(artifact === null && activation === null);
+    return;
+  }
+  check(artifact !== null || activation !== null);
+  const receipt = (r, instant) => record(r) && r.repo === repo && githubHead(r.headCommitSha) &&
+    positiveInteger(r.buildNumber) && integer(r.timestampMs) && text(r.sourceFingerprint) &&
+    /^[a-f0-9]{64}$/.test(r.sourceFingerprint) && text(r.digest) && /^sha256:[a-f0-9]{64}$/.test(r.digest) &&
+    date(instant) && r.timestampMs <= Date.parse(instant) && Date.parse(instant) <= Date.parse(observedAt);
+  if (artifact !== null) check(receipt(artifact, artifact?.producedAt) && positiveInteger(artifact.prNumber) &&
+    githubHead(artifact.baseCommitSha) && githubHead(artifact.expectedTreeSha));
+  if (activation !== null) check(receipt(activation, activation?.activatedAt) && githubHead(activation.revision) &&
+    activation.result === "activated");
+}
+
+function deliveryEnvironment(value) {
+  check(nonempty(value.projectId) && boundedText(value.projectId, 512) && isGithubWorkspaceRepo(value.repo));
+  const id = (name) => text(name) && /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(name);
+  if (Object.hasOwn(value, "environments")) {
+    const rows = value.environments;
+    check(value.environment === undefined && Array.isArray(rows) && rows.length <= argoEnvironment.maxBindings &&
+      rows.every(id) && new Set(rows).size === rows.length);
+    return;
+  }
+  const sync = (v) => v === null || one(v, argoEnvironment.sync);
+  const health = (v) => v === null || one(v, argoEnvironment.health);
+  check([value.environment, value.application, value.applicationNamespace, value.destinationNamespace].every(id) &&
+    typeof value.matchesProjectRepo === "boolean" && date(value.observedAt) &&
+    typeof value.comparisonVerified === "boolean" && typeof value.deploymentPending === "boolean" &&
+    (value.instanceCreatedAt === null || date(value.instanceCreatedAt)) &&
+    (value.reconciledAt === null || date(value.reconciledAt)) &&
+    sync(value.sync) && health(value.health) && (value.revision === null || githubHead(value.revision)));
+  check(Array.isArray(value.resources) && value.resources.length <= argoEnvironment.maxResources &&
+    value.resources.every(r => record(r) && text(r.kind) && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(r.kind) &&
+      id(r.name) && r.namespace === value.destinationNamespace && sync(r.sync) && health(r.health)));
+  check(Array.isArray(value.history) && value.history.length <= argoEnvironment.maxHistory &&
+    value.history.every(h => record(h) && integer(h.id) && githubHead(h.revision) && date(h.deployedAt)));
+  if (value.receipts !== undefined) deliveryReceipts(value.receipts, value.repo, value.observedAt);
+}
+
 const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
-const boundedText = (value, limit) => text(value) && value.length <= limit;
 const boundedGitHubPage = (items, validate) =>
   Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
 
@@ -242,11 +129,27 @@ function githubDetail(value) {
   githubPage(value);
 }
 
+const jenkinsFingerprint = (value) => text(value) && jenkinsWorkspace.sourceFingerprint.test(value);
+const jenkinsObservedAt = (value) => date(value) && new Date(value).toISOString() === value;
+
 function jenkinsBinding(value) {
-  check(nonempty(value.projectId) && date(value.observedAt) &&
-    new Date(value.observedAt).toISOString() === value.observedAt &&
-    (value.sourceFingerprint === null || (text(value.sourceFingerprint) &&
-      jenkinsWorkspace.sourceFingerprint.test(value.sourceFingerprint))));
+  check(nonempty(value.projectId) && jenkinsObservedAt(value.observedAt) &&
+    (value.sourceFingerprint === null || jenkinsFingerprint(value.sourceFingerprint)));
+}
+
+function jenkinsJobs({ projectId, sourceFingerprint, observedAt, state, items }) {
+  check(nonempty(projectId) && projectId.trim() && one(state, jenkinsStates) &&
+    (jenkinsFingerprint(sourceFingerprint) || (state === "unconfigured" && sourceFingerprint === null)) &&
+    (observedAt === undefined || jenkinsObservedAt(observedAt)) &&
+    Array.isArray(items) && (one(state, ["ready", "partial"]) || items.length === 0));
+  const names = new Set();
+  const fingerprints = new Set();
+  for (const item of items) {
+    check(record(item) && isJenkinsJobName(item.jobName) && !names.has(item.jobName) &&
+      jenkinsFingerprint(item.sourceFingerprint) && !fingerprints.has(item.sourceFingerprint));
+    names.add(item.jobName);
+    fingerprints.add(item.sourceFingerprint);
+  }
 }
 
 function jenkinsBuilds(value) {
@@ -256,12 +159,14 @@ function jenkinsBuilds(value) {
   for (const [i, build] of value.items.entries()) {
     check(record(build) && positiveInteger(build.number) && (i === 0 || value.items[i - 1].number > build.number) &&
       integer(build.timestampMs) && typeof build.building === "boolean" &&
+      (build.eventId === undefined || jenkinsFingerprint(build.eventId)) &&
       (build.result === null || one(build.result, jenkinsBuildResults)) && nullableInteger(build.durationMs) &&
       one(build.stagesState, jenkinsResourceStates) && Array.isArray(build.stages) && build.stages.length <= maxJenkinsStages);
     const ids = new Set();
     for (const stage of build.stages) {
       check(record(stage) && text(stage.id) && jenkinsWorkspace.stageId.test(stage.id) && !ids.has(stage.id) &&
         nonempty(stage.name) && stage.name.length <= 200 && stage.name.trim() &&
+        (stage.startTimeMillis === undefined || integer(stage.startTimeMillis)) &&
         text(stage.status) && /^[A-Z][A-Z0-9_]{0,39}$/.test(stage.status) && integer(stage.durationMs));
       ids.add(stage.id);
     }
@@ -274,6 +179,7 @@ function jenkinsBuildDetail(value) {
     positiveInteger(value.buildNumber) && integer(value.timestampMs) && one(value.part, jenkinsWorkspace.parts));
   check(value.part === "logs" ? text(value.stageId) && jenkinsWorkspace.stageId.test(value.stageId) : value.stageId === null);
   const { part, state, metadata, data } = value;
+  check(validEvidenceFields(value));
   if (part === "parameters" && state === "ready") {
     check(record(metadata) && nonempty(metadata.jobName) &&
       ((metadata.branch === null && metadata.commitSha === null) ||
@@ -288,7 +194,7 @@ function jenkinsBuildDetail(value) {
   } else if (part === "artifacts" && one(state, ["ready", "partial", "no-data"])) {
     check(record(data) && Array.isArray(data.names) && data.names.length <= jenkinsWorkspace.limits.artifacts &&
       data.names.every(isJenkinsArtifactName));
-  } else check(data === null);
+  } else if (part !== "parameters" || state !== "ready") check(data === null);
 }
 
 function jenkinsRuntime(value) {
@@ -319,6 +225,8 @@ function jenkinsRuntime(value) {
   }
   if (view === "summary") check(queue.items.length === 0 && nodes.items.length === 0);
 }
+
+import { governanceResponse } from "./testing-governance-response.mjs";
 
 export function validateExisting(action, value) {
   check(Object.hasOwn(existingOperations, action) && record(value));
@@ -351,8 +259,30 @@ export function validateExisting(action, value) {
           integer(value.revision),
       );
       break;
+    case "alert-history": {
+      // The native view is explicitly limited to the first local ledger page.
+      const { items, page, total, pageSize, pageCount } = value;
+      const keys = ["hub-queue", "hub-long-queue", "hub-store-read-only", "worker-no-online-engine",
+        "jenkins-last-build-failed", "jenkins-read-unavailable"];
+      check(page === 1 && pageSize === 20 && integer(total) && total <= 2000 &&
+        pageCount === Math.max(1, Math.ceil(total / pageSize)) && Array.isArray(items) &&
+        items.length === Math.min(total, pageSize));
+      for (const row of items) check(record(row) && nonempty(row.project) && row.project.length <= 4096 &&
+        one(row.key, keys) && one(row.state, ["firing", "resolved"]) &&
+        date(row.at) && new Date(row.at).toISOString() === row.at);
+      break;
+    }
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "delivery-environment":
+      deliveryEnvironment(value);
+      break;
+    case "testing-governance":
+      governanceResponse(value);
+      break;
+    case "jenkins-jobs":
+      jenkinsJobs(value);
       break;
     case "jenkins-builds":
       jenkinsBuilds(value);
@@ -410,6 +340,13 @@ export function validateExisting(action, value) {
       break;
     case "github-detail":
       githubDetail(value);
+      break;
+    case "panel-catalog":
+      check(nonempty(value.namespace) && record(value.dashboard) && nonempty(value.dashboard.uid) &&
+        Array.isArray(value.dashboards) && value.dashboards.includes(value.dashboard.uid) &&
+        Array.isArray(value.datasources) && Array.isArray(value.panels) &&
+        value.panels.every(p => record(p) && Number.isSafeInteger(p.id) &&
+          p.id > 0 && text(p.title) && typeof p.canEmbed === "boolean"));
       break;
     case "series":
       check(

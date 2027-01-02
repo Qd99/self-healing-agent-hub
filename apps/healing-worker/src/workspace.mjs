@@ -372,61 +372,67 @@ export function createWorkspaceEngine(
           evidence: { checkId: id, exitCode },
         }));
         await active(options);
-        let modelStarted;
-        const generated = validateGeneration(
-          await generate(
-            {
-              task: {
-                id: task.id,
-                type: task.type,
-                repo: task.repo,
-                branch: task.branch,
-                commitSha: task.commitSha,
+        let modelStarted, generated;
+        try {
+          generated = validateGeneration(
+            await generate(
+              {
+                task: {
+                  id: task.id,
+                  type: task.type,
+                  repo: task.repo,
+                  branch: task.branch,
+                  commitSha: task.commitSha,
+                },
+                hubFindings,
+                findings,
+                failures,
+                context: await collectContext(cwd, {
+                  configPaths: config.model.contextPaths ?? [],
+                  safety,
+                  failures: failures.map(({ exitCode, stdout, stderr }) => ({
+                    exitCode,
+                    stdout: boundedCheckLog(stdout),
+                    stderr: boundedCheckLog(stderr),
+                  })),
+                  git,
+                  signal: options.signal,
+                }),
+                ...(claim.context?.knowledge?.items?.length
+                  ? {
+                      engineeringKnowledge: {
+                        untrusted: true,
+                        ...claim.context.knowledge,
+                      },
+                    }
+                  : {}),
               },
-              hubFindings,
-              findings,
-              failures,
-              context: await collectContext(cwd, {
-                configPaths: config.model.contextPaths ?? [],
-                safety,
-                failures: failures.map(({ exitCode, stdout, stderr }) => ({
-                  exitCode,
-                  stdout: boundedCheckLog(stdout),
-                  stderr: boundedCheckLog(stderr),
-                })),
-                git,
+              {
                 signal: options.signal,
-              }),
-              ...(claim.context?.knowledge?.items?.length
-                ? {
-                    engineeringKnowledge: {
-                      untrusted: true,
-                      ...claim.context.knowledge,
-                    },
-                  }
-                : {}),
-            },
-            {
-              signal: options.signal,
-              onObserve: options.onObserve,
-              onRequestStart() {
-                modelStarted = Date.now();
-                observe(options, "model", "start");
+                onObserve: options.onObserve,
+                onRequestStart() {
+                  modelStarted = Date.now();
+                  observe(options, "model", "start");
+                },
+                onContextBudget: options.onContextBudget,
+                repairPolicy: safety.repairPolicy,
+                checkCount: before.length,
               },
-              onContextBudget: options.onContextBudget,
-              repairPolicy: safety.repairPolicy,
-              checkCount: before.length,
-            },
-          ),
-          safety.repairPolicy,
-        );
-        if (modelStarted !== undefined)
-          observe(options, "model", "returned", {
-            durationMs: Math.min(
-              86400000,
-              Math.max(0, Date.now() - modelStarted),
             ),
-          });
+            safety.repairPolicy,
+          );
+        } finally {
+          if (
+            modelStarted !== undefined &&
+            (generated || !options.signal?.aborted)
+          )
+            observe(options, "model", generated ? "returned" : "error", {
+              durationMs: Math.min(
+                86400000,
+                Math.max(0, Date.now() - modelStarted),
+              ),
+            });
+        }
         await active(options);
         observe(options, "apply", "start");
         await applyChanges(cwd, generated.changes, safety);

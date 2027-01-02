@@ -1,3 +1,17 @@
+import { isJenkinsJobName, jenkinsWorkspace } from "../api/contract.generated.js";
+import { governanceAvailable } from "../domains/tests/index.js";
+import { knowledgePages } from "../domains/knowledge/index.js";
+import { reviewBinding } from "../domains/approvals/index.js";
+
+// Both the request and the displayed response must belong to the current configured job.
+export function jenkinsBuildBinding(s) {
+  const j = s.integrations?.jenkins, p = s.project;
+  if (j?.configured !== true || !p?.id || !isJenkinsJobName(j.jobName) ||
+      typeof j.sourceFingerprint !== "string" || !jenkinsWorkspace.sourceFingerprint.test(j.sourceFingerprint))
+    return null;
+  return [p.id, j.jobName, j.sourceFingerprint];
+}
+
 const request = (key, action, query) => ({ key, action, query });
 
 export function monitorSelection(record, configuredNames = []) {
@@ -17,7 +31,8 @@ export function requirementsSelection(record) {
     page = "1",
     number = "",
     commentsPage = "1",
-  ] = (record || "").split(":", 5);
+    reviewPage = "1",
+  ] = (record || "").split(":", 6);
   return {
     mode: mode === "prs" ? "prs" : "issues",
     state: ["all", "open", "closed"].includes(state) ? state : "open",
@@ -25,6 +40,9 @@ export function requirementsSelection(record) {
     number: /^[1-9][0-9]{0,9}$/.test(number) ? Number(number) : null,
     commentsPage: /^[1-9][0-9]?$|^100$/.test(commentsPage)
       ? Number(commentsPage)
+      : 1,
+    reviewPage: /^[1-9][0-9]?$/.test(reviewPage) && Number(reviewPage) <= 50
+      ? Number(reviewPage)
       : 1,
   };
 }
@@ -37,10 +55,12 @@ export function workspaceRequests(route, snapshot) {
   // it directly instead of implying the Hub snapshot already contains it.
   const autoloop = () => [request("autoloop", "autoloopRead")];
   switch (route.page) {
+    case "jenkins":
+      return jenkinsBuildBinding(snapshot) ? [request("jenkinsBuilds", "jenkinsBuildsRead")] : [];
     case "overview":
       return autoloop();
     case "requirements": {
-      const { mode, state, page, number, commentsPage } =
+      const { mode, state, page, number, commentsPage, reviewPage } =
         requirementsSelection(r);
       const pr = mode === "prs";
       return [
@@ -51,6 +71,20 @@ export function workspaceRequests(route, snapshot) {
                 number,
                 page: commentsPage,
               }),
+            ]
+          : []),
+        ...(!pr && number && number <= 1e9
+          ? [
+              request("reviewHistory", "recordsRead", {
+                kind: "review", issueNumber: number, history: 1, page: reviewPage, pageSize: 20,
+              }),
+              {
+                ...request("reviewCurrent", "recordsRead", (detail) => {
+                  const binding = reviewBinding(detail, number, snapshot.project);
+                  return binding ? { kind: "review", ...binding, page: 1, pageSize: 20 } : null;
+                }),
+                after: "detail",
+              },
             ]
           : []),
       ];
@@ -69,6 +103,13 @@ export function workspaceRequests(route, snapshot) {
       ];
     }
     case "tests": {
+      if (r === "unattended") {
+        const g = route.governance;
+        if (!governanceAvailable(snapshot) || !g) return [];
+        const reads = [request("governanceList", "testingGovernanceRead", { page: g.page, pageSize: 20 })];
+        if (g.batchId) reads.push(request("governanceDetail", "testingGovernanceRead", { batchId: g.batchId, revision: g.revision }));
+        return reads;
+      }
       const page = advancedPage(r);
       return [
         request("jobs", "jobsRead", { page }),
@@ -79,6 +120,7 @@ export function workspaceRequests(route, snapshot) {
       ];
     }
     case "monitor": {
+      if (r === "history") return [request("alertHistory", "alertHistoryRead", { page: 1 })];
       const query = monitorSelection(
         r,
         Array.isArray(snapshot.monitoring?.namespaces)
@@ -100,17 +142,11 @@ export function workspaceRequests(route, snapshot) {
       return autoloop();
     case "audit":
       return autoloop();
-    case "knowledge":
-      return [
-        request("knowledge", "recordsRead", {
-          kind: "knowledge",
-          page: advancedPage(r),
-        }),
-        request("evaluation", "recordsRead", {
-          kind: "evaluation",
-          page: advancedPage(r),
-        }),
-      ];
+    case "knowledge": {
+      const pages = knowledgePages(r);
+      return ["knowledge", "evaluation"].map(kind =>
+        request(kind, "recordsRead", { kind, page: pages[kind] }));
+    }
     case "radar":
       return [
         request("radar", "recordsRead", {
@@ -150,21 +186,44 @@ export function createWorkspaceLoader({
       value = Object.fromEntries(
         specs.map(({ key: item }) => [item, { state: "loading" }]),
       );
-      for (const spec of specs) {
+      function settle(spec, result) {
+        value = { ...value, [spec.key]: result };
+        for (const next of specs) {
+          if (next.after !== spec.key) continue;
+          if (result.state === "ready") load(next, result.value);
+          else value = { ...value, [next.key]: { state: "missing" } };
+        }
+        onChange();
+      }
+      function load(spec, dependency) {
+        let queryWorkflow, requestedRecordPage, requestedSamplePage;
         void Promise.resolve()
-          .then(() =>
-            signal.aborted
-              ? null
-              : api.readExisting(spec.action, { query: spec.query, signal }),
-          )
+          .then(() => {
+            if (signal.aborted) return null;
+            const query = typeof spec.query === "function" ? spec.query(dependency) : spec.query;
+            if (spec.key === "trace" && spec.action === "traceRead" && typeof query?.workflow === "string")
+              queryWorkflow = query.workflow;
+            if (["radar", "knowledge", "evaluation"].includes(spec.key) && spec.action === "recordsRead" && query?.kind === spec.key &&
+                Number.isSafeInteger(query.page) && query.page > 0)
+              requestedRecordPage = query.page;
+            if (spec.key === "samples" && spec.action === "samplesRead" && Number.isSafeInteger(query?.page))
+              requestedSamplePage = query.page;
+            return query === null ? null : api.readExisting(spec.action, { query, signal });
+          })
           .then(
             (data) => {
               if (signal.aborted) return;
-              value = { ...value, [spec.key]: { state: "ready", value: data } };
-              onChange();
+              settle(spec, data === null ? { state: "missing" } : {
+                state: "ready", value: data,
+                ...(queryWorkflow ? { queryWorkflow } : {}),
+                ...(requestedRecordPage ? { requestedRecordPage } : {}),
+                ...(requestedSamplePage ? { requestedSamplePage } : {}),
+              });
             },
             (error) => {
               if (signal.aborted) return;
+              if (spec.action === "alertHistoryRead" && error?.status === 401)
+                return settle(spec, { state: "unauthenticated" });
               if (
                 error?.status === 401 &&
                 error.code === "AUTH_REQUIRED" &&
@@ -173,11 +232,17 @@ export function createWorkspaceLoader({
                 onUnauthorized();
                 return;
               }
-              value = { ...value, [spec.key]: { state: errorState(error) } };
-              onChange();
+              if (spec.action === "alertHistoryRead" && error?.code === "ADVANCED_DISABLED" && error.status === 403)
+                return settle(spec, { state: "disabled" });
+              if (spec.action === "alertHistoryRead" && error?.code === "ALERT_HISTORY_SCOPE_UNVERIFIED")
+                return settle(spec, { state: "scope-unverified" });
+              settle(spec, { state: errorState(error),
+                ...(spec.action === "testingGovernanceRead" ? { code: error?.code } : {}) });
             },
           );
       }
+      for (const spec of specs)
+        if (!spec.after) load(spec);
     },
     dispose() {
       controller?.abort();

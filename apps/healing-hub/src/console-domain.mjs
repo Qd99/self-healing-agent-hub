@@ -21,8 +21,8 @@ import {
 } from "../../../packages/contract/src/console-p1.mjs";
 import { exportMonitoringConfig } from "../../console/public/monitoring-model.js";
 import { HealingError } from "./console-store.mjs";
-import { normalizeVerificationPolicy } from "./github-verification.mjs";
-import { validateWorkbenchRecords } from "./workbench-records.mjs";
+import { inspectDeliveryBinding } from "./github-verification.mjs";
+import { projectOf, validateWorkbenchRecords } from "./workbench-records.mjs";
 
 export const TASK_TYPES = new Set(Object.keys(taskTypes));
 export const PRIORITIES = new Set(Object.keys(taskPriorities));
@@ -205,7 +205,7 @@ const budgetFields = [
   "files",
 ];
 
-function exactFields(value, fields) {
+export function exactFields(value, fields) {
   if (
     Object.keys(object(value)).length !== fields.length ||
     fields.some((key) => !Object.hasOwn(value, key))
@@ -922,7 +922,12 @@ export function validateStoredState(state) {
     text(entry.task.payload.repo, 200);
     branchName(entry.task.payload.branch);
     integer(entry.task.payload.context?.retryCount, 10000);
-    const source = entry.task.payload.context.source;
+    const { source, issueNumber } = entry.task.payload.context;
+    if (issueNumber !== undefined) {
+      const [id] = JSON.parse(entry.projectScope);
+      const scope = projectOf({ id: text(id), repo: entry.task.payload.repo });
+      if (integer(issueNumber) < 1 || entry.projectScope !== scope) invalid();
+    }
     if (source) {
       object(source);
       if (
@@ -945,8 +950,7 @@ export function validateStoredState(state) {
     validateTrigger(entry, originalEvents);
     if (
       entry.verificationPolicy &&
-      normalizeVerificationPolicy(entry.verificationPolicy)?.policyHash !==
-        entry.verificationPolicy.policyHash
+      inspectDeliveryBinding(entry).policyHashMismatch
     )
       invalid();
     object(entry.task.metadata);
@@ -975,7 +979,7 @@ export function validateStoredState(state) {
       validateStoredBudget(entry.lease, entry);
     } else if (entry.status.status === "running") invalid();
     if (entry.interruption !== undefined)
-      member(entry.interruption, new Set(["cancelled", "lease-expired"]));
+      member(entry.interruption, new Set(["cancelled", "lease-expired", "owner-handoff"]));
     if (entry.blockedByReconciliation) {
       const blocked = object(entry.blockedByReconciliation);
       if (
@@ -1120,10 +1124,13 @@ export function validateStoredState(state) {
     invalid();
 }
 
-export function publicTask(entry) {
+export function publicTask(entry, scope) {
   // Nothing from the private lease or routing/safety control state is spread.
-  const task = entry.task;
+  const { task, projectScope } = entry;
+  const { retryCount, retryOf, issueNumber, source, commitSha, ciJobUrl } =
+    task.payload.context;
   return {
+    deliveryBinding: inspectDeliveryBinding(entry).binding,
     task: {
       id: task.id,
       type: task.type,
@@ -1134,17 +1141,10 @@ export function publicTask(entry) {
         files: copy(task.payload.files),
         errorDetails: { message: task.payload.errorDetails.message },
         context: {
-          retryCount: task.payload.context.retryCount,
-          ...(task.payload.context.source
-            ? {
-                source: copy(task.payload.context.source),
-                commitSha: task.payload.context.commitSha,
-                ciJobUrl: task.payload.context.ciJobUrl,
-              }
-            : {}),
-          ...(task.payload.context.retryOf
-            ? { retryOf: task.payload.context.retryOf }
-            : {}),
+          retryCount,
+          ...(scope && scope === projectScope && issueNumber && { issueNumber }),
+          ...(source ? { source: copy(source), commitSha, ciJobUrl } : {}),
+          ...(retryOf ? { retryOf } : {}),
         },
       },
       metadata: {

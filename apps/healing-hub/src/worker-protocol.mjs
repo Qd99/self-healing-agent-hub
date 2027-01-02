@@ -3,6 +3,7 @@
  * cancellation-acknowledgment protocol for the Healing Hub control plane.
  */
 import { randomUUID } from "node:crypto";
+import { autoloopOwns } from "./autoloop-dispatch.mjs";
 import {
   MAX_WORKER_RESPONSE_BYTES,
   normalizeCandidateV2,
@@ -133,8 +134,70 @@ function rememberReceipt(
   });
 }
 
+function traceOutcome(entry) {
+  if (entry.executionPhase === "review") return "proposed";
+  if (entry.cancellationRequested || entry.status.status === "cancelled")
+    return "cancelled";
+  if (entry.status.status === "failed") return "failed";
+  return entry.result.action === "skipped" ? "skipped" : "succeeded";
+}
+
+export function retireWorkerLeases(state, time, { audit, markReconciliation }) {
+  let changed = false;
+  const at = time.toISOString();
+  for (const entry of state.tasks) {
+    const handoff = autoloopOwns(entry.task.type);
+    if (!entry.lease) {
+      const message = "旧文档任务未派发，Worker 路由已停用，需人工处理。";
+      if (handoff && !entry.engineDispatch && entry.status.status === "pending" &&
+          entry.status.message !== message) {
+        entry.status.message = message;
+        entry.revision += 1;
+        changed = true;
+      }
+      continue;
+    }
+    if (!handoff && Date.parse(entry.lease.expiresAt) > time.getTime()) continue;
+    const message = handoff
+      ? "旧 Worker 租约已停止授予新操作，外部执行是否结束未知，请人工核对。"
+      : "执行器租约已过期，执行结果未知；请确认外部变更后再重试。";
+    entry.result = failureResult(entry, handoff ? "OWNER_HANDOFF" : "LEASE_EXPIRED", message, at);
+    entry.status = {
+      ...entry.status,
+      status: "failed",
+      completedAt: at,
+      message,
+    };
+    entry.executionPhase = "done";
+    entry.revision += 1;
+    entry.terminalLease = copy(entry.lease);
+    entry.interruption = handoff ? "owner-handoff" : "lease-expired";
+    if (handoff || entry.lease.phase === "execute")
+      markReconciliation(
+        state,
+        entry,
+        handoff ? message : "执行租约已过期，外部操作结果需要核对。",
+        at,
+        { name: "管理服务" },
+      );
+    delete entry.lease;
+    audit(
+      state,
+      "failed",
+      message,
+      { name: "管理服务" },
+      at,
+      entry.task.id,
+      "error",
+    );
+    changed = true;
+  }
+  return changed;
+}
+
 export function createWorkerProtocol({
   leaseMs,
+  traceQuality,
   integrationsEnv,
   advanced,
   workerMutation,
@@ -145,6 +208,44 @@ export function createWorkerProtocol({
   cancelFlow,
   markReconciliation,
 }) {
+  async function finishRun(id, body, actor, operation) {
+    if (!traceQuality.enabled) return workerMutation(actor, operation);
+    let queuedScope;
+    const response = await workerMutation(
+      actor,
+      (state, config, identity, time) => {
+        const entry = taskFor(state, id);
+        const lease = entry.lease ?? entry.terminalLease;
+        const outcome = operation(state, config, identity, time);
+        // A terminal lease may accept more evidence, but only its first
+        // receipt contributes a sample. Proposals end a separate lease.
+        if (
+          lease &&
+          outcome.changed &&
+          !entry.lease &&
+          entry.projectScope &&
+          (entry.executionPhase === "review" || entry.receipts?.length === 1)
+        ) {
+          queuedScope = entry.projectScope;
+          traceQuality.enqueue(state, {
+            scope: queuedScope,
+            taskId: id,
+            taskType: entry.task.type,
+            workerId: lease.workerId,
+            phase: lease.phase,
+            leaseId: lease.id,
+            retryCount: entry.task.payload.context.retryCount,
+            result: traceOutcome(entry),
+            qualityTrace: body.qualityTrace,
+          });
+        }
+        return outcome;
+      },
+    );
+    await traceQuality.flushAfterReceipt(queuedScope);
+    return response;
+  }
+
   return {
     async claim(body, actor) {
       let project;
@@ -231,6 +332,7 @@ export function createWorkerProtocol({
             .reverse()
             .filter(
               (task) =>
+                !autoloopOwns(task.task.type) &&
                 task.engineId === engineId &&
                 (!task.projectScope || task.projectScope === owner) &&
                 (repo === undefined || task.task.payload.repo === repo) &&
@@ -424,6 +526,7 @@ export function createWorkerProtocol({
               expiresAt: entry.lease.expiresAt,
             },
             context: {
+              ...(traceQuality.enabled ? { qualityTraceVersion: 1 } : {}),
               safety: {
                 ...copy(entry.safety),
                 ...taskProtection(state, entry),
@@ -529,7 +632,7 @@ export function createWorkerProtocol({
     },
 
     proposal(id, body, actor) {
-      return workerMutation(actor, (state, config, identity, time) => {
+      return finishRun(id, body, actor, (state, config, identity, time) => {
         object(body);
         const existing = taskFor(state, id);
         if (body.submissionId !== undefined && existing.proposalSubmission) {
@@ -733,7 +836,7 @@ export function createWorkerProtocol({
     },
 
     complete(id, body, actor) {
-      return workerMutation(actor, (state, config, identity, time) => {
+      return finishRun(id, body, actor, (state, config, identity, time) => {
         const context = receiptContext(state, id, body, identity, "complete");
         if (context.replay) return context.replay;
         const { entry, lease, fingerprint, late } = context;
@@ -846,7 +949,7 @@ export function createWorkerProtocol({
     },
 
     acknowledgeCancellation(id, body, actor) {
-      return workerMutation(actor, (state, config, identity, time) => {
+      return finishRun(id, body, actor, (state, config, identity, time) => {
         const context = receiptContext(state, id, body, identity, "cancelled");
         if (context.replay) return context.replay;
         const { entry, lease, fingerprint, late } = context;

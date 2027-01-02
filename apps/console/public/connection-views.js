@@ -6,7 +6,7 @@ import { normalizeMonitoringConfig } from "./monitoring-model.js";
 import { uiButton, uiStatus } from "./ui.js";
 
 export const managementPages = {
-  approvals: { title: "审批中心", icon: "GitPullRequestArrow" },
+  approvals: { title: "审批", icon: "GitPullRequestArrow" },
   monitoring: { title: "监控面板", icon: "ChartNoAxesCombined" },
   rules: { title: "路由规则", icon: "Workflow" },
   safety: { title: "安全策略", icon: "ShieldCheck" },
@@ -48,6 +48,13 @@ const configureButton = (service, field) =>
 
 export function renderSessionForm(s) {
   return `<section class="ui-card cs-session" aria-label="管理服务登录"><h2>${icon("LockKeyhole", 18)}连接管理服务</h2><p>输入管理令牌建立当前浏览器会话。</p><form id="session-form"><label class="ui-field" for="session-token"><span class="ui-field-label">管理令牌</span><input class="ui-input" id="session-token" name="token" type="password" required autocomplete="off" spellcheck="false" ${s.authPending ? "disabled" : ""}></label>${s.authError ? `<p class="form-error" role="alert">${e(s.authError)}</p>` : ""}<div class="form-actions">${uiButton({ label: s.authPending ? "连接中…" : "登录", icon: "ArrowRight", type: "submit", variant: "primary", loading: s.authPending })}</div></form><p class="cs-contract-note">令牌不会保存到浏览器本地存储。</p></section>`;
+}
+
+function integrationLabel(flag, state) {
+  if (state.authRequired) return "无权读取配置";
+  if (state.loading) return "正在读取配置";
+  if (state.error) return "本次配置状态未核实";
+  return flag === true ? "已配置 · 未验证" : flag === false ? "未配置" : "未提供配置状态";
 }
 
 export function renderConnectionSettings(s) {
@@ -115,14 +122,14 @@ export function renderConnectionSettings(s) {
       <div class="cs-service">
         <span class="cs-service-icon" aria-hidden="true">${icon("Workflow", 21)}</span>
         <div class="cs-service-copy"><h3>Jenkins</h3><p>${e(snapshot?.integrations?.jenkins?.jobName || "失败构建导入 · 服务端配置")}</p></div>
-        <div class="cs-service-status">${uiStatus({label:snapshot?.integrations?.jenkins?.configured?"已配置":"未配置"})}<small>配置不代表在线</small></div>
+        <div class="cs-service-status">${uiStatus({label:integrationLabel(snapshot?.integrations?.jenkins?.configured,s)})}<small>配置不代表在线</small></div>
         ${uiButton({label:"打开",icon:"ArrowUpRight",action:"navigate",attrs:'data-view="jenkins"',variant:"ghost"})}
       </div>
       <div class="cs-service">
         <span class="cs-service-icon" aria-hidden="true">${icon("ShieldCheck", 21)}</span>
         <div class="cs-service-copy"><h3>GitHub CI 核验</h3><p>只读 PR / Commit Status 证据</p></div>
-        <div class="cs-service-status">${uiStatus({label:snapshot?.integrations?.verification?.configured?"已配置":"未配置"})}<small>按任务核验</small></div>
-        ${uiButton({label:"打开",icon:"ArrowUpRight",action:"navigate",attrs:'data-view="jenkins"',variant:"ghost"})}
+        <div class="cs-service-status">${uiStatus({label:integrationLabel(snapshot?.integrations?.verification?.configured,s)})}<small>按任务核验</small></div>
+        ${uiButton({label:"打开",icon:"ArrowUpRight",action:"navigate",attrs:'data-view="delivery"',variant:"ghost"})}
       </div>
       <div class="cs-scope-row"><div>${icon("Boxes", 15)}<span>监控命名空间</span></div><p>${configured ? monitoring.namespaces.map((value) => `<span class="cs-namespace">${e(value)}</span>`).join("") : "尚未设置"}</p>${uiButton({ label: "设置范围", action: "monitoring-configure", variant: "ghost", attrs: 'data-field="monitor-namespaces"', className: "cs-scope-action" })}</div>
     </section>
@@ -138,7 +145,7 @@ export function renderConnectionSettings(s) {
     <section class="ui-card" aria-labelledby="management-links-title">
       <header class="ui-section-header"><h2 id="management-links-title">更多管理入口</h2></header>
       <div class="cs-guide-content">
-        <p class="cs-contract-note">这些页面已从侧边栏移至设置，原有链接仍可用。</p>
+        <p class="cs-contract-note">审批与管理页面的原有链接仍可用。</p>
         <nav class="token-list" aria-labelledby="management-links-title">
           ${Object.entries(managementPages)
             .map(([id, page]) => `<a class="ui-button ui-button-ghost" href="#${id}">${icon(page.icon, 15)}<span>${e(page.title)}</span></a>`)

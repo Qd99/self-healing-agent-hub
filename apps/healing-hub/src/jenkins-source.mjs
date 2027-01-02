@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { jenkinsBuildResults, maxJenkinsStages } from "../../../packages/contract/src/console-p1.mjs";
 import { validateExisting } from "../../../packages/contract/src/validate.mjs";
+import { isJenkinsPublicOrigin } from "../../../packages/contract/src/jenkins-workspace.mjs";
 import { HealingError } from "./console-store.mjs";
 import { createJsonReader, upstreamError } from "./bounded-json.mjs";
 import { readSecret } from "./secrets.mjs";
@@ -108,6 +109,10 @@ export function validateJenkinsConfig(config) {
     return null;
   }
 }
+export function jenkinsJobUrl(baseUrl, segments) {
+  return baseUrl + segments.map((segment) => `job/${encodeURIComponent(segment)}/`).join("");
+}
+
 export function createJenkinsSource(
   raw,
   {
@@ -118,9 +123,16 @@ export function createJenkinsSource(
   } = {},
 ) {
   const config = validateJenkinsConfig(raw);
-  const jobUrl = config && config.baseUrl + config.jobSegments
-    .map((segment) => `job/${encodeURIComponent(segment)}/`).join("");
+  const jobUrl = config && jenkinsJobUrl(config.baseUrl, config.jobSegments);
   const jobName = config && config.jobSegments.join("/");
+  const eventIdForBuild = (buildNumber) => createHash("sha256")
+    .update(JSON.stringify({
+      baseUrl: config.baseUrl,
+      jobSegments: config.jobSegments,
+      generation: config.generation,
+      buildNumber,
+    }))
+    .digest("hex");
   // Shared with the management snapshot; no credential or secret reference is included.
   const sourceFingerprint = config && createHash("sha256").update(JSON.stringify([
     config.sourceId, config.generation, config.repo, config.branch, jobUrl,
@@ -129,15 +141,18 @@ export function createJenkinsSource(
     config.scmBranch, [...config.scmRemoteUrls].sort(),
   ])).digest("hex");
   const matchesProject = (project) => config.repo === project.repo && config.branch === project.defaultBranch;
+  const catalogEvidence = config?.catalogEvidence === "read";
+  const publicOrigin = isJenkinsPublicOrigin(config?.publicOrigin) ? config.publicOrigin : null;
   const readScope = (project, headers) => createHash("sha256").update(JSON.stringify([
-    project.id, sourceFingerprint, headers.Authorization ?? null,
+    project.id, sourceFingerprint, headers.Authorization ?? null, catalogEvidence, publicOrigin,
   ])).digest("hex");
-  function requestHeaders() {
+  function requestHeaders(onCredential) {
     const headers = { Accept: "application/json" };
     if (config.usernameEnv || config.tokenEnv) {
       const user = readSecret(env, config.usernameEnv), token = readSecret(env, config.tokenEnv);
       if (!user || !token) return null;
       headers.Authorization = "Basic " + Buffer.from(`${user}:${token}`).toString("base64");
+      onCredential?.(token, headers.Authorization.slice(6));
     }
     return headers;
   }
@@ -177,10 +192,17 @@ export function createJenkinsSource(
     workspaceConnection(project) {
       const binding = { projectId: project.id, sourceFingerprint };
       if (!config || !matchesProject(project)) return { binding, jobName: null };
-      const headers = requestHeaders();
+      const credentials = [];
+      const headers = requestHeaders((...values) => credentials.push(...values));
       if (!headers) return { binding, jobName };
       return {
         binding, jobName, jobUrl, baseUrl: config.baseUrl,
+        catalogEvidence, publicOrigin,
+        redactCredentials(text) {
+          for (const value of credentials) text = text.replaceAll(value, "[REDACTED]");
+          return text;
+        },
+        eventIdForBuild,
         scope: readScope(project, headers),
         capacityApproved: config.runtimeProjection === "capacity",
         scmScope,
@@ -252,23 +274,13 @@ export function createJenkinsSource(
           return { outcome: "ignored", result: b.result };
         }
         const commitSha = verifiedGitCommit(b, config, buildNumber);
-        const eventId = createHash("sha256")
-          .update(
-            JSON.stringify({
-              baseUrl: config.baseUrl,
-              jobSegments: config.jobSegments,
-              generation: config.generation,
-              buildNumber,
-            }),
-          )
-          .digest("hex");
         const observedAt = new Date(clock());
         const read = {
           outcome: "created",
           source: {
             kind: "jenkins",
             sourceId: config.sourceId,
-            eventId,
+            eventId: eventIdForBuild(buildNumber),
             generation: config.generation,
             jobName,
             buildNumber,

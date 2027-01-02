@@ -1,3 +1,4 @@
+import { createQualityTrace, interruptedTrace } from "./quality-trace.mjs";
 import { failureReason, stopReason } from "./failure-reason.mjs";
 import {
   assertRepairScope,
@@ -108,9 +109,16 @@ export function createWorkerRuntime(
       return false;
     }
   }
-  async function receipt(id, record, method, result) {
+  async function receipt(id, record, method, result, qualityTrace) {
     if (record.resources) throw Error("Resource cleanup is not confirmed");
-    const outbox = { method, body: { ...identity(record.claim), result } };
+    const outbox = {
+      method,
+      body: {
+        ...identity(record.claim),
+        result,
+        ...(qualityTrace ? { qualityTrace } : {}),
+      },
+    };
     const next = { ...record, state: "outbox", outbox };
     await journal.put(id, next);
     return flush(id, next);
@@ -201,6 +209,11 @@ export function createWorkerRuntime(
         record.known,
         record.artifact?.evidence,
         Error(cancelRequested ? "Cancellation requested" : outcome.reason),
+      ),
+      interruptedTrace(
+        record.claim,
+        record.proposalBody.qualityTrace,
+        "proposal",
       ),
     );
     return { stopped: true };
@@ -298,6 +311,7 @@ export function createWorkerRuntime(
             failureEvidence(recovered),
             Error(record.stopReason ?? "Worker stopped"),
           ),
+          interruptedTrace(record.claim, record.qualityTrace, "worker"),
         );
         return true;
       }
@@ -348,12 +362,14 @@ export function createWorkerRuntime(
       );
       if (!claim?.task) return { idle: true };
       const id = claim.task.task.id;
+      const trace = createQualityTrace(claim, config);
       let record = {
         ...(journal.get(id) ?? {}),
         claim,
         state: "claimed",
         known: {},
         baselineEvidence: undefined,
+        qualityTrace: undefined,
         resourceVersion: 1,
         resources: null,
         recoveryState: undefined,
@@ -361,7 +377,7 @@ export function createWorkerRuntime(
       };
       await journal.put(id, record);
       const saveProgress = async (updates) => {
-        const next = { ...record, ...updates };
+        const next = { ...record, ...updates, qualityTrace: trace?.snapshot() };
         await journal.put(id, next);
         record = next;
       };
@@ -379,7 +395,7 @@ export function createWorkerRuntime(
         stopping = false;
       let observationSequence = 0,
         observationInflight = 0;
-      const observe = (stage, state, extra = {}) => {
+      const sendObservation = (stage, state, extra = {}) => {
         if (
           typeof client.observe !== "function" ||
           observationInflight >= 4 ||
@@ -411,6 +427,10 @@ export function createWorkerRuntime(
           .finally(() => {
             observationInflight--;
           });
+      };
+      const observe = (stage, state, extra) => {
+        trace?.observe(stage, state, extra);
+        sendObservation(stage, state, extra);
       };
       const stop = () => controller.abort();
       const assertActive = () => {
@@ -558,11 +578,13 @@ export function createWorkerRuntime(
             })
           )
             throw Error("Artifact identity mismatch");
+          trace?.observe("proposal", "start");
           const proposalBody = {
             ...identity(claim),
             submissionId: randomUUID(),
             ...canonical,
             ...(output.trace ? { trace: output.trace } : {}),
+            ...(trace ? { qualityTrace: trace.snapshot() } : {}),
           };
           record = {
             ...record,
@@ -574,7 +596,7 @@ export function createWorkerRuntime(
           await journal.put(id, record);
           assertActive();
           proposalUncertain = true;
-          observe("proposal", "start");
+          sendObservation("proposal", "start");
           const outcome = await replayProposal(id, record, {
             signal: controller.signal,
           });
@@ -629,8 +651,7 @@ export function createWorkerRuntime(
         )
           throw Error("Base branch moved");
         assertActive();
-        record = { ...record, state: "executing" };
-        await journal.put(id, record);
+        await saveProgress({ state: "executing" });
         if (claim.context?.qaGateRequired === true) {
           if (typeof client["quality-gate"] !== "function")
             throw Error("Independent QA gate unavailable");
@@ -655,14 +676,15 @@ export function createWorkerRuntime(
           summary: artifact.summary,
           signal: controller.signal,
           assertActive,
-          onProgress: async (progress) => {
-            const next = { ...record, known: { ...record.known, ...progress } };
-            await journal.put(id, next);
-            record = next;
-          },
+          onProgress: (progress) =>
+            saveProgress({ known: { ...record.known, ...progress } }),
         });
         observe("publish", "returned");
-        record = { ...record, known: { ...record.known, ...facts } };
+        record = {
+          ...record,
+          known: { ...record.known, ...facts },
+          qualityTrace: trace?.snapshot(),
+        };
         await journal.put(id, record);
         observe("cleanup", "start");
         await prepared.cleanup();
@@ -670,13 +692,19 @@ export function createWorkerRuntime(
         prepared = undefined;
         assertActive();
         observe("receipt", "start");
-        await receipt(id, record, "complete", {
-          success: true,
-          action: "pr-created",
-          changes: facts,
-          evidence,
-          logs: [],
-        });
+        await receipt(
+          id,
+          record,
+          "complete",
+          {
+            success: true,
+            action: "pr-created",
+            changes: facts,
+            evidence,
+            logs: [],
+          },
+          trace?.snapshot(),
+        );
         return { executed: true };
       } catch (error) {
         observe("worker", "error");
@@ -704,6 +732,7 @@ export function createWorkerRuntime(
             ...record,
             state: "cleanup-pending",
             recoveryState: record.state,
+            qualityTrace: trace?.snapshot(),
             cancelRequested: cancellation || record.cancelRequested === true,
             stopReason: stopReason(reason),
             cleanupError: "RESOURCE_STOP_UNCONFIRMED",
@@ -715,6 +744,7 @@ export function createWorkerRuntime(
           record,
           cancellation ? "cancelled" : "complete",
           failure(record.known, failureEvidence(record), reason),
+          trace?.snapshot(),
         );
         return { stopped: true };
       } finally {

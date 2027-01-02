@@ -1,13 +1,15 @@
 /** Bounded server-configured, read-only integrations. Remote content is data, never authorization. */
 import { createHash } from "node:crypto";
+import { isIPv4 } from "node:net";
 import { isHttpsOrLoopbackHttp } from "../../../packages/framework/src/network.mjs";
-import { createJsonReader } from "./bounded-json.mjs";
+import { createJsonReader, upstreamError } from "./bounded-json.mjs";
 import {
   githubWorkspace,
   isGithubWorkspaceRepo,
 } from "../../../packages/contract/src/validate.mjs";
 import { HealingError } from "./console-store.mjs";
 import { normalizeMonitoringConfig } from "../../console/public/monitoring-model.js";
+import { grafanaCatalog } from "./grafana-connection.mjs";
 import { readSecret } from "./secrets.mjs";
 const fail = (status, code, message) => {
   throw new HealingError(status, code, message);
@@ -47,12 +49,48 @@ function baseUrl(raw) {
   return u.href.replace(/\/$/, "");
 }
 const endpoint = (base, path) => new URL(base.replace(/\/$/, "") + path);
+function monitoringTransport(raw = "") {
+  if (typeof raw !== "string") return { mode: "invalid" };
+  const value = raw.trim();
+  if (!value) return { mode: "grafana" };
+  // Check the authority before URL normalization can erase userinfo or dot segments.
+  if (
+    !/^https?:\/\/(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d+)?\/?$/i.test(value) ||
+    !URL.canParse(value)
+  )
+    return { mode: "invalid" };
+  const url = new URL(value);
+  const clusterIp = isIPv4(url.hostname) &&
+    /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(url.hostname);
+  if (!isHttpsOrLoopbackHttp(url) && !clusterIp) return { mode: "invalid" };
+  return { mode: "direct", origin: url.origin };
+}
+const isLabelMap = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
 const nextPage = (link) => typeof link === "string" && /rel="next"/.test(link);
 function githubPageRows(data) {
   const rows = list(data);
   if (rows.length > githubWorkspace.pageSize)
     fail(502, "UPSTREAM_FORMAT", "GitHub 返回的记录数超出当前页范围。");
   return rows;
+}
+function matchesIssue(x, repo, base) {
+  const matches = (value, expected) =>
+    value === undefined ||
+    (typeof value === "string" && value.toLowerCase() === expected.toLowerCase());
+  return !x.pull_request &&
+    matches(x.repository?.full_name, repo) &&
+    matches(x.repository_url, base) &&
+    matches(x.url, `${base}/issues/${x.number}`) &&
+    matches(x.html_url, `https://github.com/${repo}/issues/${x.number}`);
+}
+function milestoneDueAt(value) {
+  if (typeof value !== "string" ||
+      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value))
+    return null;
+  // Date rolls impossible days into the next month. Check before applying the offset.
+  const day = value.slice(0, 10);
+  return new Date(day).toJSON()?.startsWith(day) ? new Date(value).toJSON() : null;
 }
 export function createWorkbenchConnectors({
   env = process.env,
@@ -66,6 +104,7 @@ export function createWorkbenchConnectors({
   // once so a per-request path never touches the filesystem.
   const githubToken = readSecret(env, "HUB_GITHUB_READ_TOKEN");
   const zentaoToken = readSecret(env, "HUB_ZENTAO_TOKEN");
+  const transport = monitoringTransport(env.HUB_PROMETHEUS_ORIGIN);
   let lastIssuePage;
   function clean(v, max = 4000) {
     let s = typeof v === "string" ? v : "";
@@ -88,7 +127,7 @@ export function createWorkbenchConnectors({
     observedAt: new Date(clock()).toISOString(),
     ...data,
   });
-  function github(snapshot, maxTimeoutMs) {
+  function github(snapshot, maxTimeoutMs, request = fetchImpl) {
     if (env.HUB_GITHUB_READ_ENABLED !== "1") unavailable();
     const repo = snapshot.project.repo;
     if (!isGithubWorkspaceRepo(repo)) invalid();
@@ -101,7 +140,7 @@ export function createWorkbenchConnectors({
     const reader = createJsonReader({
       origin: "https://api.github.com",
       headers,
-      fetchImpl,
+      fetchImpl: request,
       maxBytes: githubMaxBytes,
       maxTimeoutMs,
       classifyHttpStatus: (status) => [401, 403, 404, 429].includes(status),
@@ -109,6 +148,7 @@ export function createWorkbenchConnectors({
     let quota = null,
       rateError;
     return {
+      repo,
       base: "https://api.github.com/repos/" + repo,
       close: reader.close,
       async get(url, options) {
@@ -174,14 +214,21 @@ export function createWorkbenchConnectors({
         .map((l) => clean(l?.name, 100)),
     };
   };
+  function completeIssueHash(x) {
+    if (!["open", "closed"].includes(x.state) || typeof x.title !== "string" ||
+        !(typeof x.body === "string" || x.body === null) ||
+        clean(x.title, 300) !== x.title || clean(x.body, 24000) !== (x.body ?? "")) return undefined;
+    return digest([x.title, x.body, x.state]);
+  }
   async function githubList(snapshot, p, kind) {
     const page = pos(p.get("page") || 1, githubWorkspace.maxPage),
       state = p.get("state") || "open";
     if (!["all", "open", "closed"].includes(state)) invalid();
     const issues = kind === "issue";
-    const { base, get, close, describe } = github(
+    const { repo, base, get, close, describe } = github(
       snapshot,
       issues ? githubWorkspace.issueListReadTimeoutMs : undefined,
+      issues ? fetchIssue : fetchImpl,
     );
     try {
       const url = endpoint(base, kind === "pr" ? "/pulls" : "/issues");
@@ -200,6 +247,8 @@ export function createWorkbenchConnectors({
       if (notModified) return describe(cached.value);
       // GitHub issues pages include PRs. Do not claim filtered totals.
       const rows = githubPageRows(data);
+      if (issues && rows.some(row => !row?.pull_request && (!row || !matchesIssue(row, repo, base))))
+        fail(502, "UPSTREAM_FORMAT", "GitHub 需求与当前仓库不一致。");
       const value = {
         page,
         pageSize: githubWorkspace.pageSize,
@@ -216,7 +265,7 @@ export function createWorkbenchConnectors({
                   headRef: clean(x.head?.ref, 200),
                   baseRef: clean(x.base?.ref, 200),
                 }
-              : {}),
+              : { contractHash: completeIssueHash(x) }),
           })),
       };
       if (issues) {
@@ -249,10 +298,10 @@ export function createWorkbenchConnectors({
   }
   async function issueSource(snapshot, number) {
     number = pos(number);
-    const { base, get, close } = github(snapshot);
+    const { repo, base, get, close } = github(snapshot, undefined, fetchIssue);
     try {
       const { data } = await get(endpoint(base, "/issues/" + number));
-      if (data?.number !== number || data.pull_request)
+      if (data?.number !== number || !matchesIssue(data, repo, base))
         fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求。");
       if (
         typeof data.title !== "string" ||
@@ -264,10 +313,22 @@ export function createWorkbenchConnectors({
       close();
     }
   }
-  async function issue(snapshot, number, page = 1, kind = "issue") {
-    number = pos(number);
+  async function fetchIssue(url, options) {
+    const response = await fetchImpl(url, options);
+    if (response.ok && response.url && response.url !== url) {
+      void response.body?.cancel().catch(() => {});
+      throw upstreamError();
+    }
+    return response;
+  }
+  async function issue(snapshot, number, page = 1, kind = "issue", maxNumber) {
+    number = pos(number, maxNumber);
     page = pos(page, githubWorkspace.maxPage);
-    const { base, get, close, describe } = github(snapshot);
+    const { repo, base, get, close, describe } = github(
+      snapshot,
+      undefined,
+      kind === "issue" ? fetchIssue : fetchImpl,
+    );
     const pageSize = githubWorkspace.pageSize;
     // Only use Link as a coverage hint. Requests always use local paths.
     const firstPage = async (path) => {
@@ -293,7 +354,7 @@ export function createWorkbenchConnectors({
       const { data: x } = await get(
         endpoint(base, (kind === "pr" ? "/pulls/" : "/issues/") + number),
       );
-      if (x?.number !== number || (kind === "issue" && x.pull_request))
+      if (x?.number !== number || (kind === "issue" && !matchesIssue(x, repo, base)))
         fail(404, "WORKBENCH_NOT_FOUND", "未找到对应需求或 PR。");
       if (
         typeof x.title !== "string" ||
@@ -325,13 +386,51 @@ export function createWorkbenchConnectors({
         baselineSha,
         ...(kind === "pr"
           ? {
-              draft: x.draft === true,
+              draft: typeof x.draft === "boolean" ? x.draft : null,
+              merged: typeof x.merged === "boolean" ? x.merged : null,
               headSha: sha(x.head?.sha) ? x.head.sha.toLowerCase() : null,
               baseRef: clean(x.base?.ref, 200),
             }
           : {}),
       };
-      if (kind === "pr") {
+      if (kind === "issue") {
+        item.assignees = (Array.isArray(x.assignees) ? x.assignees : [])
+          .slice(0, 40)
+          .map((a) => clean(a?.login, 100).trim())
+          .filter(Boolean);
+        item.labels = item.labels.filter((label) => label.trim());
+        item.milestoneDueAt = milestoneDueAt(x.milestone?.due_on);
+      } else if (kind === "pr") {
+        // A PR may have been merged into a predecessor branch. Bind the GitHub
+        // merge receipt to the configured repository's actual default branch
+        // and prove that exact merge commit is reachable from its observed tip.
+        const branch = snapshot.project.defaultBranch;
+        if (item.merged && item.state === "closed" && item.headSha && branch &&
+            x.base?.ref === branch && x.base.repo?.default_branch === branch &&
+            x.base.repo?.full_name?.toLowerCase() === repo.toLowerCase() && sha(x.merge_commit_sha)) {
+          const mergeSha = x.merge_commit_sha.toLowerCase();
+          try {
+            item.defaultBranchMerge = null;
+            const { data: tip } = await get(endpoint(base, "/commits/" + encodeURIComponent(branch)));
+            if (!sha(tip?.sha)) fail(502, "UPSTREAM_FORMAT", "无法确认主干提交。");
+            const tipSha = tip.sha.toLowerCase();
+            let reachable = tipSha === mergeSha;
+            if (!reachable) {
+              const comparison = endpoint(base, "/compare/" + mergeSha + "..." + tipSha);
+              comparison.searchParams.set("per_page", "1");
+              const { data } = await get(comparison);
+              if (!["ahead", "behind", "diverged", "identical"].includes(data?.status) ||
+                  !sha(data.base_commit?.sha) || !sha(data.merge_base_commit?.sha))
+                fail(502, "UPSTREAM_FORMAT", "主干比较结果不完整。");
+              reachable = data.status === "ahead" && data.base_commit.sha === mergeSha &&
+                data.merge_base_commit.sha === mergeSha;
+            }
+            if (reachable) item.defaultBranchMerge = { repo, branch, headSha: item.headSha, mergeSha, tipSha };
+          } catch (error) {
+            item.defaultBranchMergeError = ["GITHUB_FORBIDDEN", "GITHUB_NOT_VISIBLE", "GITHUB_RATE_LIMITED"].includes(error.code)
+              ? error.code : "UPSTREAM_UNAVAILABLE";
+          }
+        }
         const reviews = await optional(async () => {
           const { rows, hasMore } = await firstPage(`/pulls/${number}/reviews`);
           return {
@@ -507,42 +606,126 @@ export function createWorkbenchConnectors({
       reader.close();
     }
   }
-  async function metrics(snapshot, p, kind) {
-    const m = normalizeMonitoringConfig(snapshot.monitoring);
-    if (m.status !== "ready") unavailable();
+  function monitoringSource(m, p, kind) {
+    const allowed = new Set(kind === "panels" ? ["namespace", "dashboard"] :
+      kind === "metrics" ? ["namespace", "metric", "range"] : ["namespace"]);
+    for (const [key, value] of p) if (!allowed.delete(key) || !value) invalid();
+    const headers = { Accept: "application/json" };
+    if (kind !== "panels") {
+      if (transport.mode === "invalid") unavailable();
+      if (transport.mode === "direct") return { origin: transport.origin, headers, fetchImpl };
+    }
     const origin = new URL(m.grafana.baseUrl).origin;
     if (!grafanaAllowedOrigins.includes(origin)) unavailable();
-    const namespace = p.get("namespace") || m.namespaces[0];
-    if (!m.namespaces.includes(namespace)) invalid();
-    const headers = { Accept: "application/json" };
     if (grafanaToken) headers.Authorization = "Bearer " + grafanaToken;
     if (m.grafana.orgId !== undefined)
       headers["X-Grafana-Org-Id"] = String(m.grafana.orgId);
+    return { origin, headers, fetchImpl: grafanaFetch };
+  }
+  async function grafanaProxy(reader, m) {
     const base = m.grafana.baseUrl,
       uid = encodeURIComponent(m.datasource.uid);
-    const reader = createJsonReader({
-      origin,
-      headers,
-      fetchImpl: grafanaFetch,
-      timeoutMs: 8000,
-    });
+    const { data: ds } = await reader.get(
+      endpoint(base, "/api/datasources/uid/" + uid),
+    );
+    if (
+      ds?.uid !== m.datasource.uid ||
+      ds.type !== "prometheus" ||
+      (m.datasource.name && ds.name !== m.datasource.name)
+    )
+      fail(422, "DATASOURCE_MISMATCH", "Grafana 数据源身份不匹配。");
+    return base + "/api/datasources/proxy/uid/" + uid;
+  }
+  async function panels(reader, snapshot, m, namespace, uid) {
+    const catalog = grafanaCatalog(env.HUB_GRAFANA_CATALOG_JSON, snapshot.project, m, namespace);
+    if (!catalog) fail(422, "CATALOG_UNCONFIGURED", "仪表盘目录配置无效。");
+    if (!catalog.dashboards.has(uid)) invalid();
+    const base = m.grafana.baseUrl;
+    const { data } = await reader.get(endpoint(base, "/api/dashboards/uid/" + encodeURIComponent(uid)));
+    if (data?.dashboard?.uid !== uid || !Array.isArray(data.dashboard.panels))
+      fail(502, "UPSTREAM_FORMAT", "Grafana 仪表盘身份或面板清单无效。");
+    const slug = typeof data.meta?.slug === "string" && /^[a-z0-9_-]{1,120}$/i.test(data.meta.slug)
+      ? data.meta.slug : uid;
+    const items = [];
+    const ids = new Set();
+    let truncated = false;
+    const pending = [...data.dashboard.panels].reverse();
+    while (pending.length) {
+      const panel = pending.pop();
+      if (!panel || !Number.isSafeInteger(panel.id) || panel.id <= 0 || ids.has(panel.id))
+        fail(502, "UPSTREAM_FORMAT", "Grafana 面板清单无效。");
+      ids.add(panel.id);
+      if (panel.type === "row") {
+        if (Array.isArray(panel.panels)) for (let i = panel.panels.length - 1; i >= 0; i--) pending.push(panel.panels[i]);
+        continue;
+      }
+      if (items.length === 200) { truncated = true; break; }
+      items.push({ id: panel.id, title: clean(panel.title, 160), type: clean(panel.type, 60),
+        canEmbed: catalog.dashboards.get(uid).includes(panel.id) });
+    }
+    const datasources = [];
+    for (const [id, type] of catalog.datasources) {
+      try {
+        const { data: ds } = await reader.get(endpoint(base, "/api/datasources/uid/" + encodeURIComponent(id)));
+        if (ds?.uid !== id || ds.type !== type ||
+            (id === m.datasource.uid && m.datasource.name && ds.name !== m.datasource.name))
+          fail(422, "DATASOURCE_MISMATCH", "Grafana 数据源身份不匹配。");
+        datasources.push({ uid: id, type, name: clean(ds.name, 160), state: "ready" });
+      } catch (error) {
+        if (id === m.datasource.uid) throw error;
+        const denied = error.upstreamStatus === 401 || error.upstreamStatus === 403;
+        datasources.push({ uid: id, type, name: "", state: denied ? "denied" : "unavailable" });
+      }
+    }
+    return result("grafana", { namespace, dashboard: { uid, slug, title: clean(data.dashboard.title, 160) },
+      dashboards: [...catalog.dashboards.keys()], panels: items, datasources, truncated });
+  }
+  async function readRules(reader, base, namespace) {
+    const url = endpoint(base, "/api/v1/rules");
+    url.searchParams.set("type", "alert");
+    const { data } = await reader.get(url);
+    if (data?.status !== "success") fail(502, "UPSTREAM_FORMAT", "告警规则响应无效。");
+    const items = [];
+    let total = 0;
+    for (const group of list(data.data?.groups)) {
+      if (typeof group?.name !== "string") fail(502, "UPSTREAM_FORMAT", "告警规则组格式无效。");
+      for (const rule of list(group.rules)) {
+        if (!isLabelMap(rule) || typeof rule.type !== "string" || (rule.labels != null && !isLabelMap(rule.labels)))
+          fail(502, "UPSTREAM_FORMAT", "告警规则格式无效。");
+        // Global rules and dynamically resolved labels cannot be attributed to this namespace.
+        if (rule?.type !== "alerting" || rule.labels?.namespace !== namespace) continue;
+        if (typeof rule.name !== "string" || typeof rule.query !== "string")
+          fail(502, "UPSTREAM_FORMAT", "告警规则缺少名称或表达式。");
+        total++;
+        if (items.length === 200) continue;
+        items.push({ group: clean(group.name, 160), name: clean(rule.name, 200), namespace,
+          expression: clean(rule.query, 2000), durationSeconds: Number.isFinite(rule.duration) && rule.duration >= 0 ? rule.duration : null,
+          health: ["ok", "err", "unknown"].includes(rule.health) ? rule.health : "unknown" });
+      }
+    }
+    return result("prometheus", { namespace, items, total, truncated: total > items.length,
+      partial: Array.isArray(data.warnings) && data.warnings.length > 0 });
+  }
+  async function metrics(snapshot, p, kind) {
+    const m = normalizeMonitoringConfig(snapshot.monitoring);
+    if (m.status !== "ready") unavailable();
+    const source = monitoringSource(m, p, kind);
+    const namespace = p.get("namespace") || m.namespaces[0];
+    if (!m.namespaces.includes(namespace)) invalid();
+    const reader = createJsonReader({ ...source, timeoutMs: 8000, classifyHttpStatus: status => status === 401 || status === 403 });
     try {
-      const { data: ds } = await reader.get(
-        endpoint(base, "/api/datasources/uid/" + uid),
-      );
-      if (
-        ds?.uid !== m.datasource.uid ||
-        ds.type !== "prometheus" ||
-        (m.datasource.name && ds.name !== m.datasource.name)
-      )
-        fail(422, "DATASOURCE_MISMATCH", "Grafana 数据源身份不匹配。");
-      const proxy = base + "/api/datasources/proxy/uid/" + uid;
+      if (kind === "panels") return await panels(reader, snapshot, m, namespace, p.get("dashboard") || m.grafana.dashboardUid);
+      const direct = transport.mode === "direct";
+      const queryBase = () => direct ? source.origin : grafanaProxy(reader, m);
+      if (kind === "alert-rules") return await readRules(reader, await queryBase(), namespace);
       if (kind === "alerts") {
-        const { data } = await reader.get(endpoint(proxy, "/api/v1/alerts"));
+        const { data } = await reader.get(endpoint(await queryBase(), "/api/v1/alerts"));
         if (data?.status !== "success")
           fail(502, "UPSTREAM_FORMAT", "Prometheus 告警响应无效。");
-        const raw = list(data.data?.alerts),
-          matches = raw.filter((x) => x.labels?.namespace === namespace);
+        const raw = list(data.data?.alerts);
+        if (raw.some((x) => !isLabelMap(x?.labels)))
+          fail(502, "UPSTREAM_FORMAT", "Prometheus 告警响应无效。");
+        const matches = raw.filter((x) => x.labels?.namespace === namespace);
         return result("prometheus", {
           namespace,
           namespaces: m.namespaces,
@@ -578,11 +761,21 @@ export function createWorkbenchConnectors({
           ',container!="",container!="POD"})',
         restarts: "sum(kube_pod_container_status_restarts_total{" + sel + "})",
       };
+      const catalog = grafanaCatalog(env.HUB_GRAFANA_CATALOG_JSON, snapshot.project, m, namespace);
+      if (!catalog && !Object.hasOwn(queries, metric))
+        fail(422, "CATALOG_UNCONFIGURED", "监控目录配置无效。");
+      const custom = (!direct || catalog?.directOrigin === source.origin) && catalog ? catalog.queries : new Map();
+      const units = { cpu: "cores", memory: "bytes", restarts: "count" };
+      for (const q of custom.values()) {
+        const selector = q.series + "{" + sel + "}";
+        queries[q.id] = q.operation === "rate" ? "sum(rate(" + selector + "[5m]))" : q.operation + "(" + selector + ")";
+        units[q.id] = q.unit;
+      }
       if (!Object.hasOwn(queries, metric)) invalid();
       const end = Math.floor(Number(new Date(clock())) / 1000),
         start = end - seconds[range],
         step = Math.max(15, Math.ceil(seconds[range] / 240));
-      const u = endpoint(proxy, "/api/v1/query_range");
+      const u = endpoint(await queryBase(), "/api/v1/query_range");
       u.search = new URLSearchParams({
         query: queries[metric],
         start: String(start),
@@ -596,6 +789,15 @@ export function createWorkbenchConnectors({
       const rows = list(data.data.result);
       if (rows.length > 1)
         fail(502, "UPSTREAM_FORMAT", "聚合指标返回多条序列。");
+      if (rows.length) {
+        const labels = rows[0]?.metric;
+        if (
+          !rows[0] ||
+          (labels !== undefined &&
+            (!isLabelMap(labels) || Object.keys(labels).length))
+        )
+          fail(502, "UPSTREAM_FORMAT", "聚合指标序列无效。");
+      }
       const points = rows.length
         ? list(rows[0].values).map((v) => {
             if (
@@ -624,12 +826,19 @@ export function createWorkbenchConnectors({
         metric,
         range,
         query: queries[metric],
-        unit: { cpu: "cores", memory: "bytes", restarts: "count" }[metric],
+        unit: units[metric],
+        ...(custom.size ? { templates: [...custom.values()].map(q => ({ id: q.id, label: clean(q.label, 100), unit: q.unit })) } : {}),
         start: start * 1000,
         end: end * 1000,
         points,
         partial: Array.isArray(data.warnings) && data.warnings.length > 0,
       });
+    } catch (error) {
+      if ([401,403].includes(error.upstreamStatus)) {
+        const code = ["panels", "alert-rules"].includes(kind) ? "MONITORING_UPSTREAM_AUTH" : "UPSTREAM_UNAVAILABLE";
+        fail(502, code, "监控上游拒绝读取，请核对网关与服务端数据源权限。");
+      }
+      throw error;
     } finally {
       reader.close();
     }
@@ -637,6 +846,16 @@ export function createWorkbenchConnectors({
   return {
     issue,
     issueSource,
+    async defaultBranchSha(snapshot) {
+      const { base, get, close } = github(snapshot);
+      try {
+        const { data } = await get(endpoint(base, "/commits/" + encodeURIComponent(snapshot.project.defaultBranch)));
+        if (!sha(data?.sha)) fail(502, "UPSTREAM_FORMAT", "无法确认仓库基线。");
+        return data.sha.toLowerCase();
+      } finally {
+        close();
+      }
+    },
     async read(kind, snapshot, p = new URLSearchParams()) {
       if (kind === "github-issues" || kind === "github-prs")
         return githubList(snapshot, p, kind === "github-prs" ? "pr" : "issue");
@@ -646,9 +865,10 @@ export function createWorkbenchConnectors({
           p.get("number"),
           p.get("page") || 1,
           kind === "github-pr" ? "pr" : "issue",
+          kind === "github-issue" ? Number.MAX_SAFE_INTEGER : undefined,
         );
       if (kind === "zentao") return zentao(p);
-      if (kind === "metrics" || kind === "alerts")
+      if (["metrics", "alerts", "panels", "alert-rules"].includes(kind))
         return metrics(snapshot, p, kind);
       invalid();
     },

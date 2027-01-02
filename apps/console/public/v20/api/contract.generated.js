@@ -39,6 +39,12 @@ const write = (
 const dashboardRead = (path, response) =>
   Object.freeze({ method: "GET", path, response, auth: "dashboard-basic" });
 
+export const argoEnvironment = Object.freeze({
+  sync: Object.freeze(["Synced", "OutOfSync", "Unknown"]),
+  health: Object.freeze(["Healthy", "Progressing", "Degraded", "Missing", "Suspended", "Unknown"]),
+  maxBindings: 128, maxResources: 100, maxHistory: 20,
+});
+
 export const jenkinsBuildResults = Object.freeze([
   "SUCCESS", "FAILURE", "UNSTABLE", "ABORTED", "NOT_BUILT",
 ]);
@@ -107,8 +113,13 @@ export const existingOperations = Object.freeze({
   issuePublicationRead: read("/workbench/issue-publish", "issue-publication"),
   zentaoRead: read("/workbench/zentao"),
   recordsRead: read("/workbench/records"),
+  deliveryEnvironmentRead: read("/workbench/delivery-environment", "delivery-environment"),
+  testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
+  grafanaPanelCatalogRead: read("/workbench/panels", "panel-catalog"),
+  alertRulesRead: read("/workbench/alert-rules"),
+  alertHistoryRead: read("/advanced/alerts", "alert-history"),
   profilesRead: read("/advanced/profiles", "profiles"),
   jobsRead: read("/advanced/jobs"),
   jobRead: read("/advanced/job", "job"),
@@ -120,6 +131,7 @@ export const existingOperations = Object.freeze({
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
+  jenkinsJobsRead: read("/workbench/jenkins-jobs", "jenkins-jobs"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
   jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
@@ -146,7 +158,8 @@ const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => typeof v === "string";
 const nonempty = (v) => text(v) && v.length > 0;
 const integer = (v) => Number.isSafeInteger(v) && v >= 0;
-const date = (v) => text(v) && Number.isFinite(Date.parse(v));
+const positiveInteger = (value) => integer(value) && value > 0;
+const boundedText = (value, limit) => text(value) && value.length <= limit;
 const one = (v, values) => values.includes(v);
 const check = (condition) => {
   if (!condition)
@@ -154,6 +167,7 @@ const check = (condition) => {
       code: "INVALID_RESPONSE",
     });
 };
+const date = (v) => text(v) && Number.isFinite(Date.parse(v));
 
 function task(item) {
   check(
@@ -224,6 +238,38 @@ function task(item) {
   }
 }
 
+function reportObservation(view) {
+  const nullableDate = (v) => v === null || date(v);
+  const nullableText = (v) => v === null || text(v);
+  check(record(view) && typeof view.configured === "boolean" && record(view.health));
+  const h = view.health;
+  check(
+    one(h.status, ["unknown", "online", "stale", "unavailable"]) &&
+      nullableText(h.commit) && nullableDate(h.lastSuccessAt) &&
+      nullableDate(h.lastAttemptAt) && nullableDate(h.lastResultAt) && nullableText(h.reason),
+  );
+  check(Array.isArray(view.reports));
+  for (const row of view.reports) {
+    check(
+      record(row) && nonempty(row.taskId) &&
+        (row.sourceSeq === null || (integer(row.sourceSeq) && row.sourceSeq > 0)) &&
+        one(row.status, ["unbound", "not-observed", "observed", "unavailable", "unverified"]) &&
+        nullableDate(row.lastAttemptAt) && nullableDate(row.lastObservedAt) && nullableText(row.reason),
+    );
+    check(row.runs === null || (record(row.runs) &&
+      ["queued", "claimed", "unknown", "done", "nothing", "cancelled"].every((key) => integer(row.runs[key]))));
+    if (row.receipt !== undefined) {
+      const r = row.receipt;
+      check(row.sourceSeq !== null && record(r) && r.schemaVersion === 1 &&
+        text(r.receiptId) && /^hub-report:[a-f0-9]{64}$/.test(r.receiptId) &&
+        integer(r.sourceRunId) && r.sourceRunId > 0 && date(r.sourceFinishedAt) && date(r.observedAt) &&
+        integer(r.checkedCount) && r.checkedCount > 0 && integer(r.outdatedCount) && r.outdatedCount <= r.checkedCount &&
+        r.conclusion === (r.outdatedCount ? "outdated" : "up-to-date") &&
+        text(r.evidenceSha256) && /^[a-f0-9]{64}$/.test(r.evidenceSha256));
+    }
+  }
+}
+
 function snapshot(value) {
   check(
     record(value) &&
@@ -256,6 +302,7 @@ function snapshot(value) {
       Array.isArray(value.activity),
   );
   for (const item of value.tasks) task(item);
+  if (value.autoloopReportObservation !== undefined) reportObservation(value.autoloopReportObservation);
   if (value.protectedPathChange !== undefined) {
     const change = value.protectedPathChange;
     check(
@@ -290,18 +337,61 @@ export function validateResponse(operationId, value) {
 export const jenkinsWorkspace = Object.freeze({
   parts: Object.freeze(["logs", "report", "artifacts", "parameters"]),
   views: Object.freeze(["summary", "queue", "nodes"]),
-  limits: Object.freeze({ builds: 6, artifacts: 100, queue: 50, nodes: 20, slots: 50 }),
+  limits: Object.freeze({ builds: 6, parameters: 50, logPages: 1000, artifacts: 100, queue: 50, nodes: 20, slots: 50 }),
   sourceFingerprint: /^[a-f0-9]{64}$/,
   stageId: /^[A-Za-z0-9_-]{1,80}$/,
 });
 
 export const isJenkinsArtifactName = (value) =>
-  text(value) && value === value.trim() && value !== "." && value !== ".." &&
+  typeof value === "string" && value === value.trim() && value !== "." && value !== ".." &&
   /^[\p{L}\p{N}._-][\p{L}\p{N} ._()+-]{0,199}$/u.test(value);
+
+export function isJenkinsJobName(value) {
+  if (typeof value !== "string" || value.length > 2000 || /[\\?#:\p{Cc}\p{Cs}]/u.test(value)) return false;
+  // Inspect encoded traversal without changing literal %2F in multibranch job identities.
+  const path = value.replace(/%(?:25)+/g, "%").replace(/%2e/gi, ".");
+  return !/%5c/i.test(path) && path.split(/\/|%2f/i).every((part) =>
+    part.length > 0 && part === part.trim() && part !== "." && part !== "..");
+}
+
+export function isJenkinsPublicOrigin(value) {
+  if (typeof value !== "string" || !/^https:\/\/[a-z0-9.-]{1,253}$/.test(value)) return false;
+  try {
+    return new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
+
+export function isJenkinsInput(name, value) {
+  if (["EMERGENCY", "MANUAL_DAYTIME", "FORCE_REBUILD"].includes(name)) return typeof value === "boolean";
+  if (typeof value !== "string") return false;
+  if (name === "BUNDLE_SHA") return /^[a-f0-9]{64}$/i.test(value);
+  if (name === "CANDIDATE_SHA" && value === "") return true;
+  return ["CANDIDATE_SHA", "SOURCE_SHA", "TREE_SHA"].includes(name) && /^[a-f0-9]{40}$/i.test(value);
+}
+
+export function validEvidenceFields(detail) {
+  const { part, state, data, page, pages, publicOrigin } = detail;
+  if (detail.stageFinished !== undefined && (part !== "logs" || typeof detail.stageFinished !== "boolean" ||
+      !["ready", "partial", "not-collected"].includes(state))) return false;
+  if (publicOrigin !== undefined && !isJenkinsPublicOrigin(publicOrigin)) return false;
+  if (page !== undefined || pages !== undefined) {
+    if (part !== "logs" || !["ready", "partial", "not-collected"].includes(state) ||
+        !Number.isSafeInteger(page) || !Number.isSafeInteger(pages) ||
+        page < 1 || page > pages || pages < 2 || pages > jenkinsWorkspace.limits.logPages) return false;
+  }
+  if (part !== "parameters" || state !== "ready" || data === null) return true;
+  if (!Array.isArray(data?.items) || Object.keys(data).length !== 2) return false;
+  if (data.hidden === null) return data.items.length === 0;
+  return Number.isSafeInteger(data.hidden) && data.hidden >= 0 &&
+    data.items.length + data.hidden <= jenkinsWorkspace.limits.parameters &&
+    data.items.every((entry) => entry && Object.keys(entry).length === 2 && isJenkinsInput(entry.name, entry.value)) &&
+    new Set(data.items.map((entry) => entry.name)).size === data.items.length;
+}
 
 const jenkinsStates = ["ready", "partial", "no-data", "unconfigured", "forbidden", "upstream-error"];
 const jenkinsResourceStates = [...jenkinsStates, "not-collected"];
-const positiveInteger = (value) => integer(value) && value > 0;
 const nullableInteger = (value) => value === null || integer(value);
 
 export const githubWorkspace = Object.freeze({
@@ -328,8 +418,50 @@ export const isGithubWorkspaceRepo = (value) =>
   /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(value) &&
   ![".", ".."].includes(value.split("/")[1]);
 
+function deliveryReceipts(receipts, repo, observedAt) {
+  check(record(receipts) && one(receipts.state, ["ready", "missing", "invalid", "unconfigured"]));
+  const { artifact, activation } = receipts;
+  if (receipts.state !== "ready") {
+    check(artifact === null && activation === null);
+    return;
+  }
+  check(artifact !== null || activation !== null);
+  const receipt = (r, instant) => record(r) && r.repo === repo && githubHead(r.headCommitSha) &&
+    positiveInteger(r.buildNumber) && integer(r.timestampMs) && text(r.sourceFingerprint) &&
+    /^[a-f0-9]{64}$/.test(r.sourceFingerprint) && text(r.digest) && /^sha256:[a-f0-9]{64}$/.test(r.digest) &&
+    date(instant) && r.timestampMs <= Date.parse(instant) && Date.parse(instant) <= Date.parse(observedAt);
+  if (artifact !== null) check(receipt(artifact, artifact?.producedAt) && positiveInteger(artifact.prNumber) &&
+    githubHead(artifact.baseCommitSha) && githubHead(artifact.expectedTreeSha));
+  if (activation !== null) check(receipt(activation, activation?.activatedAt) && githubHead(activation.revision) &&
+    activation.result === "activated");
+}
+
+function deliveryEnvironment(value) {
+  check(nonempty(value.projectId) && boundedText(value.projectId, 512) && isGithubWorkspaceRepo(value.repo));
+  const id = (name) => text(name) && /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(name);
+  if (Object.hasOwn(value, "environments")) {
+    const rows = value.environments;
+    check(value.environment === undefined && Array.isArray(rows) && rows.length <= argoEnvironment.maxBindings &&
+      rows.every(id) && new Set(rows).size === rows.length);
+    return;
+  }
+  const sync = (v) => v === null || one(v, argoEnvironment.sync);
+  const health = (v) => v === null || one(v, argoEnvironment.health);
+  check([value.environment, value.application, value.applicationNamespace, value.destinationNamespace].every(id) &&
+    typeof value.matchesProjectRepo === "boolean" && date(value.observedAt) &&
+    typeof value.comparisonVerified === "boolean" && typeof value.deploymentPending === "boolean" &&
+    (value.instanceCreatedAt === null || date(value.instanceCreatedAt)) &&
+    (value.reconciledAt === null || date(value.reconciledAt)) &&
+    sync(value.sync) && health(value.health) && (value.revision === null || githubHead(value.revision)));
+  check(Array.isArray(value.resources) && value.resources.length <= argoEnvironment.maxResources &&
+    value.resources.every(r => record(r) && text(r.kind) && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(r.kind) &&
+      id(r.name) && r.namespace === value.destinationNamespace && sync(r.sync) && health(r.health)));
+  check(Array.isArray(value.history) && value.history.length <= argoEnvironment.maxHistory &&
+    value.history.every(h => record(h) && integer(h.id) && githubHead(h.revision) && date(h.deployedAt)));
+  if (value.receipts !== undefined) deliveryReceipts(value.receipts, value.repo, value.observedAt);
+}
+
 const githubHead = (sha) => text(sha) && /^[a-f0-9]{40}$/i.test(sha);
-const boundedText = (value, limit) => text(value) && value.length <= limit;
 const boundedGitHubPage = (items, validate) =>
   Array.isArray(items) && items.length <= githubWorkspace.pageSize && items.every(validate);
 
@@ -384,11 +516,27 @@ function githubDetail(value) {
   githubPage(value);
 }
 
+const jenkinsFingerprint = (value) => text(value) && jenkinsWorkspace.sourceFingerprint.test(value);
+const jenkinsObservedAt = (value) => date(value) && new Date(value).toISOString() === value;
+
 function jenkinsBinding(value) {
-  check(nonempty(value.projectId) && date(value.observedAt) &&
-    new Date(value.observedAt).toISOString() === value.observedAt &&
-    (value.sourceFingerprint === null || (text(value.sourceFingerprint) &&
-      jenkinsWorkspace.sourceFingerprint.test(value.sourceFingerprint))));
+  check(nonempty(value.projectId) && jenkinsObservedAt(value.observedAt) &&
+    (value.sourceFingerprint === null || jenkinsFingerprint(value.sourceFingerprint)));
+}
+
+function jenkinsJobs({ projectId, sourceFingerprint, observedAt, state, items }) {
+  check(nonempty(projectId) && projectId.trim() && one(state, jenkinsStates) &&
+    (jenkinsFingerprint(sourceFingerprint) || (state === "unconfigured" && sourceFingerprint === null)) &&
+    (observedAt === undefined || jenkinsObservedAt(observedAt)) &&
+    Array.isArray(items) && (one(state, ["ready", "partial"]) || items.length === 0));
+  const names = new Set();
+  const fingerprints = new Set();
+  for (const item of items) {
+    check(record(item) && isJenkinsJobName(item.jobName) && !names.has(item.jobName) &&
+      jenkinsFingerprint(item.sourceFingerprint) && !fingerprints.has(item.sourceFingerprint));
+    names.add(item.jobName);
+    fingerprints.add(item.sourceFingerprint);
+  }
 }
 
 function jenkinsBuilds(value) {
@@ -398,12 +546,14 @@ function jenkinsBuilds(value) {
   for (const [i, build] of value.items.entries()) {
     check(record(build) && positiveInteger(build.number) && (i === 0 || value.items[i - 1].number > build.number) &&
       integer(build.timestampMs) && typeof build.building === "boolean" &&
+      (build.eventId === undefined || jenkinsFingerprint(build.eventId)) &&
       (build.result === null || one(build.result, jenkinsBuildResults)) && nullableInteger(build.durationMs) &&
       one(build.stagesState, jenkinsResourceStates) && Array.isArray(build.stages) && build.stages.length <= maxJenkinsStages);
     const ids = new Set();
     for (const stage of build.stages) {
       check(record(stage) && text(stage.id) && jenkinsWorkspace.stageId.test(stage.id) && !ids.has(stage.id) &&
         nonempty(stage.name) && stage.name.length <= 200 && stage.name.trim() &&
+        (stage.startTimeMillis === undefined || integer(stage.startTimeMillis)) &&
         text(stage.status) && /^[A-Z][A-Z0-9_]{0,39}$/.test(stage.status) && integer(stage.durationMs));
       ids.add(stage.id);
     }
@@ -416,6 +566,7 @@ function jenkinsBuildDetail(value) {
     positiveInteger(value.buildNumber) && integer(value.timestampMs) && one(value.part, jenkinsWorkspace.parts));
   check(value.part === "logs" ? text(value.stageId) && jenkinsWorkspace.stageId.test(value.stageId) : value.stageId === null);
   const { part, state, metadata, data } = value;
+  check(validEvidenceFields(value));
   if (part === "parameters" && state === "ready") {
     check(record(metadata) && nonempty(metadata.jobName) &&
       ((metadata.branch === null && metadata.commitSha === null) ||
@@ -430,7 +581,7 @@ function jenkinsBuildDetail(value) {
   } else if (part === "artifacts" && one(state, ["ready", "partial", "no-data"])) {
     check(record(data) && Array.isArray(data.names) && data.names.length <= jenkinsWorkspace.limits.artifacts &&
       data.names.every(isJenkinsArtifactName));
-  } else check(data === null);
+  } else if (part !== "parameters" || state !== "ready") check(data === null);
 }
 
 function jenkinsRuntime(value) {
@@ -460,6 +611,26 @@ function jenkinsRuntime(value) {
     }
   }
   if (view === "summary") check(queue.items.length === 0 && nodes.items.length === 0);
+}
+
+function governanceResponse(v) {
+  check(nonempty(v.projectId) && boundedText(v.projectId,160) && nonempty(v.repo) && boundedText(v.repo,300));
+  const summary = row => record(row) && text(row.batchId) && /^batch:[0-9a-f]{64}$/.test(row.batchId)
+    && positiveInteger(row.revision) && row.revision <= 1000 && (row.requirementRef === null || boundedText(row.requirementRef,300))
+    && one(row.readiness,["needs-input","ready"]) && integer(row.gapCount);
+  if (Array.isArray(v.items)) {
+    check(positiveInteger(v.page) && positiveInteger(v.pageSize) && v.pageSize <= 50 && integer(v.total)
+      && v.items.length <= v.pageSize && v.items.every(summary));
+    return;
+  }
+  check(summary(v) && ["sourceDigest","ledgerDigest","knowledgeDigest","planDigest"].every(k=>text(v[k]) && /^[a-f0-9]{64}$/.test(v[k]))
+    && Array.isArray(v.steps) && v.steps.length === 8 && Array.isArray(v.gaps) && v.gaps.every(record)
+    && Array.isArray(v.cases) && v.cases.every(record) && v.executionReceipt === null && v.cleanupReceipt === null);
+  for (const [index,s] of v.steps.entries()) {
+    check(record(s) && s.step === index+1 && Array.isArray(s.items) && s.items.every(record));
+    for (const k of ["externalSources","adoptions"])
+      if (s[k] !== undefined) check(Array.isArray(s[k]) && s[k].every(record));
+  }
 }
 
 export function validateExisting(action, value) {
@@ -493,8 +664,30 @@ export function validateExisting(action, value) {
           integer(value.revision),
       );
       break;
+    case "alert-history": {
+      // The native view is explicitly limited to the first local ledger page.
+      const { items, page, total, pageSize, pageCount } = value;
+      const keys = ["hub-queue", "hub-long-queue", "hub-store-read-only", "worker-no-online-engine",
+        "jenkins-last-build-failed", "jenkins-read-unavailable"];
+      check(page === 1 && pageSize === 20 && integer(total) && total <= 2000 &&
+        pageCount === Math.max(1, Math.ceil(total / pageSize)) && Array.isArray(items) &&
+        items.length === Math.min(total, pageSize));
+      for (const row of items) check(record(row) && nonempty(row.project) && row.project.length <= 4096 &&
+        one(row.key, keys) && one(row.state, ["firing", "resolved"]) &&
+        date(row.at) && new Date(row.at).toISOString() === row.at);
+      break;
+    }
     case "list":
       check(Array.isArray(value.items) && value.items.every(record));
+      break;
+    case "delivery-environment":
+      deliveryEnvironment(value);
+      break;
+    case "testing-governance":
+      governanceResponse(value);
+      break;
+    case "jenkins-jobs":
+      jenkinsJobs(value);
       break;
     case "jenkins-builds":
       jenkinsBuilds(value);
@@ -552,6 +745,13 @@ export function validateExisting(action, value) {
       break;
     case "github-detail":
       githubDetail(value);
+      break;
+    case "panel-catalog":
+      check(nonempty(value.namespace) && record(value.dashboard) && nonempty(value.dashboard.uid) &&
+        Array.isArray(value.dashboards) && value.dashboards.includes(value.dashboard.uid) &&
+        Array.isArray(value.datasources) && Array.isArray(value.panels) &&
+        value.panels.every(p => record(p) && Number.isSafeInteger(p.id) &&
+          p.id > 0 && text(p.title) && typeof p.canEmbed === "boolean"));
       break;
     case "series":
       check(

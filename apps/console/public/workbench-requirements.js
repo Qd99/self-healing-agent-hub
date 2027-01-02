@@ -16,6 +16,9 @@ import {
   uiSelect,
   uiStatus,
 } from "./workbench-view-kit.js";
+import { assessReviews, renderCoverage } from "./v20/domains/approvals/index.js";
+import { issueListMeta, renderLifecycle, renderLifecyclePanels, renderPrimaryDecisions } from "./requirement-lifecycle.js";
+import { renderBatchDecisions } from "./requirement-batch.js";
 import { icon } from "./icons.js";
 import { renderDocumentMarkdown } from "./workbench-markdown.js";
 import {
@@ -26,6 +29,7 @@ import {
   matchingText,
   requirementPaneKey,
   requirementSections,
+  workbenchScope,
   workbenchTabs,
 } from "./workbench-model.js";
 import {
@@ -153,21 +157,32 @@ function matches(row, query) {
   );
 }
 
-function renderList(w, pr, controls) {
+function renderList(state, w, pr, controls, inbox) {
+  const project = state.snapshot?.project;
   const rows = w.data?.items || [];
   const shown = rows.filter((row) => matches(row, w.query));
   const page = w.data?.page ?? w.page;
-  return `<header class="rw-list-head"><h2>${pr ? "Pull Requests" : "需求列表"}</h2>${w.data ? `<span class="wb-meta">${shown.length} / ${rows.length}（本页）</span>` : ""}</header>${pr ? "" : `<div class="rw-list-filter">${controls}</div>`}
+  const statusError = {
+    forbidden: "GitHub 拒绝读取主干基线",
+    "rate-limited": "GitHub 已限制主干基线读取频率",
+    unavailable: "主干基线读取失败",
+  }[w.data?.requirementStatusError];
+  const partial = [
+    statusError && statusError + "，本地决定待核验。",
+    rows.some(row => row.activityError) && "任务记录服务暂不可用，执行归属待核验。",
+  ].filter(Boolean);
+  const warning = partial.length ? `<div class="wb-error" role="alert">${e(partial.join(" "))} ${button("重读列表证据","wb-refresh")}</div>` : "";
+  return `<header class="rw-list-head"><h2>${inbox ? "待我处理的需求" : pr ? "Pull Requests" : "需求列表"}</h2>${w.data ? `<span class="wb-meta">${shown.length} / ${rows.length}（本页）</span>` : ""}</header>${warning}${inbox ? renderBatchDecisions(state, w) : ""}${pr || inbox ? "" : `<div class="rw-list-filter">${controls}</div>`}
     <div class="rw-result-list" id="rw-result-list" data-requirement-scroll="${e(requirementPaneKey(w, "list", w.githubState, page, w.query))}">${
       shown
         .map((row) => {
           const selected = Number(w.selected) === row.number;
-          return `<button type="button" class="rw-row" id="rw-result-${e(row.number)}" data-action="wb-select" data-id="${e(row.number)}" aria-pressed="${selected}"><span class="rw-row-number mono">#${e(row.number)}${row.headRef ? ` · ${e(row.headRef)}` : ""}</span><strong>${e(row.title)}</strong><span class="rw-row-meta">${status(row.draft ? "Draft" : row.state)}<span>${icon("MessageCircle", 13)}${e(row.comments ?? "—")}</span></span></button>`;
+          return `<button type="button" class="rw-row" id="rw-result-${e(row.number)}" data-action="wb-select" data-id="${e(row.number)}" aria-pressed="${selected}"><span class="rw-row-number mono">#${e(row.number)}${row.headRef ? ` · ${e(row.headRef)}` : ""}</span><strong>${e(row.title)}</strong><span class="rw-row-meta">${status(row.draft ? "Draft" : row.state)}${pr ? "" : issueListMeta(row, project)}<span>${icon("MessageCircle", 13)}${e(row.comments ?? "—")}</span></span></button>`;
         })
         .join("") ||
       (w.data
         ? empty(
-            rows.length ? "本页没有匹配记录" : "本页没有记录",
+            inbox ? "本页无已核验的待办" : rows.length ? "本页没有匹配记录" : "本页没有记录",
             !rows.length && !pr && w.data.hasMore
               ? "GitHub 原始页可能包含 PR；可继续翻页。"
               : "",
@@ -177,17 +192,26 @@ function renderList(w, pr, controls) {
     ${w.data ? pager(page, Boolean(w.data.hasMore && page < githubWorkspace.maxPage)) : ""}`;
 }
 
+function reviewDifferences(current) {
+  const counted = [...current.byRole.values()];
+  const verdicts = new Set(counted.map(record => record.payload.verdict));
+  const summary = verdicts.size > 1 ? "存在分歧" : counted.length === 3 ? "三岗结论一致" : "记录不足，无法核对全部结论";
+  const actors = new Set(counted.map(record => record.actor));
+  const attribution = counted.length ? ` · ${actors.size} 个记录身份` : "";
+  return note(summary + attribution + (verdicts.size > 1 ? " · " + counted.map(r => label(r.payload.role) + "：" + label(r.payload.verdict)).join("；") : ""));
+}
+
 function issueReview(state, w, item) {
+  const fresh = state.mode === "live" && !state.authRequired && !state.authPending &&
+    !state.error && !state.stale && !state.loading && !state.refreshing && !w.loading &&
+    !w.error && !w.githubReadError && w.scope === workbenchScope(state);
+  const assessment = assessReviews({
+    detail: { state: "ready", value: w.detail },
+    reviewCurrent: w.reviews && { state: "ready", value: w.reviews },
+  }, { mode: "issues", number: Number(w.selected) }, state.snapshot?.project, fresh);
+  const coverage = renderCoverage(assessment);
   if (!w.reviews)
-    return section(
-      "本地三方评审账本",
-      note(w.loading ? "正在读取本地评审记录" : "尚未读取本地评审记录"),
-    );
-  const current = (w.reviews.items || []).filter(
-    ({ payload }) =>
-      payload.contractHash === item.contractHash &&
-      payload.baselineSha === item.baselineSha,
-  );
+    return section("本地三方评审账本", coverage + note(w.loading ? "正在读取本地评审记录" : "尚未读取本地评审记录"));
   const draft = w.reviewDraft;
   const cards = `<div class="wb-review-grid">${[
     "product",
@@ -195,7 +219,7 @@ function issueReview(state, w, item) {
     "testing",
   ]
     .map((role) => {
-      const entry = current.find(({ payload }) => payload.role === role);
+      const entry = assessment.current?.byRole?.get(role);
       return `<article><h3>${label(role)}</h3>${
         entry
           ? status(entry.payload.verdict) +
@@ -218,7 +242,8 @@ function issueReview(state, w, item) {
       ["正文指纹", item.contractHash],
       ["仓库基线", item.baselineSha],
     ]) +
-      cards +
+      coverage +
+      (assessment.known ? cards + reviewDifferences(assessment.current) : "") +
       note(
         "单管理身份的角色记录不证明三位独立审查人。GitHub 标签与本地人工记录均不触发开发授权。",
       ) +
@@ -343,6 +368,12 @@ function renderReader(state, w, pr, repo) {
           "rw-original",
         )
       : "";
+  const knownReview = !pr && assessReviews({
+    detail: { state:"ready", value:w.detail }, reviewCurrent:w.reviews && {state:"ready",value:w.reviews},
+  }, {mode:"issues",number:Number(w.selected)}, state.snapshot?.project,
+    state.mode === "live" && !state.authRequired && !state.stale && !state.error && !w.loading && !w.githubReadError);
+  const lifecycle = pr ? "" : renderLifecycle(state, w, item, knownReview, false);
+  const panels = !pr && active === "document" ? renderLifecyclePanels(state, w, item) : "";
   const content =
     active === "reviews"
       ? pr
@@ -351,14 +382,17 @@ function renderReader(state, w, pr, repo) {
       : active === "checks"
         ? renderPrChecks(item)
         : renderDocument(item, pr, w, state);
+  const reading = state.view === "approvals" ? panels + content : content + panels;
   return `<header class="rw-reader-heading"><div class="rw-reader-kicker"><span class="mono">${pr ? "Pull request" : "Issue"} #${e(item.number)}</span>${status(item.draft ? "Draft" : item.state)}</div>
     <h2>${e(item.title)}</h2><div class="rw-reader-meta">${e(item.author || "未知")} · ${time(item.updatedAt)}（北京时间） ${original}</div>
     ${pr ? `<div class="rw-branches"><code>${e(listItem?.headRef || "未提供")}</code>${icon("ArrowRight", 13)}<code>${e(item.baseRef || "未提供")}</code></div>` : ""}</header>
     ${tabs(sections, active, "wb-requirement-section", "阅读内容", "rw-reader-tabs")}
-    <div class="rw-reader-body" id="rw-reader-body" role="region" aria-label="阅读内容" tabindex="0" data-requirement-scroll="${e(requirementPaneKey(w, "reader", item.number, active))}">${content}</div>`;
+    <div class="rw-reader-body" id="rw-reader-body" role="region" aria-label="阅读内容" tabindex="0" data-requirement-scroll="${e(requirementPaneKey(w, "reader", item.number, active))}">${lifecycle}${reading}</div>`;
 }
 
 export function renderRequirements(state, w) {
+  const inbox = state.view === "approvals";
+  if (w.scope && w.scope !== workbenchScope(state)) return empty("管理会话已切换","正在读取当前项目。");
   const repo = state.snapshot?.project?.repo;
   const pr = w.tab === "github-prs";
   const sync =
@@ -391,10 +425,11 @@ export function renderRequirements(state, w) {
       ? note("开发模式不读取外部系统或保存记录。")
       : w.error
         ? `<div class="wb-error"><span role="alert">${e(w.error)}${retryDetail ? " · 已保留当前列表。" : w.data ? " · 保留最近读取记录，不保证新鲜度。" : ""}</span>
-            ${retryDetail ? button("重试详情", "wb-retry-github-detail", 'id="wb-retry-github-detail"') : ""}</div>`
+            ${retryDetail ? button("重试详情", "wb-retry-github-detail", 'id="wb-retry-github-detail"') : button("重新读取","wb-refresh")}</div>`
         : "";
-  return `<section class="rw-workspace"><header class="rw-page-head"><div><h1>需求与审批</h1><p class="wb-meta">${e(repo || "未提供仓库")}</p></div>
-    <div class="rw-page-actions">${sync.action}${repoLink(repo, "GitHub 仓库", "", "ui-button ui-button-default rw-repo-link")}${renderDiscussionToggle(w)}</div></header>
-    <div class="rw-toolbar"><div class="rw-navigation">${tabs(workbenchTabs.requirements, w.tab, "wb-tab", "业务工作区")}${sync.status}</div>${pr ? `<div class="rw-pr-filters">${controls}</div>` : ""}</div>
-    ${sync.panel}${warnings}<div class="rw-surface"${w.detail && w.discussionOpen ? ' data-discussion-open="true"' : ""}><aside class="rw-rail" aria-label="记录列表">${renderList(w, pr, controls)}</aside><article class="rw-reader" aria-label="阅读区">${renderReader(state, w, pr, repo)}</article>${renderDiscussion(state, w)}</div></section>`;
+  return `<section class="rw-workspace" data-mobile-detail="${Boolean(w.mobileDetail)}" aria-label="完整需求工作区"><header class="rw-page-head"><div><h1>${inbox ? "待我审批" : "需求与审批"}</h1><p class="wb-meta">${e(repo || "未提供仓库")}</p></div>
+    <div class="rw-page-actions">${inbox ? "" : button("待我审批", "open-requirement-inbox", "", "default")}${sync.action}${repoLink(repo, "GitHub 仓库", "", "ui-button ui-button-default rw-repo-link")}${renderDiscussionToggle(w)}</div></header>
+    <div class="rw-toolbar"><div class="rw-navigation">${inbox ? "" : tabs(workbenchTabs.requirements, w.tab, "wb-tab", "业务工作区")}${sync.status}</div>${pr ? `<div class="rw-pr-filters">${controls}</div>` : ""}</div>
+    ${sync.panel}${warnings || (!state.snapshot?.capabilities?.approve && state.mode==="live" ? `<div class="wb-error" role="alert">当前身份缺少审批权限。${button("刷新权限","wb-permission-refresh")}</div>` : "")}<div class="rw-surface"${w.detail && w.discussionOpen ? ' data-discussion-open="true"' : ""}><aside class="rw-rail" aria-label="记录列表">${renderList(state, w, pr, controls, inbox)}</aside><article class="rw-reader" aria-label="阅读区"><div class="rw-mobile-controls">${button("返回列表", "wb-mobile-back", 'id="wb-mobile-back"')}${button("讨论", "wb-discussion-toggle", 'id="wb-mobile-discussion" aria-controls="wb-discussion-content"', "ghost", !w.detail)}</div>${renderReader(state,w,pr,repo)}
+    ${!pr && w.detail && !w.decisionDraft ? `<div class="rw-mobile-primary" aria-label="需求审批操作">${renderPrimaryDecisions(state, w, w.detail.item)}</div>` : ""}</article>${renderDiscussion(state, w)}</div></section>`;
 }

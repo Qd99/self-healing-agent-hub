@@ -231,12 +231,6 @@ button {
   height: 16px;
   width: 16px;
 }
-.nav-count {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
 .nav-label {
   margin: 25px 13px 10px;
   font-size: 10px;
@@ -297,11 +291,6 @@ button {
 .sidebar-close {
   display: none;
 }
-.workspace-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .shell {
   margin-left: var(--sidebar);
   min-height: 100vh;
@@ -342,28 +331,6 @@ button {
   background: var(--hover);
   color: var(--ink);
 }
-.mode-badge {
-  font-size: 10px;
-  padding: 2px 7px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.search-trigger {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 11px;
-}
-.keycap {
-  border: 1px solid var(--line);
-  padding: 0 4px;
-  border-radius: 3px;
-  font-size: 10px;
-  color: var(--faint);
-}
 .mobile-menu {
   display: none;
 }
@@ -384,12 +351,6 @@ button {
   color: var(--muted);
   margin-bottom: 8px;
   letter-spacing: 0.2px;
-}
-.heading-description {
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.7;
 }
 .btn {
   display: inline-flex;
@@ -471,16 +432,6 @@ button {
   font-size: 11px;
   color: var(--muted);
 }
-.period-select {
-  margin-left: auto;
-  align-self: flex-start;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 11px;
-  padding: 2px 20px 2px 0;
-  cursor: pointer;
-}
 .workbench {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 224px;
@@ -491,22 +442,6 @@ button {
 }
 .section {
   margin-bottom: 30px;
-}
-.section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 11px;
-  letter-spacing: 1px;
-  color: var(--muted);
-  margin-bottom: 13px;
-  font-weight: 500;
-}
-.section-title .count {
-  font-size: 10px;
-  letter-spacing: 0;
-  color: var(--faint);
 }
 .task-entry {
   border-bottom: 1px solid var(--line);
@@ -526,14 +461,6 @@ button {
 .task-row:hover .task-title {
   color: var(--green);
 }
-.task-row:hover .row-chevron {
-  transform: translateX(3px);
-  color: var(--ink);
-}
-.row-chevron {
-  transition: transform 0.18s;
-  color: var(--faint);
-}
 .task-title {
   font-size: 13px;
   font-weight: 500;
@@ -552,29 +479,6 @@ button {
 .task-meta .sep {
   color: var(--faint);
 }
-.task-aside {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 5px;
-  min-width: 95px;
-  font-size: 11px;
-  color: var(--muted);
-  flex: none;
-}
-.task-aside .link {
-  color: var(--ink);
-  font-size: 11.5px;
-}
-.status-mark {
-  height: 16px;
-  width: 16px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  color: var(--muted);
-  margin-left: 2px;
-}
 .status-dot {
   display: inline-block;
   width: 6px;
@@ -582,38 +486,6 @@ button {
   border-radius: 100%;
   background: var(--faint);
   flex: none;
-}
-.status-mark.running {
-  color: var(--green);
-}
-.status-mark.running:before {
-  content: "";
-  height: 10px;
-  width: 10px;
-  border: 1.5px solid var(--green);
-  border-right-color: transparent;
-  border-radius: 100%;
-  animation: rotate 2s linear infinite;
-}
-.status-mark.review:before {
-  content: "";
-  height: 8px;
-  width: 8px;
-  border: 1.5px solid var(--amber);
-  border-radius: 100%;
-}
-.status-mark.failed {
-  color: var(--red);
-}
-.status-mark.completed {
-  color: var(--green);
-}
-.status-mark.pending:before {
-  content: "";
-  height: 8px;
-  width: 8px;
-  border: 1px dashed var(--muted);
-  border-radius: 100%;
 }
 .status-label {
   display: inline-flex;
@@ -637,67 +509,6 @@ button {
 .status-label .status-dot {
   background: currentColor;
 }
-.mini-diff {
-  margin: 0 0 17px 31px;
-  padding: 11px 12px;
-  background: var(--code);
-  border-radius: 5px;
-  display: flex;
-  gap: 15px;
-  align-items: center;
-}
-.mini-diff-lines {
-  overflow: hidden;
-  min-width: 0;
-  flex: 1;
-}
-.mini-diff-line {
-  display: flex;
-  gap: 10px;
-  line-height: 1.9;
-  white-space: nowrap;
-  font-family: Consolas, "SFMono-Regular", monospace;
-  font-size: 10px;
-}
-.mini-diff-line.add {
-  color: var(--green);
-}
-.mini-diff-line.remove {
-  color: var(--red);
-}
-.mini-diff-line.context {
-  color: var(--muted);
-}
-.mini-diff .text-button {
-  flex: none;
-  border-left: 1px solid var(--line);
-  padding: 7px 0 7px 14px;
-  font-size: 10.5px;
-}
-.progress-segments {
-  display: flex;
-  width: 94px;
-  gap: 4px;
-}
-.progress-segments i {
-  height: 2px;
-  flex: 1;
-  background: var(--line);
-  border-radius: 2px;
-}
-.progress-segments i.filled {
-  background: var(--green);
-}
-.task-compact {
-  padding: 13px 0;
-}
-.task-compact .task-meta {
-  display: none;
-}
-.task-compact .task-title {
-  font-size: 12px;
-  font-weight: 450;
-}
 .task-engine {
   font-size: 10.5px;
   color: var(--muted);
@@ -711,18 +522,6 @@ button {
   min-width: 43px;
   text-align: right;
 }
-.summary-rail {
-  padding-left: 27px;
-  border-left: 1px solid var(--line);
-}
-.rail-section {
-  padding-bottom: 24px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid var(--line);
-}
-.rail-section:last-child {
-  border: 0;
-}
 .rail-heading {
   font-size: 11px;
   color: var(--muted);
@@ -730,26 +529,10 @@ button {
   margin-bottom: 17px;
   font-weight: 500;
 }
-.summary-value {
-  font-size: 29px;
-  font-weight: 450;
-  letter-spacing: -1.4px;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
 .summary-caption {
   color: var(--muted);
   font-size: 10.5px;
   margin-top: 6px;
-}
-.micro-chart {
-  height: 48px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 19px 0 18px;
-  padding: 0 3px;
 }
 .micro-column {
   display: flex;
@@ -759,17 +542,6 @@ button {
   height: 100%;
   position: relative;
   flex: 1;
-}
-.micro-bar {
-  width: 4px;
-  min-height: 2px;
-  border-radius: 1.5px;
-  background: var(--green);
-  opacity: 0.65;
-}
-.micro-bar.failure {
-  background: var(--red);
-  opacity: 0.6;
 }
 .metric-row {
   display: flex;
@@ -793,32 +565,6 @@ button {
 .engine-row .small {
   font-size: 9.5px;
   color: var(--muted);
-}
-.policy-line {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 10.5px;
-  margin: 14px 0;
-  color: var(--muted);
-}
-.policy-line svg {
-  width: 14px;
-  height: 14px;
-  margin-top: 1px;
-}
-.page-footer {
-  margin-top: 36px;
-  padding: 15px 0 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 10px;
-  color: var(--faint);
-}
-.page-footer svg {
-  height: 13px;
-  width: 13px;
 }
 .empty {
   padding: 34px 12px;
@@ -1654,16 +1400,9 @@ dialog::backdrop {
     gap: 48px;
     grid-template-columns: minmax(0, 1fr) 250px;
   }
-  .summary-rail {
-    padding-left: 32px;
-  }
   .task-row {
     padding-top: 22px;
     padding-bottom: 22px;
-  }
-  .task-compact {
-    padding-top: 15px;
-    padding-bottom: 15px;
   }
 }
 @media (max-width: 1150px) {
@@ -1676,9 +1415,6 @@ dialog::backdrop {
   .workbench {
     grid-template-columns: minmax(0, 1fr) 190px;
     gap: 24px;
-  }
-  .summary-rail {
-    padding-left: 22px;
   }
   .task-engine {
     width: 88px;
@@ -1698,9 +1434,6 @@ dialog::backdrop {
     border-top: 1px solid var(--line);
     padding: 20px 0;
   }
-  .task-aside {
-    min-width: 70px;
-  }
   .task-title {
     font-size: 12px;
   }
@@ -1708,21 +1441,6 @@ dialog::backdrop {
 @media (max-width: 900px) {
   .workbench {
     grid-template-columns: 1fr;
-  }
-  .summary-rail {
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    padding: 23px 0 0;
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 30px;
-  }
-  .rail-section {
-    margin: 0;
-    border: 0;
-  }
-  .rail-section:last-child {
-    display: none;
   }
   .settings-layout {
     gap: 20px;
@@ -1738,9 +1456,6 @@ dialog::backdrop {
   }
   .topbar {
     margin: 0 24px;
-  }
-  .search-trigger .keycap {
-    display: none;
   }
 }
 @media (max-width: 650px) {
@@ -1791,9 +1506,6 @@ dialog::backdrop {
   .topbar .avatar {
     display: none;
   }
-  .search-trigger .search-copy {
-    display: none;
-  }
   .content {
     padding: 27px 22px 20px;
   }
@@ -1822,10 +1534,6 @@ dialog::backdrop {
     font-size: 11.5px;
     gap: 6px;
   }
-  .period-select {
-    font-size: 10px;
-    max-width: 80px;
-  }
   .task-row {
     padding: 18px 0;
     gap: 10px;
@@ -1836,39 +1544,6 @@ dialog::backdrop {
   .task-meta {
     font-size: 9.5px;
     gap: 6px;
-  }
-  .task-aside {
-    font-size: 10px;
-    min-width: 55px;
-  }
-  .task-compact {
-    padding: 15px 0;
-  }
-  .task-compact .task-engine {
-    display: none;
-  }
-  .task-compact .task-title {
-    font-size: 11px;
-  }
-  .mini-diff {
-    margin-left: 26px;
-    padding: 9px;
-  }
-  .mini-diff-line {
-    font-size: 9px;
-  }
-  .mini-diff .text-button {
-    display: none;
-  }
-  .progress-segments {
-    width: 58px;
-    gap: 3px;
-  }
-  .summary-rail {
-    gap: 22px;
-  }
-  .summary-value {
-    font-size: 27px;
   }
   .section {
     margin-bottom: 29px;
@@ -1943,9 +1618,6 @@ dialog::backdrop {
     max-width: 50%;
     text-align: right;
   }
-  .heading-description {
-    font-size: 11px;
-  }
   .audit-row {
     gap: 11px;
   }
@@ -1957,11 +1629,6 @@ dialog::backdrop {
     max-width: 70px;
     white-space: normal;
     text-align: right;
-  }
-  .page-footer {
-    margin-top: 25px;
-    align-items: flex-start;
-    font-size: 9.5px;
   }
   .engine-details-grid {
     gap: 20px 10px;
@@ -1999,19 +1666,6 @@ dialog::backdrop {
 @media (max-width: 650px) {
   .sidebar .sidebar-close {
     display: grid;
-  }
-  .mini-diff {
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-  .mini-diff-lines {
-    flex-basis: 100%;
-  }
-  .mini-diff .text-button {
-    display: inline-flex;
-    margin-left: auto;
-    border-left: 0;
-    padding: 6px 0;
   }
   .task-meta {
     gap: 5px;

@@ -2,7 +2,9 @@ export const workbenchTabs=Object.freeze({
   requirements:[["github-issues","需求工作区"],["github-prs","GitHub"]],
   trace:[["trace","任务链路"],["advanced-trace","持久 Trace / DAG"]],
   tests:[["zentao","禅道用例"],["case-map","用例映射"],["test-plan","测试计划"],["test-run","执行报告"],["advanced-jobs","独立执行"],["advanced-evidence","质量门禁"],["advanced-effects","禅道回写"]],
-  metrics:[["metrics","指标"],["alerts","实时告警"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
+  metrics:[["metrics","指标"],["panels","Grafana 面板"],["alert-rules","告警规则"],["alerts","实时告警"],["findings","告警接入"],["advanced-samples","服务性能"],["advanced-alerts","告警历史"]],
+  "ai-evaluations":[["evaluation","评测记录"]],
+  "ai-metrics":[["advanced-evaluations","评测作业用量"]],
   knowledge:[["knowledge","知识库"],["evaluation","评估实验"],["advanced-evaluations","独立评估"]],
   radar:[["radar","技术候选"],["advanced-radar","自动调研"]],
 });
@@ -12,8 +14,31 @@ export const requirementSections = (tab) => tab === "github-prs"
   : [["document", "需求"], ["reviews", "三方评审"]];
 export const requirementPaneKey = (workbench, ...identity) =>
   JSON.stringify([workbench.scope, workbench.tab, ...identity]);
-// Include monitoring configuration identity so old responses cannot be labeled with new settings.
-export const workbenchScope=(s)=>JSON.stringify([s.mode,s.snapshot?.project?.id,s.snapshot?.project?.repo,s.view==="metrics"?s.snapshot?.monitoring:null]);
+// Scope keys can reach the DOM. Only expose a local serial, never the session credential.
+const workspaceSessions = new WeakMap();
+let nextSession = 0;
+function sessionSerial(state) {
+  const token = state.snapshot?.csrfToken;
+  if (!token) {
+    workspaceSessions.delete(state);
+    return null;
+  }
+  const current = workspaceSessions.get(state);
+  if (current?.token === token) return current.serial;
+  const serial = ++nextSession;
+  workspaceSessions.set(state, { token, serial });
+  return serial;
+}
+
+export function workbenchScope(state) {
+  const { project, monitoring } = state.snapshot ?? {};
+  const scope = [state.mode, project?.id, project?.repo];
+  if (state.view === "metrics") scope.push(monitoring, sessionSerial(state));
+  else if (state.view === "requirements" || state.view === "approvals") scope.push(state.view, state.snapshot?.auth?.actor, sessionSerial(state));
+  else if (state.view === "ai-metrics" || state.view === "ai-evaluations") scope.push(sessionSerial(state), state.snapshot?.auth?.actor);
+  else scope.push(null);
+  return JSON.stringify(scope);
+}
 export const isAdvanced=tab=>typeof tab==="string"&&tab.startsWith("advanced-");
 export const isWorkbench=view=>Object.hasOwn(workbenchTabs,view);
 export function initialWorkbench(view){
@@ -24,16 +49,8 @@ export function localPage(rows,page=1,size=10){
   const pageCount=Math.max(1,Math.ceil(rows.length/size)),current=Math.min(pageCount,Math.max(1,Number(page)||1));
   return {items:rows.slice((current-1)*size,current*size),page:current,pageCount,total:rows.length,pageSize:size};
 }
-export function reportSummary(results=[]){
-  const counts={pass:0,fail:0,skip:0,error:0,timeout:0,cancelled:0,unknown:0},byId=new Map();
-  for(const row of results){const key=Object.hasOwn(counts,row.result)?row.result:"unknown";counts[key]++;const states=byId.get(row.id)||new Set();states.add(key);byId.set(row.id,states);}
-  return {counts,total:results.length,flaky:[...byId.values()].filter(v=>v.has("pass")&&["fail","error","timeout"].some(s=>v.has(s))).length,distinct:byId.size};
-}
-export function evaluationSummary(samples=[]){
-  let baselinePass=0,candidatePass=0,regressions=0,improvements=0,unknown=0,paired=0;
-  for(const s of samples){if(s.baseline==="pass")baselinePass++;if(s.candidate==="pass")candidatePass++;if(!["pass","fail"].includes(s.baseline)||!["pass","fail"].includes(s.candidate)){unknown++;continue;}paired++;if(s.baseline==="pass"&&s.candidate==="fail")regressions++;if(s.baseline==="fail"&&s.candidate==="pass")improvements++;}
-  return {total:samples.length,baselinePass,candidatePass,regressions,improvements,unknown,paired};
-}
+export { reportSummary } from "./v20/shared/report-summary.js";
+export { evaluationSummary } from "./v20/shared/evaluation-summary.js";
 export function metricPlot(points,start,end,width=700,height=180){
   const valid=points.filter(p=>Number.isFinite(p[0])&&Number.isFinite(p[1]));
   if(!valid.length||!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return null;

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createJenkinsWorkspaceRead } from "../apps/healing-hub/src/jenkins-workspace-read.mjs";
 const load = () =>
   import("../apps/healing-hub/src/jenkins-source.mjs").catch(() => ({}));
 const config = {
@@ -67,6 +68,40 @@ test("trusted source constructs bounded read-only paths and stable event identit
   );
   assert.equal(calls, 2);
 });
+test("workspace and import share event identity only for the configured Job and generation", async () => {
+  const { createJenkinsSource } = await load();
+  const project = { id: "p", repo: config.repo, defaultBranch: config.branch };
+  const read = createJenkinsWorkspaceRead(Date.now, async () => {});
+  const events = new Set();
+  for (const generation of ["1", "2"]) {
+    const source = createJenkinsSource({ ...config, generation }, {
+      fetchImpl: async (url) => {
+        const path = new URL(url).pathname;
+        if (path.endsWith("/7/api/json")) return Response.json(build());
+        if (path === "/api/json") {
+          const job = (name) => ({ name, _class: "org.jenkinsci.plugins.workflow.job.WorkflowJob" });
+          return Response.json({ jobs: [
+            { name: "folder", _class: "com.cloudbees.hudson.plugins.folder.Folder", jobs: [job("build")] },
+            job("build"),
+          ] });
+        }
+        if (path.endsWith("/wfapi/runs")) return Response.json([]);
+        return Response.json({ builds: [{ ...build(), timestamp: 123, eventId: "f".repeat(64) }] });
+      },
+    });
+    const { source: imported } = await source.readBuild({ sourceId: "ci", buildNumber: 7 });
+    const connection = source.workspaceConnection(project);
+    for (const query of [{}, { job: "folder/build" }, { job: "build" }]) {
+      const { items } = await read(connection, "jenkinsBuildsRead", query);
+      assert.equal(items[0].number, 7);
+      if (query.job === "build") assert.equal(Object.hasOwn(items[0], "eventId"), false);
+      else assert.equal(items[0].eventId, imported.eventId);
+    }
+    events.add(imported.eventId);
+  }
+  assert.equal(events.size, 2);
+});
+
 test("ambiguous SCM, stale build, inconsistent revision and running builds fail closed", async () => {
   const { createJenkinsSource } = await load();
   assert.equal(typeof createJenkinsSource, "function");

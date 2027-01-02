@@ -847,7 +847,8 @@ for (const source of ["live", "startup-active", "startup-cancelled"]) {
         approvalTaskId: next.taskId,
       };
       const approval = renderApprovalPage(state);
-      assert.match(approval, /等待审批<\/span><strong>0<\/strong>/);
+      assert.match(approval, /data-filter="pending"[^>]*>待处理 <span>0<\/span><\/button>/);
+      assert.doesNotMatch(approval, /<button[^>]*class="af-request [^>]*data-pending/);
       assert.doesNotMatch(approval, /id="approval-(?:decision|resubmit)-form"/);
       assert.match(approval, /任务已取消/);
       if (source !== "startup-cancelled") {

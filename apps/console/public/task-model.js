@@ -2,6 +2,27 @@
 
 import { filterTasks } from "./model.js";
 import { applyDemoAction } from "./data.js";
+import { projectScope } from "./v20/shared/delivery-model.js";
+
+export function projectTasks({ project, tasks } = {}) {
+  const scope = projectScope(project);
+  if (!scope || !Array.isArray(tasks)) return [];
+  return tasks.filter((item) => {
+    const binding = item?.deliveryBinding?.projectScope;
+    // Older tasks predate project bindings. Never override a conflicting binding.
+    return (
+      item?.task?.payload?.repo === project.repo &&
+      (binding == null || binding === scope)
+    );
+  });
+}
+
+export function taskListSource(state) {
+  const snapshot = state.snapshot;
+  return state.taskHistoryScope
+    ? projectTasks(snapshot ?? {})
+    : snapshot?.tasks ?? [];
+}
 
 export const DEFAULT_TASK_FILTERS = Object.freeze({
   query: "",
@@ -15,6 +36,20 @@ export const DEFAULT_TASK_FILTERS = Object.freeze({
 });
 
 const PRIORITY_RANK = { urgent: 4, high: 3, medium: 2, low: 1 };
+export const TASK_VIEWS = Object.freeze({ list: "列表", board: "看板", waterfall: "瀑布" });
+export const TASK_SORTS = Object.freeze({
+  "created-desc": "最新创建",
+  "created-asc": "最早创建",
+  "priority-desc": "优先级从高到低",
+  "duration-desc": "耗时从长到短",
+  "cost-desc": "成本从高到低",
+});
+
+export function taskCost(item) {
+  const cost = item.result?.cost ?? item.cost;
+  return Number.isFinite(cost) && cost >= 0 ? cost : null;
+}
+
 const STATUS_KEYS = [
   "review",
   "running",
@@ -124,6 +159,8 @@ export function getTaskList(
         (PRIORITY_RANK[left.task?.priority] ?? 0);
     } else if (sort === "duration-desc") {
       comparison = (durationMs(right) ?? -1) - (durationMs(left) ?? -1);
+    } else if (sort === "cost-desc") {
+      comparison = (taskCost(right) ?? -1) - (taskCost(left) ?? -1);
     } else {
       comparison =
         Date.parse(right.task.metadata.createdAt) -

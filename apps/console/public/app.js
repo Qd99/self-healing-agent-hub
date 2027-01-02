@@ -1,3 +1,7 @@
+import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "./console-route.js";
+import { paintConsoleWithPanel } from "./grafana-frame.js";
+import { expandedWidth, railWidth } from "./navigation.js";
+import { visibleActivity } from "./v20/shared/activity-ledger.js";
 import { createWorkbenchController } from "./workbench-controller.js";
 import { createApiClient } from "./api-client.js";
 import { createDemoSnapshot, applyDemoAction } from "./data.js";
@@ -5,11 +9,21 @@ import { createTaskController } from "./task-controller.js";
 import { createAdministrationController } from "./administration-controller.js";
 import { renderActivityDetail } from "./administration-views.js";
 import { createMonitoringController } from "./monitoring-controller.js";
+import { createCollabController } from "./collab-controller.js";
+import { createWorkspace97Controller } from "./workspace97-controller.js";
+import { paintDeliveryCanvas, rememberDeliveryPopover } from "./v20/app/delivery-canvas-paint.js";
+import { changeDeliverySelection, createDeliveryCanvasController } from "./v20/app/delivery-canvas-controller.js";
+import { createRnd98Controller } from "./rnd98-controller.js";
+import { createOps99Controller } from "./ops99-controller.js";
+import { createKr100Controller } from "./kr100-controller.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
+import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
+import { createTracePipelines } from "./trace-pipelines.js";
 import { installInteractionFeedback } from "./interaction.js";
 import { uiStatus } from "./ui.js";
 import { getApprovalFlow } from "./approvals.js";
+import { firstPendingApprovalId, taskApprovalQueue } from "./approval-views.js";
 import {
   pages,
   renderShell,
@@ -43,11 +57,34 @@ const readSidebar = () => {
     return false;
   }
 };
+const readSidebarWidth = () => {
+  try {
+    const width = Number(localStorage.getItem("heal-sidebar-width"));
+    return width >= 160 && width <= 360 ? width : null;
+  } catch {
+    return null;
+  }
+};
+// Chat focus (#113): rooms/dm auto-collapse the main nav to an icon rail;
+// every module stays one click away, the toggle expands it back.
+const chatFocusView = () => state.view === "rooms" || state.view === "dm";
+const sidebarEffectivelyCollapsed = () =>
+  state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
+const initialApproval = {
+  approvalTaskId: "",
+  approvalNodeId: "",
+  approvalTab: "flow",
+  approvalFilter: "pending",
+  approvalError: "",
+  approvalComment: "",
+};
+const initialRoute = parseConsoleRoute(location.hash, pages);
 const state = {
   ...initialTrace,
-  view: pages[location.hash.slice(1)] ? location.hash.slice(1) : "overview",
+  view: initialRoute.view,
+  consoleRoute: initialRoute,
   mode: requestedMode === "demo" ? "demo" : "live",
   presentation: document.documentElement?.dataset?.consoleUi === "v20" ? "v20" : "legacy",
   theme: readTheme() === "dark" ? "dark" : "light",
@@ -72,6 +109,7 @@ const state = {
   ciImportResult: null,
   ciVerificationFeedback: null,
   overviewTab: "focus",
+  reportScreen: false,
   days: 7,
   expandedTask: "",
   selectedTask: "",
@@ -81,12 +119,11 @@ const state = {
   reconciliationSuccess: "",
   mobileNav: false,
   sidebarCollapsed: readSidebar(),
-  approvalTaskId: "",
-  approvalNodeId: "",
-  approvalTab: "flow",
-  approvalFilter: "pending",
-  approvalError: "",
-  approvalComment: "",
+  sidebarWidth: readSidebarWidth(),
+  navExpandedInChat: false,
+  ...initialApproval,
+  approvalScope: "requirements",
+  approvalProjectOnly: false,
   flowZoom: 1,
 };
 let demoSnapshot = null;
@@ -127,14 +164,70 @@ const ciController = createCiController({
   runMutation,
   refreshWorkspace,
 });
+const tracePipelines = createTracePipelines({ state, api, render, requireAuthentication });
 const jenkinsController = createJenkinsWorkspaceController({
   state, api, render: () => render(), requireAuthentication,
   focus: (id) => document.getElementById(id)?.focus({ preventScroll: true }),
 });
-const workbenchController=createWorkbenchController({state,api,render,runMutation,requireAuthentication,refreshSnapshot:()=>loadData()});
-const flowResizeObserver = new ResizeObserver((entries) => {
-  for (const { target } of entries) fitFlowCanvas(target);
+const filterHistory = createFilterHistory(history);
+const workbenchController = createWorkbenchController({
+  go,
+  restoreFilters: filterHistory.restore,
+  state, api, render, runMutation, requireAuthentication: expireWorkspaceSession,
+  refreshSnapshot: (options) => loadData(state.mode, options),
 });
+const collabController = createCollabController({ state, api, render, toast, requireAuthentication: expireWorkspaceSession, go });
+const workspace97Controller = createWorkspace97Controller({ state, api, render, toast, requireAuthentication, go, runMutation,
+  refreshReport: () => loadData(state.mode, { background: true }) });
+document.addEventListener("fullscreenchange", workspace97Controller.onFullscreenChange);
+const deliveryCanvas = createDeliveryCanvasController({
+  read: (id, options) => api.readDeliveryEvidence(id, options),
+  render: () => {
+    state.deliveryCanvas = deliveryCanvas.state();
+    if (state.view === "delivery") paintDeliveryCanvas(app, state.snapshot, state.deliveryCanvas);
+  },
+  onUnauthorized: error => { expireWorkspaceSession(error); render(); },
+});
+const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
+  onSelectRun: () => void workbenchController.sync() });
+const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
+const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+let workspaceEpoch = 0;
+function resetWorkspaceData() {
+  workspaceEpoch++;
+  filterHistory.clear();
+  Object.assign(state, initialApproval);
+  state.aiDetailOpen = false;
+  if (state.reportScreen) workspace97Controller.closeReport();
+  deliveryCanvas.bind(null);
+  jenkinsController.reset();
+  workbenchController.reset();
+  collabController.reset();
+  workspace97Controller.reset();
+  rnd98Controller.reset();
+  ops99Controller.reset();
+  kr100Controller.reset();
+  resetTrace();
+}
+restoreLinkedRoute(initialRoute);
+app.addEventListener("toggle", event => {
+  const panel = event.target;
+  if (panel.isConnected && panel.dataset?.routePanel === state.view && state.consoleRoute.expanded !== panel.open) {
+    state.consoleRoute.expanded = panel.open;
+    saveLinkedRoute();
+  }
+  if (panel.isConnected && panel.matches(".rw-task-approval-entry"))
+    state.workspace97.taskApprovalOpen = panel.open;
+  workbenchController.handleToggle(event);
+}, true);
+for (const type of ["pointerdown", "compositionstart"])
+  app.addEventListener(type, jenkinsController.holdPicker, true);
+for (const type of ["pointerup", "pointercancel", "click", "change", "focusout", "compositionend", "keydown"])
+  window.addEventListener(type, jenkinsController.finishPicker);
+window.addEventListener("blur", jenkinsController.finishPicker);
+const flowResizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
+  for (const { target } of entries) fitFlowCanvas(target);
+}) : null;
 
 function fitFlowCanvas(canvas) {
   const space = canvas.querySelector(".af-canvas-space");
@@ -144,7 +237,9 @@ function fitFlowCanvas(canvas) {
   space.style.setProperty("--af-fit", String(fit));
 }
 
-function render() {
+let panelOwner = null;
+function render(manualRefresh = false) {
+  if (jenkinsController.deferRender() || collabController.deferRender()) return;
   const active = document.activeElement;
   const focusId = active?.id;
   const selection =
@@ -155,9 +250,11 @@ function render() {
     document.querySelector(".af-canvas-scroll")?.scrollLeft || 0;
   const inTrace = state.view === "trace";
   const traceFocus = inTrace && active?.closest?.(".trace-page");
-  const scrollSelector = inTrace
+  const scrollSelector = state.view === "jenkins"
+    ? "#jenkins-job-results, #jenkins-log-output"
+    : inTrace
     ? "[data-trace-scroll]"
-    : state.view === "requirements"
+    : state.view === "requirements" || (state.view === "approvals" && state.approvalScope === "requirements")
       ? "[data-requirement-scroll]"
       : null;
   const paneScroll = scrollSelector
@@ -165,7 +262,7 @@ function render() {
         app.querySelectorAll(scrollSelector),
         ({ id, dataset, scrollTop, scrollLeft }) => ({
           id,
-          key: dataset?.requirementScroll,
+          key: dataset?.requirementScroll ?? dataset?.jobQuery ?? dataset?.logKey,
           scrollTop,
           scrollLeft,
         }),
@@ -183,17 +280,39 @@ function render() {
   monitoringController.reconcile();
   document.documentElement.dataset.theme = state.theme;
   document.documentElement.dataset.view = state.view;
-  document.documentElement.dataset.sidebar =
-    state.sidebarCollapsed && !mobileViewport.matches
-      ? "collapsed"
-      : "expanded";
-  app.innerHTML = renderShell(state);
+  if (state.reportScreen && (state.view !== "overview" || state.authRequired || !state.snapshot))
+    workspace97Controller.closeReport();
+  document.documentElement.dataset.reportScreen = String(state.reportScreen);
+  if (!chatFocusView()) state.navExpandedInChat = false;
+  const navCollapsed = sidebarEffectivelyCollapsed() && !mobileViewport.matches;
+  applySidebarLayout(navCollapsed, state.sidebarWidth);
+  state.consoleUpdated = api.consoleUpdated;
+  const expandedBuildTasks = state.view === "overview"
+    ? new Set(Array.from(app.querySelectorAll(".home-build-group[open] [data-id]"), (item) => item.dataset.id))
+    : null;
+  const restoreThread = chatFocusView() && collabController.preserveThread(app);
+  deliveryCanvas.bind(state.view === "delivery" && state.mode === "live" && !state.error && !state.authRequired
+    && state.snapshot?.auth?.required === true ? state.snapshot : null);
+  state.deliveryCanvas = deliveryCanvas.state();
+  const restoreDelivery = state.view === "delivery" && rememberDeliveryPopover(app);
+  const nextPanelOwner = state.view === "metrics" && !state.authRequired && state.workbench?.embedPanelId
+    ? state.workbench : null;
+  const html = renderShell(expandedBuildTasks?.size ? { ...state, expandedBuildTasks } : state);
+  paintConsoleWithPanel(app, html, nextPanelOwner !== null && nextPanelOwner === panelOwner);
+  panelOwner = nextPanelOwner;
+  if (state.aiDetailOpen) {
+    const dialog = document.getElementById("ai-detail-dialog");
+    if (dialog) dialog.showModal();
+    else state.aiDetailOpen = false;
+  }
+  if (restoreDelivery) restoreDelivery();
+  if (restoreThread) restoreThread();
   taskController.afterRender();
+  workspace97Controller.syncIssues(app, manualRefresh);
   const mobileOpen = mobileViewport.matches && state.mobileNav;
   document.body.classList.toggle("nav-overlay-open", mobileOpen);
   const sidebar = document.querySelector(".sidebar"),
     shell = document.querySelector(".shell");
-  sidebar.inert = mobileViewport.matches && !mobileOpen;
   shell.inert = mobileOpen;
   if (mobileOpen) {
     sidebar.setAttribute("role", "dialog");
@@ -201,17 +320,32 @@ function render() {
   }
 
   const canvas = document.querySelector(".af-canvas-scroll");
-  flowResizeObserver.disconnect();
+  flowResizeObserver?.disconnect();
   if (canvas) {
     fitFlowCanvas(canvas);
     canvas.scrollLeft = flowScroll;
-    flowResizeObserver.observe(canvas);
+    flowResizeObserver?.observe(canvas);
   }
   for (const previous of paneScroll) {
     const replacement = document.getElementById(previous.id);
-    if (replacement && replacement.dataset?.requirementScroll === previous.key) {
+    if (replacement && (replacement.dataset?.requirementScroll ?? replacement.dataset?.jobQuery ?? replacement.dataset?.logKey) === previous.key) {
       replacement.scrollTop = previous.scrollTop;
       replacement.scrollLeft = previous.scrollLeft;
+    }
+  }
+  if (state.view === "jenkins" && state.jenkinsWorkspace?.following) {
+    const output = document.getElementById("jenkins-log-output");
+    if (output) output.scrollTop = output.scrollHeight;
+  }
+  if (mobileViewport.matches) {
+    const selected = ':is(.r98-chips, .o99-chips, .k100-chips) > [aria-pressed="true"]';
+    for (const chip of app.querySelectorAll(selected)) {
+      const row = chip.parentElement;
+      if (row.scrollWidth <= row.clientWidth) continue;
+      const bounds = row.getBoundingClientRect();
+      const item = chip.getBoundingClientRect();
+      if (item.left < bounds.left) row.scrollLeft += Math.floor(item.left - bounds.left);
+      if (item.right > bounds.right) row.scrollLeft += Math.ceil(item.right - bounds.right);
     }
   }
   if (focusId && !active?.isConnected) {
@@ -265,13 +399,16 @@ function refreshDetail() {
   const rule = state.snapshot?.rules.find(
     (entry) => entry.id === state.selectedRule,
   );
-  const activity = state.snapshot?.activity.find(
+  const activity = state.selectedActivity && visibleActivity(state.snapshot).find(
     (entry) => entry.id === state.selectedActivity,
   );
   if (item) detailDialog.innerHTML = renderTaskDetail(item, state);
   else if (rule) detailDialog.innerHTML = renderRuleDetail(rule, state);
   else if (activity)
     detailDialog.innerHTML = renderActivityDetail(activity, state);
+  else if (state.selectedActivity) {
+    state.selectedActivity = ""; detailDialog.innerHTML = ""; detailDialog.close(); return;
+  }
   if (receiptOpen) {
     const receipts = detailDialog.querySelector(".task-receipts");
     if (receipts) receipts.open = true;
@@ -311,11 +448,17 @@ function refreshCreate() {
   if (createDialog.open) createDialog.innerHTML = renderCreate(state);
 }
 function refreshWorkspace({ manualRefresh = false } = {}) {
-  render();
+  render(manualRefresh);
   refreshDetail();
   refreshCreate();
-  void workbenchController.sync(state.view === "trace" && manualRefresh);
+  void workbenchController.sync(["trace", "metrics"].includes(state.view) && manualRefresh);
+  void tracePipelines.sync(manualRefresh);
   jenkinsController.sync(manualRefresh);
+  collabController.sync();
+  void workspace97Controller.sync();
+  void rnd98Controller.sync(manualRefresh);
+  void ops99Controller.sync(manualRefresh);
+  void kr100Controller.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -375,10 +518,7 @@ function openRule(id) {
   detailDialog.querySelector('[data-action="close-detail"]')?.focus();
 }
 function openActivity(id) {
-  const entries = state.snapshot?.activity;
-  const entry = Array.isArray(entries)
-    ? entries.find((item) => item?.id === id)
-    : null;
+  const entry = visibleActivity(state.snapshot).find((item) => item?.id === id);
   if (!entry) {
     toast("这条操作记录已不存在。");
     return;
@@ -431,9 +571,49 @@ function resetTrace() {
   Object.assign(state, initialTrace);
 }
 function setView(view) {
-  if (state.view === "trace" && view !== "trace") resetTrace();
+  if (state.view === "tasks" && view !== "tasks" && state.taskHistoryScope) {
+    state.taskHistoryScope = false;
+    taskController.reset();
+  }
+  if (state.view === "trace" && view !== "trace") {
+    tracePipelines.reset();
+    resetTrace();
+  }
   state.view = view;
 }
+function restoreLinkedRoute(route) {
+  state.consoleRoute = route;
+  state.aiDetailOpen = false;
+  if (!linkedView(route.view)) return;
+  if (state.ops99 && route.view === "metrics") state.ops99.rangeDays = route.costDays;
+  if (state.rnd98 && route.view === "tests") state.rnd98.resultFilter = route.testResult;
+  workbenchController.reset();
+}
+
+function closeAiDetail() {
+  state.aiDetailOpen = false;
+  render();
+  document.getElementById("ai-detail-open")?.focus({ preventScroll: true });
+}
+app.addEventListener("cancel", event => {
+  if (event.target.id !== "ai-detail-dialog") return;
+  event.preventDefault();
+  closeAiDetail();
+}, true);
+
+function saveLinkedRoute() {
+  if (!linkedView(state.view)) return;
+  const href = consoleHref(state);
+  state.consoleRoute = parseConsoleRoute(href, pages);
+  if (location.hash !== href) history.pushState(null, "", href);
+  filterHistory.save(state.workbench);
+}
+
+function scrollToPageStart() {
+  if (mobileViewport.matches) app.scrollTop = 0;
+  else window.scrollTo({ top: 0 });
+}
+
 function go(view) {
   if (!pages[view]) return;
   closeDetail();
@@ -441,12 +621,22 @@ function go(view) {
   state.mobileNav = false;
   taskController.onNavigate();
   administrationController.onNavigate();
-  if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
+  const href = consoleHref({ view });
+  if (location.hash !== href) history.pushState(null, "", href);
   setView(view);
+  restoreLinkedRoute(parseConsoleRoute("#" + view, pages));
   refreshWorkspace();
-  window.scrollTo({ top: 0 });
+  scrollToPageStart();
   document.querySelector("#main-content")?.focus({ preventScroll: true });
 }
+function reconcileTaskSelection() {
+  if (state.view !== "approvals" || state.approvalScope !== "tasks") return;
+  const id = taskApprovalQueue(state).selected?.entry.task.id || "";
+  if (id !== state.approvalTaskId) {
+    Object.assign(state, initialApproval, { approvalTaskId: id, approvalFilter: state.approvalFilter });
+  }
+}
+
 function selectApproval(id, nodeId) {
   const item = state.snapshot?.tasks.find((t) => t.task.id === id);
   if (!item) {
@@ -454,27 +644,31 @@ function selectApproval(id, nodeId) {
     return;
   }
   const flow = getApprovalFlow(item);
+  if (state.view !== "approvals") state.approvalProjectOnly = state.view === "overview";
   if (state.approvalTaskId !== id) state.approvalComment = "";
+  state.approvalScope = "tasks";
   state.approvalTaskId = id;
   state.approvalNodeId = nodeId || flow.currentNodeId || "";
   state.approvalTab = "flow";
   state.approvalError = "";
-  if (flow.status !== "pending") state.approvalFilter = "all";
+  if (flow.status !== "pending" || !flow.currentNodeId) state.approvalFilter = "all";
+  else if (state.view === "overview") state.approvalFilter = "pending";
   go("approvals");
   document
     .querySelector(".af-node.is-selected")
     ?.focus({ preventScroll: true });
 }
 window.addEventListener("hashchange", () => {
-  const view = location.hash.slice(1);
-  setView(pages[view] ? view : "overview");
+  const route = parseConsoleRoute(location.hash, pages);
+  setView(route.view);
+  restoreLinkedRoute(route);
   state.mobileNav = false;
   taskController.onNavigate();
   administrationController.onNavigate();
   closeDetail();
   closeCreate();
   refreshWorkspace();
-  window.scrollTo({ top: 0 });
+  scrollToPageStart();
 });
 
 function verifySnapshot(s) {
@@ -537,28 +731,48 @@ function setSnapshot(next) {
     state.authRequired = false;
     state.authError = "";
   } else demoSnapshot = next;
-  const projectChanged =
-    state.snapshot && (state.snapshot.project.id !== next.project.id || state.snapshot.project.repo !== next.project.repo);
-  if (projectChanged) {
+  const ownershipChanged = state.snapshot && (
+    state.snapshot.project.id !== next.project.id ||
+    state.snapshot.project.repo !== next.project.repo ||
+    state.snapshot.csrfToken !== next.csrfToken ||
+    state.snapshot.auth?.actor !== next.auth?.actor
+  );
+  if (ownershipChanged) {
     taskController.reset(true);
     administrationController.reset();
     closeDetail();
     closeCreate();
     state.createDraft = null;
-    state.approvalComment = "";
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
+  }
+  if (state.approvalTaskId) {
+    const selected = (entry) => entry.task.id === state.approvalTaskId;
+    const before = getApprovalFlow(state.snapshot.tasks.find(selected));
+    const after = getApprovalFlow(next.tasks.find(selected));
+    if (!after.taskId || before.round !== after.round ||
+        before.status !== after.status || before.currentNodeId !== after.currentNodeId) {
+      state.approvalComment = "";
+      state.approvalError = "";
+      state.approvalNodeId = "";
+      if (!after.taskId) state.approvalTaskId = "";
+    }
   }
   state.snapshot = next;
+  if (!ownershipChanged) reconcileTaskSelection();
   state.error = "";
   return true;
 }
+function expireWorkspaceSession(error) {
+  loadSequence += 1;
+  abortController?.abort();
+  api.clearSession();
+  state.snapshot = null;
+  state.loading = state.refreshing = false;
+  requireAuthentication(error);
+}
 function requireAuthentication(error) {
-  workbenchController.reset();
-  jenkinsController.reset();
-  resetTrace();
+  resetWorkspaceData();
   state.authRequired = true;
   state.authError = error?.message || "登录已过期，请重新输入管理令牌。";
   state.resumeCreate = createDialog.open || state.resumeCreate;
@@ -581,12 +795,9 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     administrationController.reset();
     state.snapshot = null;
     state.authRequired = false;
-    state.approvalComment = "";
     state.createDraft = null;
     ciController.reset();
-    jenkinsController.reset();
-    workbenchController.reset();
-    resetTrace();
+    resetWorkspaceData();
   }
   state.mode = mode;
   state.loading = !state.snapshot;
@@ -617,7 +828,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     }
   }
 }
-async function runMutation(key, request, { onSuccess, onError } = {}) {
+async function runMutation(key, request, { onSuccess, onError, isCurrent } = {}) {
   if (state.pendingAction || state.authRequired || state.mode !== "live")
     return null;
   const mode = state.mode;
@@ -627,13 +838,18 @@ async function runMutation(key, request, { onSuccess, onError } = {}) {
   refreshWorkspace();
   try {
     const result = await request();
-    if (state.mode !== mode || state.snapshot?.project.id !== projectId)
+    if (
+      state.mode !== mode ||
+      state.snapshot?.project.id !== projectId ||
+      (isCurrent && !isCurrent())
+    )
       return null;
     if (result.snapshot) setSnapshot(result.snapshot);
     const showSuccess = onSuccess?.(result) !== false;
     if (showSuccess && result.message) toast(result.message, "success");
     return result;
   } catch (error) {
+    if (isCurrent && !isCurrent()) return null;
     onError?.(error);
     if (error.status === 401) requireAuthentication(error);
     if (error.status === 409) await loadData(state.mode, { background: true });
@@ -697,39 +913,99 @@ function runDemoAction(command, id, payload) {
   }
 }
 
+function setDashboardPeriod(value) {
+  const days = Number(value);
+  state.days = [1, 7, 30].includes(days) ? days : 7;
+  render();
+  document.querySelector("#period")?.focus({ preventScroll: true });
+}
+
 document.addEventListener("click", (event) => {
   if (event.target.closest(".skip-link")) {
     event.preventDefault();
     document.querySelector("#main-content")?.focus();
     return;
   }
-  const navLink = event.target.closest('.sidebar a[href^="#"]');
+  const navLink = event.target.closest(':is(.sidebar, .mobile-groups, .mobile-head) a[href^="#"]');
   if (navLink) {
     event.preventDefault();
-    go(navLink.getAttribute("href").slice(1));
+    const view = parseConsoleRoute(navLink.getAttribute("href"), pages).view;
+    if (view === "approvals") state.approvalScope = "requirements";
+    go(view);
     document.querySelector("#main-content")?.focus({ preventScroll: true });
     return;
   }
   const button = event.target.closest("[data-action]");
+  if (button?.dataset.action === "ai-detail-open") {
+    state.aiDetailOpen = true;
+    render();
+    return;
+  }
+  if (button?.dataset.action === "ai-detail-close") {
+    closeAiDetail();
+    return;
+  }
   if (taskController.handleClick(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
+  if (button?.dataset.action === "approval-scope" && state.view === "approvals") {
+    state.approvalScope = button.dataset.value === "requirements" ? "requirements" : "tasks";
+    if (state.approvalScope === "tasks") {
+      state.approvalProjectOnly = true;
+      reconcileTaskSelection();
+    }
+    refreshWorkspace(); return;
+  }
+  if (collabController.handleClick(event, button)) return;
+  if (workspace97Controller.handleClick(event, button)) return;
+  if (state.view === "delivery" && button?.dataset.action === "delivery-read" && !button.disabled) {
+    void deliveryCanvas.refresh();
+    return;
+  }
+  if (rnd98Controller.handleClick(event, button)) {
+    if (button.dataset.action === "rnd98-result") saveLinkedRoute();
+    return;
+  }
+  if (ops99Controller.handleClick(event, button)) {
+    if (button.dataset.action === "ops99-range") saveLinkedRoute();
+    return;
+  }
+  if (kr100Controller.handleClick(event, button)) return;
   if (!button || button.disabled) return;
-  if(workbenchController.handleClick(event,button))return;
+  if (button.dataset.action === "jenkins-open-trace" && state.view === "jenkins") {
+    const { job, build } = button.dataset;
+    const list = state.jenkinsWorkspace?.builds;
+    const selected = list?.items.find(item => String(item.number) === build);
+    if (job === list?.jobName && selected) {
+      tracePipelines.open(job, selected.number, { timestamp: selected.timestampMs });
+      go("trace");
+    } else toast("构建或流水线已变化，请刷新记录后再查看全链路。", "warning");
+    return;
+  }
+  if (tracePipelines.click(button)) {
+    if (button.dataset.action === "trace-pipeline-run") void workbenchController.sync();
+    return;
+  }
+  if (workbenchController.handleClick(event, button)) {
+    if (["wb-tab", "wb-detail-filter", "wb-select", "wb-page", "wb-map-case"].includes(button.dataset.action)) saveLinkedRoute();
+    return;
+  }
   if (jenkinsController.handleClick(event, button)) return;
   const { action, id, tab, view, mode, command, theme } = button.dataset;
+  if (action === "reload-console" && state.consoleUpdated && !state.pendingAction) {
+    if (window.confirm("刷新会清除未保存的输入，确定已保存并加载新版工作台吗？"))
+      location.reload();
+    return;
+  }
   if (action === "sidebar-toggle") {
-    state.sidebarCollapsed = !state.sidebarCollapsed;
-    try {
-      localStorage.setItem(
-        "heal-sidebar-collapsed",
-        state.sidebarCollapsed ? "1" : "0",
-      );
-    } catch {}
-    render();
+    toggleSidebar();
     document
       .querySelector('[data-action="sidebar-toggle"]')
       ?.focus({ preventScroll: true });
+  } else if (action === "nav-report") {
+    if (!state.snapshot || state.authRequired) return;
+    if (state.view !== "overview") go("overview");
+    workspace97Controller.toggleReport();
   } else if (action === "theme") {
     state.theme = theme === "dark" ? "dark" : "light";
     try {
@@ -747,8 +1023,26 @@ document.addEventListener("click", (event) => {
     state.mobileNav = false;
     render();
     document.querySelector(".mobile-menu")?.focus();
-  } else if (action === "navigate") go(view);
-  else if (action === "dashboard-filter") {
+  } else if (action === "open-requirement-inbox") {
+    state.approvalScope = "requirements";
+    go("approvals");
+  } else if (action === "navigate") {
+    if (state.view === "overview" && view === "approvals") {
+      state.approvalScope = "tasks";
+      state.approvalProjectOnly = true;
+      const first = firstPendingApprovalId(state);
+      if (!first || first !== state.approvalTaskId) Object.assign(state, initialApproval);
+      state.approvalTaskId = first;
+      state.approvalFilter = "pending";
+      state.approvalTab = "flow";
+      state.approvalNodeId = "";
+    }
+    if (state.view === "overview" && view === "tasks")
+      taskController.applyReportFilter({ dimension: "all", days: 0 });
+    go(view);
+  } else if (action === "dashboard-period") {
+    setDashboardPeriod(button.dataset.period);
+  } else if (action === "dashboard-filter") {
     if (
       taskController.applyReportFilter({
         dimension: button.dataset.dimension,
@@ -793,10 +1087,7 @@ document.addEventListener("click", (event) => {
   } else if (action === "approval-filter") {
     state.approvalFilter = button.dataset.filter === "all" ? "all" : "pending";
     if (state.approvalFilter === "pending") {
-      const first = state.snapshot?.tasks.find(
-        (t) => getApprovalFlow(t).status === "pending",
-      );
-      state.approvalTaskId = first?.task.id || "";
+      state.approvalTaskId = firstPendingApprovalId(state);
       state.approvalNodeId = "";
       state.approvalComment = "";
     }
@@ -925,12 +1216,9 @@ document.addEventListener("click", (event) => {
         state.authRequired = true;
         state.authError = "";
         state.createDraft = null;
-        state.approvalComment = "";
         state.monitoringDirty = false;
         ciController.reset();
-    jenkinsController.reset();
-        workbenchController.reset();
-        resetTrace();
+        resetWorkspaceData();
         closeDetail();
         closeCreate();
         taskController.reset(true);
@@ -1016,7 +1304,10 @@ document.addEventListener("input", (event) => {
     return;
   }
   if (jenkinsController.handleInput(event)) return;
-  if(workbenchController.handleInput(event))return;
+  if (workbenchController.handleInput(event)) {
+    if (["wb-search", "adv-case-query"].includes(event.target.id)) filterHistory.save(state.workbench);
+    return;
+  }
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
   if (event.target.closest?.("#create-form") && event.target.name) {
@@ -1033,7 +1324,10 @@ document.addEventListener("input", (event) => {
   }
   if (administrationController.handleInput(event)) return;
   if (monitoringController.handleInput(event)) return;
-  if (["approval-comment", "resubmit-comment"].includes(event.target.id)) {
+  const form = event.target.form;
+  if (["approval-comment", "resubmit-comment"].includes(event.target.id) ||
+      (form?.id === "approval-decision-form" && event.target.name === "comment")) {
+    if (form) state.approvalTaskId = form.dataset.taskId;
     state.approvalComment = event.target.value;
     return;
   }
@@ -1058,13 +1352,21 @@ document.addEventListener("compositionend", (event) => {
   if (event.target.id === "task-search") taskController.handleInput(event);
 });
 document.addEventListener("change", (event) => {
+  if (tracePipelines.change(event.target)) return;
   if (state.view === "trace" && event.target.id === "trace-run-status") {
     state.traceStatus = String(event.target.value ?? "all");
     render();
     return;
   }
+  if (state.view === "delivery" && changeDeliverySelection(event, deliveryCanvas)) return;
   if (jenkinsController.handleChange(event)) return;
-  if(workbenchController.handleChange(event))return;
+  if (workspace97Controller.handleChange(event)) return;
+  if (workbenchController.handleChange(event)) {
+    if (event.target.id === "wb-namespace") filterHistory.save(state.workbench);
+    if (["worker-usage-range", "wb-range", "wb-metric", "wb-alert-status", "adv-metric", "adv-case-result"].includes(event.target.id))
+      saveLinkedRoute();
+    return;
+  }
   if (captureCiImportDraft(event.target)) return;
   if (captureReconciliationDraft(event.target)) return;
   if (event.target.closest?.("#create-form") && event.target.name) {
@@ -1083,19 +1385,19 @@ document.addEventListener("change", (event) => {
   if (administrationController.handleChange(event)) return;
   if (monitoringController.handleChange(event)) return;
   if (taskController.handleChange(event)) return;
-  if (event.target.id === "period") {
-    state.days = [1, 7, 30].includes(Number(event.target.value))
-      ? Number(event.target.value)
-      : 7;
-    render();
-    document.querySelector("#period")?.focus({ preventScroll: true });
-  }
+  if (event.target.id === "period") setDashboardPeriod(event.target.value);
 });
 
 document.addEventListener("submit", (event) => {
+  if (collabController.handleSubmit(event)) return;
+  if (workspace97Controller.handleSubmit(event)) return;
+  if (rnd98Controller.handleSubmit(event)) return;
+  if (ops99Controller.handleSubmit(event)) return;
+  if (kr100Controller.handleSubmit(event)) return;
   if(workbenchController.handleSubmit(event))return;
   if (event.target.id === "ci-import-form") {
     event.preventDefault();
+    if (state.view === "jenkins" && !canImportJenkinsBuild(state)) return;
     ciController.importBuild(Object.fromEntries(new FormData(event.target)));
     return;
   }
@@ -1188,17 +1490,21 @@ document.addEventListener("submit", (event) => {
         : event.submitter?.value;
     if (!["approve-gate", "reject-gate", "resubmit-approval"].includes(command))
       return;
-    state.approvalComment = String(values.comment || "");
     if (
+      form.isConnected === false ||
       state.pendingAction ||
       state.authRequired ||
       !state.snapshot?.capabilities.approve
     )
       return;
+    state.approvalTaskId = form.dataset.taskId;
+    state.approvalComment = String(values.comment || "");
     if (state.mode === "live") {
       const id = form.dataset.taskId;
       const entry = state.snapshot.tasks.find((item) => item.task.id === id);
       if (!entry) return;
+      const epoch = workspaceEpoch;
+      const submitted = getApprovalFlow(entry);
       state.approvalError = "";
       const decision = {
         "approve-gate": "approve",
@@ -1225,7 +1531,10 @@ document.addEventListener("submit", (event) => {
             expectedRevision: entry.revision,
           }),
         {
-          onSuccess() {
+          isCurrent: () => workspaceEpoch === epoch,
+          onSuccess(result) {
+            if (state.approvalTaskId !== id || (result.snapshot && result.snapshot !== state.snapshot))
+              return false;
             const flow = getApprovalFlow(
               state.snapshot.tasks.find((item) => item.task.id === id),
             );
@@ -1238,7 +1547,11 @@ document.addEventListener("submit", (event) => {
             state.approvalError = "";
           },
           onError(error) {
-            state.approvalError = error.message;
+            if (state.approvalTaskId !== id) return;
+            const current = getApprovalFlow(state.snapshot.tasks.find(item => item.task.id === id));
+            if (current.round === submitted.round && current.status === submitted.status &&
+                current.currentNodeId === submitted.currentNodeId)
+              state.approvalError = error.message;
           },
         },
       );
@@ -1319,6 +1632,21 @@ document.addEventListener("submit", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
+  if (state.reportScreen && event.key === "Escape") {
+    event.preventDefault();
+    workspace97Controller.toggleReport();
+    return;
+  }
+  if (event.target.id === "sidebar-resize" && !mobileViewport.matches) {
+    const width = sidebarEffectivelyCollapsed() ? railWidth : state.sidebarWidth ?? expandedWidth;
+    const steps = { Home: railWidth, End: 360, ArrowLeft: width <= 160 ? railWidth : width - 16,
+      ArrowRight: Math.max(160, width + 16) };
+    if (Object.hasOwn(steps, event.key)) {
+      event.preventDefault();
+      setSidebarWidth(steps[event.key]);
+      return;
+    }
+  }
   if (state.mobileNav && mobileViewport.matches) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -1351,7 +1679,7 @@ document.addEventListener("keydown", (event) => {
         first?.focus();
       }
     }
-    if (event.ctrlKey || event.metaKey) return;
+    return;
   }
   if (taskController.handleKeydown(event)) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -1361,11 +1689,6 @@ document.addEventListener("keydown", (event) => {
     requestAnimationFrame(() =>
       document.querySelector("#task-search")?.focus(),
     );
-  }
-  if (event.key === "Escape" && state.mobileNav) {
-    state.mobileNav = false;
-    render();
-    document.querySelector(".mobile-menu")?.focus();
   }
   const tabSelector =
     '[role="tab"], [data-action="overview-tab"], [data-action="trace-tab"]';
@@ -1403,6 +1726,83 @@ for (const dialog of [detailDialog, createDialog, bulkDialog])
     )
       dialog.close();
   });
+function applySidebarLayout(collapsed, width) {
+  const root = document.documentElement;
+  root.dataset.sidebar = collapsed ? "collapsed" : "expanded";
+  if (mobileViewport.matches) {
+    root.style.removeProperty("--sidebar");
+    root.style.removeProperty("--nav-width");
+    return;
+  }
+  // Preserve the shared ui.css sizing contract for legacy consumers.
+  root.style.setProperty("--sidebar", collapsed ? "64px" : `${width ?? 200}px`);
+  root.style.setProperty("--nav-width", `${collapsed ? railWidth : width ?? expandedWidth}px`);
+}
+
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  if (chatFocusView()) state.navExpandedInChat = !collapsed;
+  try {
+    localStorage.setItem("heal-sidebar-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
+function toggleSidebar() {
+  // Chat toggles stay local unless expanding a saved desktop collapse.
+  if (chatFocusView() && !state.sidebarCollapsed)
+    state.navExpandedInChat = !state.navExpandedInChat;
+  else setSidebarCollapsed(!state.sidebarCollapsed);
+  render();
+}
+
+function setSidebarWidth(width) {
+  setSidebarCollapsed(width < 132);
+  if (!state.sidebarCollapsed) state.sidebarWidth = Math.min(360, Math.max(160, width));
+  try {
+    if (state.sidebarWidth != null)
+      localStorage.setItem("heal-sidebar-width", String(state.sidebarWidth));
+  } catch {}
+  render();
+}
+
+// Drag the sidebar edge to resize; dragging narrow collapses to the icon
+// rail, double-click toggles. Width persists across sessions.
+document.addEventListener("pointerdown", (event) => {
+  const handle = event.target.closest?.("[data-sidebar-resize]");
+  if (!handle || mobileViewport.matches || event.button !== 0 || event.isPrimary === false) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const startWidth = event.target.closest(".sidebar")?.offsetWidth ?? startX;
+  const pointer = event.pointerId;
+  let moved = false;
+  document.body.classList.add("sidebar-resizing");
+  const move = (e) => {
+    if (e.pointerId !== pointer) return;
+    const width = Math.round(startWidth + e.clientX - startX);
+    if (Math.abs(e.clientX - startX) > 3) moved = true;
+    if (!moved) return;
+    applySidebarLayout(width < 132, Math.min(360, Math.max(160, width)));
+  };
+  const up = (e) => {
+    if (e.pointerId !== pointer) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    document.body.classList.remove("sidebar-resizing");
+    if (!moved) return;
+    if (e.type === "pointercancel") {
+      render();
+      return;
+    }
+    setSidebarWidth(Math.round(startWidth + e.clientX - startX));
+  };
+  window.addEventListener("pointercancel", up);
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
+document.addEventListener("dblclick", (event) => {
+  if (mobileViewport.matches || !event.target.closest?.("[data-sidebar-resize]")) return;
+  toggleSidebar();
+});
 mobileViewport.addEventListener("change", () => {
   if (!mobileViewport.matches) state.mobileNav = false;
   render();
@@ -1415,6 +1815,7 @@ setInterval(() => {
   if (
     state.mode !== "live" ||
     document.hidden ||
+    state.pausedReport ||
     state.authRequired ||
     state.loading ||
     state.refreshing ||

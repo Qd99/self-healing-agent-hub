@@ -113,9 +113,9 @@ function upstream({ path, tree }) {
   if (path === jobPath + "41/api/json") return Response.json(buildData(41));
   if (path === jobPath + "42/wfapi/describe") return Response.json(runs[2]);
   if (path === jobPath + "42/execution/node/7/wfapi/describe")
-    return Response.json({ stageFlowNodes: [{ id: "9", name: "Shell Script" }] });
-  if (path === jobPath + "42/execution/node/9/wfapi/log")
-    return Response.json({ nodeId: "9", length: 5, hasMore: false, text: '<span class="timestamp">x</span>hello' });
+    return Response.json({ stageFlowNodes: [{ id: "8", name: "Shell Script" }] });
+  if (path === jobPath + "42/execution/node/8/wfapi/log")
+    return Response.json({ nodeId: "8", length: 5, hasMore: false, text: '<span class="timestamp">x</span>hello' });
   if (path === jobPath + "41/wfapi/describe") return Response.json(runs[0]);
   if (path === jobPath + "42/testReport/api/json")
     return Response.json({
@@ -297,6 +297,7 @@ test("build and stage rows intersect only on the fixed Job's build window", asyn
     items: [
       {
         number: 42,
+        eventId: "dd912671ad35b6bd0aedf55a2455f7d30bc6a82438184127281294b08dbab912",
         timestampMs: timestamp,
         building: true,
         result: null,
@@ -309,6 +310,7 @@ test("build and stage rows intersect only on the fixed Job's build window", asyn
       },
       {
         number: 41,
+        eventId: "31aec98fbb92475bdafbf9eaa08b6c4af421b8aecf3f2821f70a08b4817cc241",
         timestampMs: timestamp - 1000,
         building: false,
         result: "FAILURE",
@@ -378,7 +380,7 @@ test("an empty build window needs no stage feed and stage denial preserves visib
 });
 
 for (const [part, extraPaths, expectedState, expectedData] of [
-  ["logs", ["wfapi/describe", "execution/node/7/wfapi/describe", "execution/node/9/wfapi/log"], "ready",
+  ["logs", ["wfapi/describe", "execution/node/7/wfapi/describe", "execution/node/8/wfapi/log"], "ready",
     { text: "[Shell Script]\nhello", truncated: false, bytes: 20 }],
   [
     "report",
@@ -402,6 +404,7 @@ for (const [part, extraPaths, expectedState, expectedData] of [
       timestampMs: timestamp,
       stageId: options.stageId ?? null,
       part,
+      ...(part === "logs" ? { stageFinished: true } : {}),
       metadata:
         part === "parameters"
           ? { jobName, branch: "origin/main", commitSha: commit }
@@ -487,6 +490,26 @@ test("detail verifies the current project, source, recent window, timestamp and 
   jenkins.baseUrl = "https://new-ci.example/jenkins/";
   assert.equal((await hub.get(hub.detail("report"))).status, 409);
   assert.deepEqual(hub.calls, []);
+});
+
+test("log samples carry known active or terminal stage status through the existing bounded read", async (t) => {
+  let observed = "IN_PROGRESS";
+  const hub = await connected(t, { respond(call) {
+    if (call.path === jobPath + "42/wfapi/describe")
+      return Response.json({ id: "42", stages: [stage("7", "Build", observed)] });
+    return upstream(call);
+  } });
+  const sample = () => selected(hub, "logs", { stageId: "7" });
+  assert.equal((await sample()).stageFinished, false);
+  observed = "FAILED";
+  assert.equal((await sample()).stageFinished, true);
+  observed = "UNKNOWN";
+  assert.equal(Object.hasOwn(await sample(), "stageFinished"), false);
+  const report = await selected(hub, "report");
+  for (const validate of [validateExisting, browser.validateExisting]) {
+    assert.throws(() => validate("jenkinsBuildDetailRead", { ...report, stageFinished: true }),
+      { code: "INVALID_RESPONSE" });
+  }
 });
 
 test("list anchors detail windows for 15 seconds and credential rotation fences cached windows", async (t) => {
@@ -1099,4 +1122,119 @@ test("snapshots expose capacity approval and reveal withdrawal without changing 
   assert.equal(after.runtimeCapacity, false);
   assert.equal(before.sourceFingerprint, after.sourceFingerprint);
   assert.equal(hub.calls.length, 0);
+});
+
+test("authorized inputs are typed and separate from verified SCM in both HTTP contracts", async (t) => {
+  const origin = "https://ci.example";
+  const hub = await connected(t, {
+    jenkins: { ...config, catalogEvidence: "read", publicOrigin: origin },
+    respond(call) {
+      if (call.path !== jobPath + "42/api/json") return upstream(call);
+      assert.match(call.tree, /parameters\[_class,name,value\]\{0,51\}/);
+      const data = buildData(42);
+      const string = "hudson.model.StringParameterValue";
+      const boolean = "hudson.model.BooleanParameterValue";
+      data.actions.push({
+        _class: "hudson.model.ParametersAction",
+        parameters: [
+          { _class: string, name: "SOURCE_SHA", value: "b".repeat(40) },
+          { _class: string, name: "BUNDLE_SHA", value: "F".repeat(64) },
+          { _class: boolean, name: "EMERGENCY", value: false },
+          { _class: string, name: "CANDIDATE_SHA", value: "secret-value" },
+          { _class: "hudson.model.PasswordParameterValue", name: "TREE_SHA", value: "d".repeat(40) },
+          { _class: string, name: "FORCE_REBUILD", value: "true" },
+          { _class: boolean, name: "MANUAL_DAYTIME", value: false },
+          { _class: boolean, name: "MANUAL_DAYTIME", value: true },
+          { _class: string, name: "CALLBACK_URL", value: "https://private.invalid/" },
+        ],
+      });
+      return Response.json(data);
+    },
+  });
+  const response = await selected(hub, "parameters");
+  assert.equal(response.publicOrigin, origin);
+  assert.equal(response.metadata.commitSha, commit);
+  assert.deepEqual(response.data, { items: [
+    { name: "SOURCE_SHA", value: "b".repeat(40) },
+    { name: "BUNDLE_SHA", value: "F".repeat(64) },
+    { name: "EMERGENCY", value: false },
+  ], hidden: 6 });
+  assert.doesNotMatch(JSON.stringify(response), /secret-value|private|CALLBACK_URL/);
+  for (const check of [validateExisting, browser.validateExisting]) {
+    for (const patch of [
+      { publicOrigin: "https://site.example/path" }, { publicOrigin: "http://site.example" },
+      { publicOrigin: "https://user@evil.example" }, { publicOrigin: "javascript:alert(1)" },
+      { data: { ...response.data, raw: true } }, { data: { ...response.data, hidden: -1 } },
+      { data: { items: [{ name: "EMERGENCY", value: "false" }], hidden: 0 } },
+      { data: { items: [{ name: "SOURCE_SHA", value: "private" }], hidden: 0 } },
+      { data: { items: [{ name: "SECRET", value: "b".repeat(40) }], hidden: 0 } },
+      { page: 1, pages: 2 },
+    ])
+      assert.throws(() => check("jenkinsBuildDetailRead", { ...response, ...patch }), { code: "INVALID_RESPONSE" });
+  }
+});
+
+test("HTTP step pages and logs keep the selected stage, suppress credentials and reject contradictory node IDs", async (t) => {
+  const jenkins = { ...config, catalogEvidence: "read", publicOrigin: "http://internal/" };
+  let mismatch = false;
+  const hub = await connected(t, {
+    jenkins,
+    respond(call) {
+      if (call.path.endsWith("/node/7/wfapi/describe"))
+        return Response.json({ id: 7, stageFlowNodes: [8, 10, 11, 12].map((id) => ({ id, name: "Run" })) });
+      if (call.path.endsWith("/wfapi/log"))
+        return Response.json({
+          nodeId: mismatch ? "99" : "12",
+          text: [
+            "build-complete", "+ docker login -p sample-one", "AWS_SECRET_ACCESS_KEY=sample-two",
+            "https://ci.example/log?signature=sample-three", "-----BEGIN PRIVATE KEY-----",
+            "sample-four", "-----END PRIVATE KEY-----", "output: fixture-token",
+            '<span class="timestamp">timestamp</span>safe-text',
+          ].join("\n"),
+        });
+      return upstream(call);
+    },
+  });
+  const params = { stageId: "7", page: 2 };
+  const url = hub.detail("logs", params);
+  assert.equal((await hub.request(url)).status, 401);
+  assert.equal(hub.calls.length, 0);
+  const item = await selected(hub, "logs", params);
+  assert.equal(item.state, "ready");
+  assert.deepEqual([item.page, item.pages], [2, 2]);
+  assert.equal(item.publicOrigin, undefined);
+  assert.match(item.data.text, /build-complete/);
+  assert.match(item.data.text, /safe-text/);
+  assert.doesNotMatch(item.data.text, /sample-|fixture-token|timestamp/);
+  mismatch = true;
+  assert.equal((await hub.get(url)).status, 409);
+  for (const check of [validateExisting, browser.validateExisting]) {
+    for (const patch of [{ page: 3 }, { page: undefined }, { pages: 1 }, { page: "2" }])
+      assert.throws(() => check("jenkinsBuildDetailRead", { ...item, ...patch }), { code: "INVALID_RESPONSE" });
+  }
+});
+
+test("an input duplicated beyond the Jenkins projection limit never appears unambiguous", async (t) => {
+  const flag = { name: "FORCE_REBUILD", _class: "hudson.model.BooleanParameterValue", value: false };
+  const fields = [flag, ...Array.from({ length: 49 }, (_, i) => ({ name: "HIDDEN_" + i }))];
+  const hub = await connected(t, {
+    jenkins: { ...config, catalogEvidence: "read" },
+    respond(call) {
+      if (call.path !== jobPath + "42/api/json") return upstream(call);
+      const limit = Number(/parameters\[_class,name,value\]\{0,(\d+)\}/.exec(call.tree)[1]);
+      const data = buildData(42);
+      data.actions.push({ _class: "hudson.model.ParametersAction", parameters: fields.slice(0, limit) });
+      return Response.json(data);
+    },
+  });
+  const valid = await selected(hub, "parameters");
+  assert.deepEqual(valid.data, { items: [{ name: flag.name, value: false }], hidden: 49 });
+  fields.push({ ...flag, value: true });
+  const clipped = await selected(hub, "parameters");
+  assert.deepEqual(clipped.data, { items: [], hidden: null });
+  assert.equal(clipped.metadata.commitSha, commit);
+  for (const check of [validateExisting, browser.validateExisting])
+    assert.throws(() => check("jenkinsBuildDetailRead", {
+      ...valid, data: { ...valid.data, hidden: null },
+    }), { code: "INVALID_RESPONSE" });
 });

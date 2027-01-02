@@ -104,7 +104,6 @@ export function createModelClient(config) {
         chunks.push(chunk);
       }
       const envelope = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      const content = JSON.parse(envelope.choices?.[0]?.message?.content);
       const usage = {};
       for (const [key, value] of Object.entries({
         input: envelope.usage?.prompt_tokens,
@@ -115,8 +114,7 @@ export function createModelClient(config) {
         if (Number.isSafeInteger(value) && value >= 0 && value <= 1e9)
           usage[key] = value;
       }
-      // Report gateway usage before candidate validation so a refused response
-      // still records what the call cost.
+      // The gateway can report usage even when the model content is not JSON.
       if (Object.keys(usage).length) {
         try {
           onObserve?.("model-usage", "observed", { usage });
@@ -124,6 +122,7 @@ export function createModelClient(config) {
           /* best effort */
         }
       }
+      const content = JSON.parse(envelope.choices?.[0]?.message?.content);
       return validateGeneration(content, repairPolicy);
     } catch (error) {
       if (controller.signal.aborted)

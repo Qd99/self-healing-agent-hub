@@ -1,11 +1,24 @@
+import { expandedWidth, railWidth } from "../apps/console/public/navigation.js";
+import { createWorkspace97Controller } from "../apps/console/public/workspace97-controller.js";
+import { getApprovalFlow } from "../apps/console/public/approvals.js";
+import { firstPendingApprovalId, taskApprovalQueue } from "../apps/console/public/approval-views.js";
+import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
+import { projectScope } from "../apps/console/public/v20/shared/project-scope.js";
 import { createWorkbenchController } from "../apps/console/public/workbench-controller.js";
 import test from "node:test";
+import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "../apps/console/public/console-route.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { createApiClient } from "../apps/console/public/api-client.js";
+import { createTaskController } from "../apps/console/public/task-controller.js";
 import { createCiController } from "../apps/console/public/ci-controller.js";
 import { createJenkinsWorkspaceController } from "../apps/console/public/jenkins-workspace-controller.js";
+import { changeDeliverySelection, createDeliveryCanvasController } from "../apps/console/public/v20/app/delivery-canvas-controller.js";
+import { paintDeliveryCanvas, rememberDeliveryPopover } from "../apps/console/public/v20/app/delivery-canvas-paint.js";
+import { paintConsoleWithPanel } from "../apps/console/public/grafana-frame.js";
+import { createTracePipelines } from "../apps/console/public/trace-pipelines.js";
+import { canImportJenkinsBuild } from "../apps/console/public/jenkins-workspace-model.js";
 import {
   pages,
   renderCreate,
@@ -46,7 +59,7 @@ const snapshot = (csrfToken = "current-session") => ({
 
 // Execute the application and its event listeners. Only browser rendering and
 // network delivery are replaced so request ordering stays under test control.
-function harness(fetch) {
+function harness(fetch, { realTasks = false, realRender = false } = {}) {
   const listeners = new Map();
   let poll;
   const node = () => ({
@@ -55,7 +68,8 @@ function harness(fetch) {
     content: "live",
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener() {},
-    querySelector() {
+    querySelector(selector) {
+      if (selector === ".delivery-canvas") return null;
       return { focus() {} };
     },
     querySelectorAll() {
@@ -101,14 +115,29 @@ function harness(fetch) {
       return false;
     },
   });
+  const resets = [];
+  const scoped = (name) => () => ({ ...controller(), sync() {}, deferRender() { return false; }, reset() { resets.push(name); } });
   const context = {
+    parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
-    createTaskController: controller,
+    createTaskController: realTasks ? createTaskController : controller,
     createAdministrationController: controller,
+    createCollabController: scoped("Collab"),
+    createWorkspace97Controller: realRender ? createWorkspace97Controller : scoped("Workspace97"),
+    createRnd98Controller: scoped("Rnd98"),
+    createOps99Controller: scoped("Ops99"),
+    createKr100Controller: scoped("Kr100"),
     createMonitoringController: controller,
+    createDeliveryCanvasController, changeDeliverySelection, paintDeliveryCanvas, rememberDeliveryPopover,
+    paintConsoleWithPanel, renderShell, expandedWidth, railWidth,
     createCiController,
     createJenkinsWorkspaceController,
+    createTracePipelines,
+    canImportJenkinsBuild,
+    getApprovalFlow,
+    firstPendingApprovalId,
+    taskApprovalQueue,
     createWorkbenchController: (options) => createWorkbenchController({ ...options, render() {} }),
     installInteractionFeedback() {},
     pages,
@@ -116,7 +145,9 @@ function harness(fetch) {
     renderTaskDetail,
     document: {
       activeElement: null,
-      querySelector: (selector) => nodes.get(selector) || node(),
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      body: node(),
+      querySelector: (selector) => selector === ".af-canvas-scroll" ? null : nodes.get(selector) || node(),
       getElementById: () => null,
       addEventListener(name, listener) {
         listeners.set(name, listener);
@@ -157,12 +188,15 @@ function harness(fetch) {
     .replace(/^import[\s\S]*?from ["'][^"']+["'];\n/gm, "")
     .replace(/\nrender\(\);\nloadData\(\);/, "");
   runInNewContext(
-    `${source}\nrender = () => {}; toast = (...args) => toastMessages.push(args);
+    `${source}\n${realRender ? "" : "render = () => {};"} toast = (...args) => toastMessages.push(args);
     globalThis.application = { state, api, loadData, authenticate, setSnapshot, openCreate, openTask, refreshDetail, go, requireAuthentication, restoreFocus };`,
     context,
   );
   return {
     ...context.application,
+    resets,
+    window: context.window,
+    location: context.location,
     listeners,
     createDialog: nodes.get("#create-dialog"),
     detailDialog: nodes.get("#detail-dialog"),
@@ -754,6 +788,64 @@ test("CI disclosures remain open through task refresh", () => {
 });
 
 
+test("a stale Jenkins build cannot open another pipeline and reports how to recover", () => {
+  const app = harness(() => assert.fail("unexpected request"));
+  app.state.view = "jenkins";
+  app.state.jenkinsWorkspace = { builds: { jobName: "current", items: [{ number: 12 }] } };
+  const dataset = { action: "jenkins-open-trace", job: "previous", build: "12" };
+  app.listeners.get("click")({
+    target: { closest: (s) => s === "[data-action]" ? { dataset } : null },
+  });
+  assert.equal(app.state.view, "jenkins");
+  assert.match(app.toastMessages[0][0], /刷新/);
+});
+
+test("release reload is opt-in and unavailable while an action is pending", () => {
+  const app = harness(() => assert.fail("unexpected request"));
+  let reloads = 0;
+  app.location.reload = () => { reloads++; };
+  app.state.consoleUpdated = true;
+  const click = () => app.listeners.get("click")({
+    target: { closest: (s) => s === "[data-action]" ? { dataset: { action: "reload-console" } } : null },
+    preventDefault() {},
+  });
+  app.window.confirm = () => false;
+  click();
+  assert.equal(reloads, 0);
+  app.window.confirm = () => true;
+  app.state.pendingAction = "trigger";
+  click();
+  assert.equal(reloads, 0);
+  app.state.pendingAction = "";
+  click();
+  assert.equal(reloads, 1);
+});
+
+test("opening all dashboard history clears stale filters while ordinary sidebar navigation keeps them", () => {
+  const app = harness(() => assert.fail("unexpected mutation"), { realTasks: true });
+  app.setSnapshot(snapshot());
+  Object.assign(app.state.taskFilters, { query: "absent", days: 7, status: "failed" });
+  app.go("tasks");
+  assert.equal(app.state.taskFilters.days, 7);
+  app.go("overview");
+  app.listeners.get("click")({
+    target: { closest: (selector) => selector === "[data-action]" ?
+      { dataset: { action: "navigate", view: "tasks" } } : null },
+    preventDefault() {},
+  });
+  assert.equal(app.state.view, "tasks");
+  assert.equal(app.state.taskFilters.days, 0);
+  assert.equal(app.state.taskFilters.query, "");
+  assert.equal(app.state.taskFilters.status, "all");
+  assert.equal(app.state.taskHistoryScope, true);
+  Object.assign(app.state.taskFilters, { query: "new search", days: 30 });
+  app.go("overview");
+  assert.equal(app.state.taskHistoryScope, false);
+  app.go("tasks");
+  assert.equal(app.state.taskFilters.query, "new search");
+  assert.equal(app.state.taskFilters.days, 30);
+});
+
 test("Jenkins workspace search, chart filters and paging do not issue mutations", () => {
   const app = harness(() => {
     throw new Error("Jenkins view filtering must not make API requests");
@@ -812,6 +904,62 @@ const buildFeed = (numbers, source = ciSnapshot()) => ({
     stagesState: "ready", stages: [{ id: "5", name: "Prepare", status: "SUCCESS", durationMs: 1000 }, { id: "7", name: "Verify", status: "FAILED", durationMs: 1000 }] })),
 });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function deliveryHarness() {
+  const reads = [];
+  const current = { ...snapshot(), auth: { actor: "fixture", required: true } };
+  const app = harness((path, { method, signal }) => {
+    const pending = deferred();
+    reads.push({ path, method, signal, ...pending });
+    return pending.promise;
+  }, { realRender: true });
+  app.setSnapshot(current);
+  app.go("delivery");
+  assert.equal(reads.length, 0);
+  clickAction(app, "delivery-read");
+  assert.equal(reads[0].method, "GET");
+  assert.match(reads[0].path, /^\/api\/healing\/workbench\/delivery-environment\?/);
+  return { app, current, reads };
+}
+
+test("a delivery read belongs to one session even when its replacement keeps the same actor and project", async () => {
+  const { app, current, reads } = deliveryHarness();
+  app.setSnapshot({ ...current, revision: 5 });
+  app.go("delivery");
+  assert.equal(reads[0].signal.aborted, false);
+  app.setSnapshot({ ...current, revision: 6, csrfToken: "replacement" });
+  app.go("delivery");
+  reads[0].resolve(json({ error: { code: "AUTH_REQUIRED" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, false);
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(app.state.deliveryCanvas.state, "idle");
+  clickAction(app, "delivery-read");
+  reads[1].resolve(json({ projectId: current.project.id, repo: current.project.repo, environments: [] }));
+  await settle();
+  assert.equal(app.state.deliveryCanvas.state, "unconfigured");
+});
+
+test("only a Hub delivery 401 expires the session and prevents a late snapshot restoring it", async () => {
+  const { app, current, reads } = deliveryHarness();
+  reads[0].resolve(json({ error: { code: "ARGO_AUTH_REQUIRED" } }, 502));
+  await settle();
+  assert.equal(app.state.deliveryCanvas.state, "forbidden");
+  assert.equal(app.state.authRequired, false);
+  clickAction(app, "delivery-read");
+  const poll = app.loadData("live", { background: true });
+  assert.equal(reads[2].path, "/api/healing/snapshot");
+  reads[1].resolve(json({ error: { code: "AUTH_REQUIRED" } }, 401));
+  await settle();
+  assert.equal(app.state.authRequired, true);
+  reads[2].resolve(json({ ...current, revision: 5 }));
+  await poll;
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.snapshot, null);
+  assert.equal(reads[2].signal.aborted, true);
+  assert.equal(app.state.deliveryCanvas.state, "unavailable");
+});
+
 function jenkinsWorkspaceHarness() {
   const reads = [], details = [], runtimes = [];
   let current = ciSnapshot(), capacityForbidden = false;
@@ -1066,7 +1214,9 @@ test("classic approval shortcuts keep the selected task through evidence, execut
     return json({ items: [] });
   });
   app.setSnapshot(current);
-  app.go("approvals");
+  // The task-specific shortcut opens the original task flow from the new inbox.
+  clickAction(app, "select-approval", item.task.id);
+  assert.equal(app.state.approvalScope, "tasks");
   const classic = renderShell({ ...app.state, loading: false, presentation: "legacy" });
   const shortcut = classic.match(/<button[^>]*id="af-candidate-evidence"[^>]*data-id="([^"]+)"[^>]*data-tab="([^"]+)"/);
   assert.ok(shortcut);
@@ -1144,3 +1294,303 @@ test("workspace runtime reads follow the active tab and its filter is distinct f
   assert.deepEqual(runtimes, ["summary", "queue", "nodes"]);
   assert.equal(reads.length, 1);
 });
+
+test("all workspace caches reset before a project, repository or login can be reused", () => {
+  const app = harness(() => { throw new Error("unexpected request"); });
+  const expected = ["Collab","Kr100","Ops99","Rnd98","Workspace97"];
+  const current = snapshot();
+  app.setSnapshot(current);
+  app.resets.length = 0;
+  app.setSnapshot({...current, revision: current.revision+1});
+  assert.deepEqual(app.resets, []);
+  for (const next of [
+    { ...snapshot(), project: { ...current.project, id: "next" }},
+    { ...snapshot(), project: { ...current.project, id: "next", repo:"org/other" }},
+    { ...snapshot("new-session"),project:{ ...current.project, id:"next",repo:"org/other" }},
+  ]) {
+    app.setSnapshot(next);
+    assert.deepEqual(app.resets.splice(0).sort(), expected);
+  }
+  app.requireAuthentication(new Error("expired"));
+  assert.deepEqual(app.resets.splice(0).sort(),expected);
+});
+
+function approvalSnapshot() {
+  const value = snapshot();
+  const make = (id, project = value.project) => ({
+    task: { id, payload: { repo: project.repo }, metadata: { createdAt: "2025-01-01T00:00:00Z" } },
+    deliveryBinding: { projectScope: projectScope(project) },
+    status: { status: "pending" }, title: "Local " + id, trace: [], diff: [],
+    reviewState: "pending",
+    approvalFlow: {
+      source: "server", schemaVersion: 1, round: 1, status: "pending", history: [],
+      gates: createApprovalGates(),
+      checks: Object.fromEntries(["plan", "quality", "safety"].map(key => [key, { status: "completed" }])),
+    },
+  });
+  const incomplete = make("incomplete");
+  delete incomplete.approvalFlow.checks.quality;
+  const future = make("future");
+  future.task.metadata.createdAt = "2099-01-01T00:00:00Z";
+  const closed = make("closed");
+  closed.reviewState = closed.approvalFlow.status = "cancelled";
+  const legacy = make("legacy");
+  delete legacy.deliveryBinding;
+  const otherRepo = make("other-repo", { ...value.project, repo: "fixture/other" });
+  delete otherRepo.deliveryBinding;
+  value.tasks = [
+    make("other-project", { ...value.project, id: "elsewhere" }),
+    otherRepo, incomplete, future, closed, make("first"), legacy, make("last"),
+  ];
+  return value;
+}
+
+function approvalApp(value) {
+  const requests = [];
+  const app = harness(async path => {
+    requests.push(path);
+    return json({ source: "local-inbox", projectId: value.project.id, repo: value.project.repo, items: [] });
+  }, { realTasks: true });
+  app.setSnapshot(value);
+  app.state.loading = false;
+  const page = () => renderShell(app.state);
+  function click(pattern) {
+    const button = page().match(pattern)?.[0];
+    assert.ok(button, String(pattern));
+    const dataset = Object.fromEntries([...button.matchAll(/data-(\w+)="([^"]+)"/g)].map(([,k,v]) => [k,v]));
+    app.listeners.get("click")({
+      target: { closest: selector => selector === "[data-action]" ? { dataset } : null },
+      preventDefault() {},
+    });
+  }
+  return { app, click, page, requests };
+}
+
+const overviewCount = /<button[^>]*data-view="approvals"[^>]*>\s*<span>待审批<\/span><strong>3<\/strong>/;
+for (const [name, entry] of [
+  ["count", overviewCount],
+  ["all", /<button[^>]*data-view="approvals"[^>]*>全部 3 项待审批/],
+  ["mobile", /<button[^>]*data-view="approvals"[^>]*>待审批<\/button>/],
+]) {
+  test(`overview approval ${name} opens just the counted project queue, sidebar still opens my inbox`, async () => {
+    const { app, click, page, requests } = approvalApp(approvalSnapshot());
+    const visible = () => [...page().matchAll(/<button[^>]*class="af-request [^>]*data-id="([^"]+)"[^>]*>/g)]
+      .filter(([button]) => !button.includes(" hidden")).map(([,id]) => id);
+    click(entry);
+    assert.equal(app.state.view, "approvals");
+    assert.equal(app.state.approvalScope, "tasks");
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+    assert.match(page(), /待处理 <span>3<\/span>/);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    click(/<button[^>]*data-filter="all"[^>]*>/);
+    assert.ok(visible().includes("closed"));
+    assert.ok(visible().includes("incomplete"));
+    assert.doesNotMatch(page(), /data-id="other-(project|repo)"/);
+    click(/<button[^>]*data-filter="pending"[^>]*>/);
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    click(/<button[^>]*data-filter="all"[^>]*>/);
+    click(/<button[^>]*data-action="select-approval"[^>]*data-id="closed"[^>]*>/);
+    app.go("overview");
+    click(entry);
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    assert.deepEqual(requests, []);
+    app.listeners.get("click")({
+      target: { closest: selector => selector.includes(".sidebar") ? { getAttribute: () => "#approvals" } : null },
+      preventDefault() {},
+    });
+    await settle();
+    assert.equal(app.state.approvalScope, "requirements");
+    assert.match(page(), /待我处理的需求/);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /workbench\/requirement-inbox/);
+    click(/<button[^>]*data-action="approval-scope" data-value="tasks"[^>]*>/);
+    assert.deepEqual(visible(), ["first", "legacy", "last"]);
+  });
+}
+
+test("approval flow only invites a viewer who can decide and keeps both button permissions", () => {
+  const value = approvalSnapshot();
+  const { app, page } = approvalApp(value);
+  clickAction(app, "select-approval", "first");
+  assert.match(page(), /等待你处理/);
+  assert.match(page(), /需要你的决定/);
+  assert.doesNotMatch(page(), /value="(approve|reject)-gate"[^>]*disabled/);
+  app.setSnapshot({ ...value, capabilities: { approve: false } });
+  assert.equal(page().match(/等待你处理|需要你的决定/g), null);
+  for (const decision of ["approve", "reject"])
+    assert.match(page(), new RegExp(`value="${decision}-gate"[^>]*disabled`));
+});
+
+test("an approval selection cannot follow an account or project switch even when task IDs repeat", () => {
+  for (const change of [{ auth: { actor: "other" } }, { csrfToken: "next-session" }, { project: { ...snapshot().project, id: "next" } }]) {
+    const value = approvalSnapshot();
+    const { app } = approvalApp(value);
+    clickAction(app, "select-approval", "last");
+    app.listeners.get("input")({ target: { id: "approval-comment", value: "previous draft" } });
+    clickAction(app, "approval-tab", null, "history");
+    app.setSnapshot({ ...value, revision: 5 });
+    assert.equal(app.state.approvalTab, "history");
+    assert.equal(app.state.approvalTaskId, "last");
+    assert.equal(app.state.approvalComment, "previous draft");
+    app.setSnapshot({ ...value, revision: 6, ...change });
+    assert.notEqual(app.state.approvalTaskId, "last");
+    assert.equal(app.state.approvalComment, "");
+    assert.equal(app.state.approvalTab, "flow");
+  }
+});
+
+test("overview approvals keep a draft on its own task across node clicks, never on a sibling", () => {
+  const { app, click, page } = approvalApp(approvalSnapshot());
+  click(overviewCount);
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "local note" } });
+  click(/<button[^>]*data-action="flow-node"[^>]*data-node-id="quality"[^>]*>/);
+  click(/<button[^>]*data-action="flow-node"[^>]*data-node-id="code-review"[^>]*>/);
+  assert.equal(page().includes("local note"), true);
+  clickAction(app, "select-approval", "last");
+  assert.equal(page().includes("local note"), false);
+});
+
+test("zero overview approvals never falls back to another project or a gate without checks", () => {
+  const value = approvalSnapshot();
+  value.tasks = value.tasks.filter(row => ["other-project", "incomplete", "closed"].includes(row.task.id));
+  const { click, page, requests } = approvalApp(value);
+  click(/<button[^>]*data-view="approvals"[^>]*>\s*<span>待审批<\/span><strong>0<\/strong>/);
+  assert.match(page(), /待处理 <span>0<\/span>/);
+  assert.equal(page().includes('data-id="other-project"'), false);
+  assert.equal(page().includes('id="approval-decision-form"'), false);
+  assert.deepEqual(requests, []);
+});
+
+for (const previous of ["pending", "all"]) {
+  test("overview opens only pending approvals for its project after " + previous, () => {
+    const { app, click, page, requests } = approvalApp(approvalSnapshot());
+    app.state.approvalFilter = previous;
+    app.state.approvalTaskId = "closed";
+    app.state.approvalComment = "previous draft";
+    click(overviewCount);
+    assert.equal(app.state.approvalFilter, "pending");
+    const rows = [...page().matchAll(/<button[^>]*class="af-request [^>]*data-id="([^"]+)"[^>]*>/g)]
+      .filter(([button]) => !button.includes(" hidden")).map(([, id]) => id);
+    assert.deepEqual(rows, ["first", "legacy", "last"]);
+    assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+    assert.doesNotMatch(page(), /previous draft|data-id="other-(project|repo)"/);
+    assert.deepEqual(requests, []);
+  });
+}
+
+for (const id of ["other-repo", "last"]) {
+  test("approval draft follows only its own task across queue switches: " + id, () => {
+    const { app, click, page } = approvalApp(approvalSnapshot());
+    app.state.view = "tasks";
+    clickAction(app, "select-approval", "first");
+    click(new RegExp('<button[^>]*data-action="select-approval"[^>]*data-id="' + id + '"[^>]*>'));
+    const note = "ONLY-" + id;
+    app.listeners.get("input")({ target: { id: "approval-comment", value: note } });
+    app.state.approvalError = "old-error";
+    assert.ok(page().includes(note));
+    click(/<button[^>]*data-action="approval-scope"[^>]*data-value="requirements"[^>]*>/);
+    click(/<button[^>]*data-action="approval-scope"[^>]*data-value="tasks"[^>]*>/);
+    const expected = id === "last" ? id : "first";
+    assert.equal(page().match(/id="approval-decision-form" data-task-id="([^"]+)"/)?.[1], expected);
+    assert.equal(page().includes(note), expected === id);
+    assert.equal(app.state.approvalTaskId, expected);
+    if (expected !== id) {
+      assert.equal(app.state.approvalError, "");
+      assert.equal(app.state.approvalComment, "");
+    }
+  });
+}
+
+for (const change of ["removed", "round", "gate"]) {
+  test("approval draft cannot cross a new snapshot boundary: " + change, () => {
+    const snapshot = approvalSnapshot();
+    const { app, click, page } = approvalApp(snapshot);
+    click(overviewCount);
+    clickAction(app, "select-approval", "last");
+    app.listeners.get("input")({ target: { id: "approval-comment", value: "old draft" } });
+    const next = structuredClone(snapshot);
+    next.revision = 7;
+    const flow = next.tasks.find(t => t.task.id === "last").approvalFlow;
+    if (change === "removed") next.tasks = next.tasks.filter(t => t.task.id !== "last");
+    if (change === "round") flow.round++;
+    if (change === "gate") {
+      flow.gates[0].status = "approved";
+      flow.gates[1].status = "pending";
+    }
+    app.setSnapshot(next);
+    assert.equal(app.state.approvalComment, "");
+    assert.doesNotMatch(page(), /old draft/);
+  });
+}
+
+test("task approval draft never appears on a different task in the requirements shortcut", () => {
+  const { app, page } = approvalApp(approvalSnapshot());
+  clickAction(app, "select-approval", "last");
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "full-page note" } });
+  assert.ok(page().includes("full-page note"));
+  app.state.workspace97 = { approvalTaskId: "first" };
+  app.go("requirements");
+  assert.match(page(), /id="approval-decision-form"[^>]*data-task-id="first"/);
+  assert.doesNotMatch(page(), /full-page note/);
+});
+
+test("a direct route cannot display an approval draft for an unlisted legacy task", () => {
+  const { app, page } = approvalApp(approvalSnapshot());
+  app.state.view = "tasks";
+  clickAction(app, "select-approval", "other-repo");
+  app.listeners.get("input")({ target: { id: "approval-comment", value: "legacy opinion" } });
+  app.state.approvalProjectOnly = true;
+  assert.match(page(), /id="approval-decision-form" data-task-id="first"/);
+  assert.doesNotMatch(page(), /legacy opinion/);
+});
+
+for (const change of ["same", "scope", "success", "round", "gate", "session", "expired"]) {
+  test("approval response belongs to the submitted task and gate: " + change, async () => {
+    const value = approvalSnapshot();
+    const { app, click, page } = approvalApp(value);
+    app.state.view = "tasks";
+    clickAction(app, "select-approval", "other-repo");
+    const pending = Promise.withResolvers();
+    app.api.decideApproval = () => pending.promise;
+    app.listeners.get("submit")({
+      preventDefault() {},
+      target: { id: "approval-decision-form", values: { comment: "old note" },
+        dataset: { taskId: "other-repo", nodeId: "code-review", round: "1" } },
+      submitter: { value: "reject-gate" },
+    });
+    assert.equal(app.state.pendingAction, "approval:other-repo");
+    const switched = ["scope", "success", "expired"].includes(change);
+    if (switched) {
+      click(/<button[^>]*data-action="approval-scope"[^>]*data-value="requirements"[^>]*>/);
+      click(/<button[^>]*data-action="approval-scope"[^>]*data-value="tasks"[^>]*>/);
+      assert.equal(app.state.approvalTaskId, "first");
+    } else if (change !== "same") {
+      const next = structuredClone(value);
+      next.revision++;
+      const flow = next.tasks.find(t => t.task.id === "other-repo").approvalFlow;
+      if (change === "round") flow.round++;
+      if (change === "gate") {
+        flow.gates[0].status = "approved";
+        flow.gates[1].status = "pending";
+      }
+      if (change === "session") next.csrfToken = "new-session";
+      app.setSnapshot(next);
+      if (change === "session") clickAction(app, "select-approval", "other-repo");
+    }
+    const message = "only the old decision failed";
+    if (change === "success") pending.resolve({ snapshot: { ...value, revision: 7 } });
+    else pending.reject(Object.assign(new Error(message), { status: change === "expired" ? 401 : 500 }));
+    await settle();
+    assert.equal(app.state.pendingAction, "");
+    if (change === "expired") {
+      assert.equal(app.state.authRequired, true);
+      return;
+    }
+    if (change === "success") assert.equal(app.state.snapshot.revision, 7);
+    if (switched) assert.equal(app.state.approvalTaskId, "first");
+    assert.equal(app.state.approvalError, change === "same" ? message : "");
+    assert.equal(page().includes(message), change === "same");
+  });
+}

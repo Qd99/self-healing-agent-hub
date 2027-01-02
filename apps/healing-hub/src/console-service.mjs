@@ -1,5 +1,11 @@
-import { idempotent, previousRequest } from "./console-requests.mjs";
+import {
+  idempotent,
+  previousRequest,
+  retryReplayKey,
+  triggerIssueNumber,
+} from "./console-requests.mjs";
 import { createAdvancedStore } from "./advanced-store.mjs";
+import { createTraceQuality } from "./trace-quality.mjs";
 import { createWorkbenchService } from "./workbench-service.mjs";
 import { createTestRetention } from "./test-retention-service.mjs";
 import {
@@ -15,9 +21,10 @@ import { fileURLToPath } from "node:url";
 import { createConsoleStore, HealingError } from "./console-store.mjs";
 import { loadConsoleConfiguration } from "./console-config.mjs";
 import {
-  exportMonitoringConfig,
-  normalizeMonitoringConfig,
-} from "../../console/public/monitoring-model.js";
+  createMonitoringService,
+  monitoringFor,
+  validateMonitoringFindings,
+} from "./monitoring-findings.mjs";
 import {
   MAX_EVENTS,
   MAX_TASKS,
@@ -33,7 +40,6 @@ import {
   copy,
   createApprovalGates,
   fail,
-  failureResult,
   requireRepairBaseline,
   hasSideEffects,
   integer,
@@ -43,7 +49,6 @@ import {
   object,
   publicTask,
   recordRepairTriage,
-  requireReconciliation,
   retryAncestors,
   taskFor,
   text,
@@ -57,7 +62,9 @@ import {
   pathSnapshot,
   taskSafety,
 } from "./protected-paths.mjs";
-import { createWorkerProtocol } from "./worker-protocol.mjs";
+import { createWorkerProtocol, retireWorkerLeases } from "./worker-protocol.mjs";
+import { autoloopOwns, createAutoloopDispatch, requireDocumentReconciliation, requireInferredDocumentReconciliation, scanDocumentReviewReminders, settleInferredDocumentReviewReminders, validateAutoloopDispatches } from "./autoloop-dispatch.mjs";
+import { createReportObservation } from "./autoloop-report-observation.mjs";
 import {
   createRepairPolicyService,
   validateRepairPolicies,
@@ -76,8 +83,12 @@ export function createHealingService({
   integrationsConfig,
   integrationsFetch = globalThis.fetch,
   integrationsEnv = process.env,
+  grafanaWebhookSecret = "",
+  autoloopReport,
 } = {}) {
   const root = resolve(rootDir);
+  const reportDispatch = createAutoloopDispatch(autoloopReport, { markReconciliation, audit });
+  let recoveredReports = false;
   const advanced = createAdvancedStore({
     dataDir: dataDir ?? join(root, ".healing"),
     env: integrationsEnv,
@@ -85,6 +96,7 @@ export function createHealingService({
   });
   const observations = createObservationBuffer();
   let observing = 0;
+  const testingGovernanceReadEnabled = () => integrationsEnv.HUB_TESTING_GOVERNANCE_ENABLED === "1";
   const loadConfig = () => loadConsoleConfiguration(root);
   const integrations = () =>
     loadHealingIntegrations({
@@ -115,6 +127,8 @@ export function createHealingService({
     },
     validate(state) {
       validateStoredState(state);
+      validateMonitoringFindings(state);
+      validateAutoloopDispatches(state);
       validateRepairPolicies(state);
     },
     assertWritable(state) {
@@ -200,10 +214,11 @@ export function createHealingService({
             uncertainExpiry ||
             executedCancellation)
         ) {
-          requireReconciliation(
+          requireInferredDocumentReconciliation(
             entry,
             "旧任务记录含外部变更或未知执行结果，请先核对。",
             entry.status.completedAt ?? entry.task.metadata.createdAt,
+            now,
           );
         }
       }
@@ -219,6 +234,7 @@ export function createHealingService({
       throw new TypeError("clock must provide a valid time.");
     return value;
   };
+  const reportObservation = createReportObservation(reportDispatch.observer, { store, loadConfig, now, audit, scanDocumentReviewReminders });
   function audit(
     state,
     action,
@@ -275,7 +291,7 @@ export function createHealingService({
   }
 
   function markReconciliation(state, entry, reason, at, actor) {
-    requireReconciliation(entry, reason, at);
+    requireDocumentReconciliation(entry, reason, at);
     for (const held of holdRetryDescendants(state, entry, at, actor))
       audit(
         state,
@@ -294,11 +310,6 @@ export function createHealingService({
         state.ruleOverrides.find((item) => item.id === rule.id)?.enabled ??
         rule.enabled,
     }));
-  }
-  function monitoringFor(config, state) {
-    return state.monitoring === null
-      ? copy(config.monitoring)
-      : normalizeMonitoringConfig(state.monitoring);
   }
   function storageFor(state, stored) {
     const usage = {
@@ -321,6 +332,7 @@ export function createHealingService({
   }
   function snapshotFor(config, state, time, stored) {
     const scope = projectOf(config.project);
+    const reportView = reportObservation.snapshot(state, scope, time);
     const storage = storageFor(state, stored);
     const paths = pathSnapshot(state, config);
     const writable = storage.status === "ready";
@@ -341,7 +353,9 @@ export function createHealingService({
       ...paths,
       triggers: copy(config.triggers),
       integrations: copy(config.integrations.snapshot),
+      ...(reportView ? { autoloopReportObservation: reportView } : {}),
       capabilities: {
+        ...(testingGovernanceReadEnabled() ? { testingGovernanceRead: true } : {}),
         importCi: writable && config.integrations.snapshot.jenkins.configured,
         verifyResult:
           writable && config.integrations.snapshot.verification.configured,
@@ -384,7 +398,7 @@ export function createHealingService({
       tasks: state.tasks.map((entry) => {
         const observation = observations.read(entry.task.id);
         return {
-          ...publicTask(entry),
+          ...publicTask(entry, scope),
           ...(observation.events.length ? { observation } : {}),
         };
       }),
@@ -425,47 +439,17 @@ export function createHealingService({
     delete entry.reviewState;
   }
   async function refreshState(time, config) {
-    return store.transact((state) => {
+    const failedAcks = reportDispatch.pendingAckFailures();
+    const outcome = await store.transact((state) => {
       let changed = initializePathPolicy(state, config);
-      const at = time.toISOString();
-      for (const entry of state.tasks) {
-        if (!entry.lease || Date.parse(entry.lease.expiresAt) > time.getTime())
-          continue;
-        const message =
-          "执行器租约已过期，执行结果未知；请确认外部变更后再重试。";
-        entry.result = failureResult(entry, "LEASE_EXPIRED", message, at);
-        entry.status = {
-          ...entry.status,
-          status: "failed",
-          completedAt: at,
-          message,
-        };
-        entry.executionPhase = "done";
-        entry.revision += 1;
-        entry.terminalLease = copy(entry.lease);
-        entry.interruption = "lease-expired";
-        if (entry.lease.phase === "execute")
-          markReconciliation(
-            state,
-            entry,
-            "执行租约已过期，外部操作结果需要核对。",
-            at,
-            { name: "管理服务" },
-          );
-        delete entry.lease;
-        audit(
-          state,
-          "failed",
-          message,
-          { name: "管理服务" },
-          at,
-          entry.task.id,
-          "error",
-        );
-        changed = true;
-      }
+      changed = reportDispatch.recover(state, time.toISOString(), !recoveredReports, failedAcks) || changed;
+      changed = retireWorkerLeases(state, time, { audit, markReconciliation }) || changed;
+      changed = settleInferredDocumentReviewReminders(state, config.project) || changed;
       return { changed };
     });
+    recoveredReports = true;
+    reportDispatch.clearAckFailures(outcome.state, failedAcks);
+    return outcome;
   }
   async function mutate(actor, operation, includeSnapshot = true) {
     const identity = actorIdentity(actor);
@@ -524,6 +508,7 @@ export function createHealingService({
     });
     if (!rule)
       fail(422, "NO_MATCHING_RULE", "没有已启用的路由规则匹配此任务。");
+    if (reportDispatch.route(type, rule)) return rule;
     if (
       !config.engines.some((engine) => engine.id === rule.processor.engine) ||
       !ROUTE_ACTIONS.has(rule.processor.action)
@@ -540,15 +525,21 @@ export function createHealingService({
     const priority = member(input.priority, PRIORITIES);
     const description = text(input.description ?? title, 10000, true);
     const branch = branchName(input.branch ?? config.project.defaultBranch);
-    const retryCount = retryOf
-      ? retryOf.task.payload.context.retryCount + 1
-      : 0;
+    const parent = retryOf?.task.payload;
+    const source = parent?.context.source ?? trustedSource;
+    const issueNumber = parent
+      ? parent.context.issueNumber
+      : triggerIssueNumber(input, config.project);
+    if (
+      parent &&
+      issueNumber !== undefined &&
+      retryOf.projectScope !== projectOf(config.project)
+    )
+      conflict("关联的 Issue 不属于当前项目，无法重试。");
+    const retryCount = parent ? parent.context.retryCount + 1 : 0;
     integer(retryCount, 10000);
     const rule = route(config, state, type, retryCount);
-    if (
-      retryOf?.task.payload.context.source &&
-      rule.processor.action !== "create-pr"
-    )
+    if (parent?.context.source && rule.processor.action !== "create-pr")
       fail(422, "INVALID_ROUTE", "Jenkins 修复重试需要 create-pr 路由。");
     const id = randomUUID();
     const entry = {
@@ -558,27 +549,19 @@ export function createHealingService({
         type,
         priority,
         payload: {
-          repo:
-            retryOf?.task.payload.repo ??
-            trustedSource?.repo ??
-            config.project.repo,
+          repo: parent?.repo ?? trustedSource?.repo ?? config.project.repo,
           branch,
           files: [],
           errorDetails: { message: description },
           context: {
             retryCount,
+            ...(issueNumber !== undefined && { issueNumber }),
             ...(retryOf ? { retryOf: retryOf.task.id } : {}),
-            ...((retryOf?.task.payload.context.source ?? trustedSource)
+            ...(source
               ? {
-                  source: copy(
-                    retryOf?.task.payload.context.source ?? trustedSource,
-                  ),
-                  commitSha: (
-                    retryOf?.task.payload.context.source ?? trustedSource
-                  ).commitSha,
-                  ciJobUrl: (
-                    retryOf?.task.payload.context.source ?? trustedSource
-                  ).buildUrl,
+                  source: copy(source),
+                  commitSha: source.commitSha,
+                  ciJobUrl: source.buildUrl,
                 }
               : {}),
           },
@@ -619,6 +602,7 @@ export function createHealingService({
       executionPhase: "diagnose",
       cancellationRequested: false,
     };
+    if (autoloopOwns(type)) reportDispatch.prepare(state, config.project, entry);
     state.tasks.unshift(entry);
     audit(
       state,
@@ -636,7 +620,12 @@ export function createHealingService({
     const entry = taskFor(state, id);
     checkRevision(body.expectedRevision, entry.revision);
     const at = time.toISOString();
+    if (entry.engineDispatch || (action === "retry" && autoloopOwns(entry.task.type)))
+      conflict(entry.engineDispatch?.mappingStatus === "completed"
+        ? "只读报告已核验，不可重派或撤回。"
+        : "只读报告的外部运行结果尚无可信接管或撤回路径，请人工核对。");
     if (action === "retry") {
+      if (Object.hasOwn(body, "issueBinding")) invalid();
       if (!["failed", "cancelled"].includes(entry.status.status))
         conflict("只有失败或已取消的任务可以重试。");
       if (
@@ -690,7 +679,7 @@ export function createHealingService({
     audit(state, "cancel", entry.status.message, actor, at, id, "warning");
     return { message: entry.status.message, taskId: id };
   }
-  const ciVerification = createCiVerificationService({
+  const { registerBuild, ...ciVerification } = createCiVerificationService({
     idempotent,
     replayRequest,
     clock: now,
@@ -704,7 +693,15 @@ export function createHealingService({
     audit,
     mutate,
   });
+  const traceQuality = createTraceQuality({
+    primary: store,
+    dataDir: dataDir ?? join(root, ".healing"),
+    env: integrationsEnv,
+    clock: now,
+    enabled: advanced.enabled,
+  });
   const workerProtocol = createWorkerProtocol({
+    traceQuality,
     leaseMs,
     integrationsEnv,
     advanced,
@@ -727,7 +724,10 @@ export function createHealingService({
   });
   return {
     advanced,
+    testingGovernanceReadEnabled,
     testRetention,
+    reportObservation,
+    traceQuality,
     repairPolicy: createRepairPolicyService({
       store,
       loadConfig,
@@ -772,6 +772,7 @@ export function createHealingService({
     async checkAdvancedGate(id, body, actor) {
       const state = await store.read(),
         entry = activeLease(state, id, body, actorIdentity(actor), "execute");
+      if (autoloopOwns(entry.task.type)) conflict("旧文档任务不再获得 Worker 执行授权。");
       if (Date.parse(entry.lease.expiresAt) <= now().getTime())
         conflict("执行器租约已过期。");
       const config = await loadConfig();
@@ -850,36 +851,52 @@ export function createHealingService({
         snapshotFor(config, outcome.state, time, outcome.storage),
       );
     },
-    trigger(body, actor) {
-      return mutate(actor, (state, config, identity, time) =>
+    async trigger(body, actor) {
+      let ticket;
+      const result = await mutate(actor, (state, config, identity, time) =>
         idempotent(state, "trigger", body, identity, () => {
           if (config.triggers.manual?.enabled === false)
             fail(403, "TRIGGER_DISABLED", "手动创建任务已停用。");
-          const entry = newTask(
-            state,
-            config,
-            body,
-            identity,
-            time.toISOString(),
-          );
+          const entry = newTask(state, config, body, identity, time.toISOString());
+          ticket = reportDispatch.ticket(entry);
           return {
             changed: true,
             value: { message: "任务已创建。", taskId: entry.task.id },
           };
-        }),
+        }, reportDispatch.replayKey(state, config.project, body, identity) ??
+          (body?.issueBinding !== undefined ? projectOf(config.project) : undefined)),
       );
+      if (!ticket) return result;
+      const ack = await reportDispatch.send(ticket, async () => projectOf((await loadConfig()).project));
+      try {
+        return await mutate(actor, (state, config, identity, time) => ({
+          changed: reportDispatch.acknowledge(state, config.project, ticket, ack, identity, time.toISOString()),
+          value: { message: result.message, taskId: result.taskId },
+        }));
+      } catch (error) {
+        reportDispatch.rememberAckFailure(ticket);
+        throw error;
+      }
     },
     taskAction(id, action, body, actor) {
       return mutate(actor, (state, config, identity, time) =>
         idempotent(state, `${action}:${id}`, body, identity, () => ({
           changed: true,
           value: actionOn(state, config, id, action, body, identity, time),
-        })),
+        }), retryReplayKey(state, config.project, action, [{ id }])),
       );
     },
     reconcile(id, body, actor) {
-      return mutate(actor, (state, config, identity, time) =>
-        idempotent(state, `reconcile:${id}`, body, identity, () => {
+      return mutate(actor, (state, config, identity, time) => {
+        const target = state.tasks.find((entry) => entry.task.id === id);
+        const docTask = autoloopOwns(target?.task.type);
+        const docScope = docTask ? target.projectScope : undefined;
+        if (docTask && docScope !== projectOf(config.project))
+          conflict("文档任务核对不属于当前项目。");
+        const message = docTask
+          ? `核对结论已保存；${target.engineDispatch ? "只读报告" : "旧文档任务"}仍不可重派，待后续核验。`
+          : "核对结论已保存，可按实际情况重新尝试。";
+        const response = idempotent(state, `reconcile:${id}`, body, identity, () => {
           const entry = taskFor(state, id);
           checkRevision(body.expectedRevision, entry.revision);
           if (
@@ -927,17 +944,21 @@ export function createHealingService({
             changed: true,
             value: {
               taskId: id,
-              message: "核对结论已保存，可按实际情况重新尝试。",
+              message,
             },
           };
-        }),
-      );
+        }, docScope);
+        if (docTask) response.value.message = message;
+        return response;
+      });
     },
     bulk(body, actor) {
       object(body);
       member(body.type, new Set(["cancel", "retry"]));
+      if (body.type === "retry" && Object.hasOwn(body, "issueBinding")) invalid();
       const items = list(body.items, 100, (item) => {
         object(item);
+        if (body.type === "retry" && Object.hasOwn(item, "issueBinding")) invalid();
         return { id: text(item.id, 100), revision: integer(item.revision) };
       });
       if (
@@ -990,7 +1011,7 @@ export function createHealingService({
               report,
             },
           };
-        }),
+        }, retryReplayKey(state, config.project, body.type, items)),
       );
     },
     decide(id, body, actor) {
@@ -1002,6 +1023,8 @@ export function createHealingService({
           body.decision,
           new Set(["approve", "reject", "resubmit"]),
         );
+        if (autoloopOwns(entry.task.type) && decision !== "reject")
+          conflict("旧文档修改方案不再获得执行授权。");
         const flow = entry.approvalFlow;
         if (
           !flow ||
@@ -1148,34 +1171,18 @@ export function createHealingService({
         return { changed: true, value: { message: "路由规则已保存。" } };
       });
     },
-    saveMonitoring(body, actor) {
-      return mutate(actor, (state, config, identity, time) => {
-        object(body);
-        checkConfigRevision(body, state, "monitoring");
-        const exported = exportMonitoringConfig(body.monitoring);
-        if (!exported)
-          fail(422, "MONITORING_INVALID", "监控配置不完整或格式无效。");
-        state.monitoring = exported.monitoring;
-        state.configRevisions.monitoring += 1;
-        audit(
-          state,
-          "update-monitoring",
-          "监控配置已保存，远端连接尚未验证。",
-          identity,
-          time.toISOString(),
-        );
-        return {
-          changed: true,
-          value: { message: "监控配置已保存。" },
-        };
-      });
-    },
+    ...createMonitoringService({
+      store, loadConfig, integrations, mutate, registerBuild, audit,
+      env: integrationsEnv, secret: grafanaWebhookSecret, now, maxBytes,
+    }),
     ...workerProtocol,
     close: async () => {
+      await reportObservation.close();
       await Promise.all([
         store.close(),
         advanced.close(),
         testRetention.close(),
+        traceQuality.close(),
       ]);
     },
   };

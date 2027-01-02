@@ -157,7 +157,7 @@ test("V20 renders real candidate evidence and uses the existing two approval gat
   host.location.hash = `#tasks?task=${encodeURIComponent(taskId)}`;
   await host.fire("hashchange");
   await root.fire("click", {
-    closest: () => ({ dataset: { action: "refresh" } }),
+    closest: (selector) => selector === "[data-action]" ? { dataset: { action: "refresh" } } : null,
   });
   assert.ok(
     dialog.innerHTML.includes("代码审阅"),

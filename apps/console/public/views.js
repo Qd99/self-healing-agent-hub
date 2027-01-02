@@ -1,11 +1,10 @@
-import { renderWorkbenchPage } from "./workbench-views.js";
-import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
+import { repairAssociations, repairStates } from "./v20/shared/repair-associations.js";
+import { visibleActivity } from "./v20/shared/activity-ledger.js";
+import { renderWorkerObservations } from "./v20/domains/workers/index.js";
 import { isV20, workspaceExecution } from "./workspace-model.js";
-import { table } from "./workbench-view-kit.js";
-import { renderDeliveryPage } from "./delivery-views.js";
+import { table, time as repairTime } from "./workbench-view-kit.js";
 import { renderWorkspaceEngines, renderWorkspaceExecutionDetail } from "./workspace-views.js";
 import { icon } from "./icons.js";
-import { renderStudioDashboard } from "./dashboard.js";
 import {
   managementPages,
   renderConnectionSettings,
@@ -13,12 +12,16 @@ import {
 } from "./connection-views.js";
 import { renderApprovalPage } from "./approval-views.js";
 import { escapeHtml as e, formatDuration } from "./model.js";
-import { renderTaskPage } from "./task-views.js";
-import { renderTracePage } from "./trace-views.js";
-import { renderSidebar, renderTopbar } from "./navigation.js";
+import { renderWorkbenchPage } from "./workbench-views.js";
+import { consoleHref, linkedView } from "./console-route.js";
+import { renderMobileGroups, renderSidebar, renderTopbar } from "./navigation.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
+import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
+import { overviewReports, renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
+import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
+import { renderActivity99, renderEngines99, renderHealing99, renderMetrics99 } from "./ops99-views.js";
+import { renderKnowledge100, renderRadar100 } from "./kr100-views.js";
 import {
-  renderActivityPage,
   renderRulesPage,
   renderRoutingDetail,
 } from "./administration-views.js";
@@ -36,19 +39,24 @@ import {
 } from "./ci-views.js";
 
 export const pages = {
-  overview: { title: "工作台", icon: "LayoutDashboard" },
+  overview: { title: "概览", icon: "LayoutDashboard" },
   tasks: { title: "任务", icon: "ListChecks" },
   jenkins: { title: "Jenkins", icon: "Workflow" },
-  requirements: {title:"需求与审批",icon:"GitPullRequestArrow"},
-  trace: {title:"全链路",icon:"GitBranch"},
+  requirements: { title: "需求", icon: "ListTodo" },
+  rooms: { title: "群聊", icon: "MessageSquare" },
+  agents: { title: "Agents", icon: "Bot" },
+  dm: { title: "私聊", icon: "Send" },
+  trace: {title:"链路追踪",icon:"GitBranch"},
+  "ai-evaluations": { title: "AI评测集", icon: "Sparkles" },
+  "ai-metrics": { title: "AI指标", icon: "ChartNoAxesCombined" },
   tests: {title:"测试",icon:"FlaskConical"},
   delivery: { title: "交付", icon: "PackageCheck" },
-  metrics: {title:"性能监控",icon:"Activity"},
+  metrics: {title:"指标",icon:"Activity"},
   healing: { title: "自愈", icon: "ShieldCheck" },
-  knowledge: {title:"知识与评估",icon:"BookOpen"},
-  radar: {title:"技术雷达",icon:"Radar"},
-  engines: { title: "执行器", icon: "Cpu" },
-  activity: { title: "操作记录", icon: "History" },
+  knowledge: { title: "知识库", icon: "Database" },
+  radar: { title: "技术雷达", icon: "Orbit" },
+  engines: { title: "引擎", icon: "Cpu" },
+  activity: { title: "活动", icon: "History" },
   settings: { title: "连接设置", icon: "Settings2" },
   ...managementPages,
 };
@@ -120,52 +128,107 @@ const periodSelect = (days) =>
   });
 
 export function renderShell(s) {
+  const update = s.mode === "live" && s.consoleUpdated
+    ? `<div class="inline-notice" role="status"><span>工作台已有新版本，保存输入后刷新即可使用。</span>${uiButton({label:"加载新版",action:"reload-console",icon:"RefreshCw",disabled:Boolean(s.pendingAction)})}</div>`
+    : "";
   const storage = s.snapshot?.storage;
   const warning =
     storage?.status === "read-only"
       ? `<div class="detail-callout storage-warning" role="status"><strong>存储只读${storage.reason ? ` · ${e(storage.reason)}` : ""}</strong><p>${e(storage.message || "当前无法写入，可以继续查看和导出记录。")}</p></div>`
       : "";
-  return `${renderSidebar(s, pages)}<div class="shell">${renderTopbar(s, pages)}<main id="main-content" class="content" tabindex="-1">${warning}${renderPage(s)}</main></div>`;
+  const report = s.reportScreen && s.view === "overview" && s.snapshot && !s.authRequired;
+  return `${renderSidebar(s, pages)}<div class="shell">
+    ${report ? "" : renderTopbar(s, pages, pageActions(s))}
+    <main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s, report)}</main>
+    ${report || s.mobileNav ? "" : renderMobileGroups(s, pages)}
+  </div>`;
 }
 
-function renderPage(s) {
-  const activityCount = s.snapshot
-    ? filterActivities(s.snapshot.activity, s.activityFilters).length
-    : 0;
-  const header = `<div class="page-heading"><h1>${pages[s.view].title}</h1><div class="row page-heading-actions">${s.view === "overview" ? periodSelect(s.days) : ""}${["overview", "tasks"].includes(s.view) ? `${uiButton({ label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing, className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新" })}${s.view === "tasks" ? uiButton({ label: "导入 CI", icon: "Download", action: "ci-import-open", disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired, title: s.snapshot?.integrations?.jenkins?.configured ? "导入 Jenkins 失败构建" : "查看 CI 来源接入状态" }) : ""}${uiButton({ label: "发起巡检", icon: "Plus", action: "new-task", variant: "primary", disabled: !s.snapshot?.capabilities.trigger || Boolean(s.pendingAction) || s.authRequired, title: !s.snapshot?.capabilities.trigger ? "当前服务未开放创建任务" : "" })}` : s.view === "activity" ? uiButton({ label: "导出记录", icon: "Download", action: "administration-export", disabled: !activityCount }) : s.view === "approvals" && s.snapshot ? uiStatus({ label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批", icon: "LockKeyhole", tone: "neutral" }) : ""}</div></div>`;
-  if (s.authRequired) return header + renderSessionForm(s);
+function relatedPages(s) {
+  if (!linkedView(s.view)) return "";
+  const ids = ["tests", "ai-evaluations"].includes(s.view)
+    ? ["tests", "ai-evaluations"] : ["metrics", "ai-metrics"];
+  const links = ids.map(view => {
+    const active = view === s.view;
+    return `<a class="ui-tab${active ? " is-active" : ""}" href="${e(consoleHref(active ? s : { view }))}"${active ? ' aria-current="page"' : ""}>${e(pages[view].title)}</a>`;
+  });
+  return `<nav class="ui-tabs" aria-label="关联页面">${links.join("")}</nav>`;
+}
+
+function pageActions(s) {
+  if (s.view === "activity") {
+    const count = s.snapshot
+      ? filterActivities(visibleActivity(s.snapshot), s.activityFilters).length
+      : 0;
+    return uiButton({ label: "导出记录", icon: "Download", action: "administration-export", disabled: !count });
+  }
+  if (s.view === "approvals" && s.snapshot)
+    return uiStatus({
+      label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批",
+      icon: "LockKeyhole", tone: "neutral",
+    });
+  if (!["overview", "tasks"].includes(s.view)) return "";
+  const refresh = uiButton({
+    label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing,
+    className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新",
+  });
+  const importCI = s.view === "tasks" ? uiButton({
+    label: "导入 CI", icon: "Download", action: "ci-import-open",
+    disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired,
+    title: s.snapshot?.integrations?.jenkins?.configured ? "导入 Jenkins 失败构建" : "查看 CI 来源接入状态",
+  }) : "";
+  const create = uiButton({
+    label: "发起巡检", icon: "Plus", action: "new-task", variant: "primary",
+    disabled: !s.snapshot?.capabilities.trigger || Boolean(s.pendingAction) || s.authRequired,
+    title: !s.snapshot?.capabilities.trigger ? "当前服务未开放创建任务" : "",
+  });
+  return (s.view === "overview" ? periodSelect(s.days) : "") + refresh + importCI + create;
+}
+
+function renderPage(s, report) {
+  if (report)
+    return `<section class="ws97-page report-screen" aria-labelledby="report-title"><header class="page-heading">
+        <h1 id="report-title">概览大屏</h1><div class="row">${periodSelect(s.days)}
+        <button type="button" id="report-pause" data-action="ws97-report-pause" class="btn">${s.pausedReport ? "恢复刷新" : "暂停刷新"}</button>
+        <button type="button" id="report-close" data-action="ws97-report-screen" class="btn">退出大屏</button></div>
+      </header>${s.error ? `<p role="status">刷新失败，显示最近快照：${e(s.error)}</p>` : ""}${overviewReports(s.pausedReport ? { ...s.pausedReport, days: s.days } : s)}</section>`;
+  if (s.authRequired) return renderSessionForm(s);
   if (s.loading && s.view !== "settings")
     return (
-      header +
       `<div role="status" aria-label="正在读取配置" class="skeleton-block">${Array.from({ length: 4 }, () => `<div class="loading-row"><div class="loading-line"></div><div class="loading-line"></div></div>`).join("")}</div>`
     );
-  if (!s.snapshot && !["settings", "monitoring", "activity"].includes(s.view))
-    return header + connectionError(s);
+  if (!s.snapshot && !["settings", "monitoring", "activity", "rooms", "agents", "dm"].includes(s.view))
+    return connectionError(s);
   const views = {
-    overview: renderStudioDashboard,
+    overview: renderOverview97,
     approvals: renderApprovalPage,
-    jenkins: renderJenkinsWorkspace,
-    requirements:renderWorkbenchPage,
-    trace: renderTracePage,
-    tests:renderWorkbenchPage,
-    delivery: renderDeliveryPage,
-    metrics:renderWorkbenchPage,
-    healing: renderHealingPage,
-    knowledge:renderWorkbenchPage,
-    radar:renderWorkbenchPage,
-    tasks: renderTaskPage,
-    engines,
+    jenkins: renderJenkins98,
+    requirements: renderRequirements97,
+    trace: renderTrace98,
+    tests: renderTests98,
+    "ai-evaluations": renderWorkbenchPage,
+    "ai-metrics": renderWorkbenchPage,
+    delivery: renderDelivery98,
+    metrics: renderMetrics99,
+    healing: (s) => renderHealing99(s, renderHealingPage),
+    knowledge: renderKnowledge100,
+    radar: renderRadar100,
+    tasks: renderTasks97,
+    engines: (s) => renderEngines99(s, engines),
     rules: renderRulesPage,
     safety,
-    activity: renderActivityPage,
+    activity: renderActivity99,
     monitoring: renderMonitoringPage,
     settings: renderConnectionSettings,
+    rooms: renderRoomsPage,
+    agents: renderAgentsPage,
+    dm: renderDmPage,
   };
   const stale =
     s.error && s.snapshot
       ? `<p class="ui-section-note" role="status">${icon("CircleAlert", 14)}${e(s.error)} 当前显示最近一次读取的数据。</p>`
       : "";
-  return (["trace", "requirements"].includes(s.view) ? "" : header) + stale + views[s.view](s);
+  return relatedPages(s) + stale + views[s.view](s);
 }
 function connectionError() {
   return `<section class="ui-card connection-unavailable">${uiEmpty({
@@ -197,15 +260,24 @@ function renderHealingPage(s) {
       uiStatus({ label: execution.label }),
     ]);
   }
-  return `<section class="ui-card" aria-labelledby="healing-attention-title">
+  const linked = repairAssociations(s.snapshot);
+  const links = !linked.available ? uiEmpty({ title: "无法核对当前项目的任务与关联记录" }) :
+    linked.rows.length ? table(["任务","当前任务状态","关联记录数","最近关联时间"], linked.rows.map(row => [
+      uiButton({label:row.taskId,action:"open-task",attrs:`data-id="${e(row.taskId)}"`,variant:"ghost"}),
+      e(repairStates[row.state]), e(row.count), e(repairTime(row.at)),
+    ])) : uiEmpty({title:"本次快照没有可核对的修复任务关联"});
+  return `<section class="ui-card"><header class="ui-section-header"><h2>已关联的告警修复任务</h2></header>
+    ${links}<p class="ui-section-note">来源：当前项目的监控关联记录。关联不代表已恢复。${linked.total > 20 ? `显示前 20 项，当前快照共 ${linked.total} 项。` : ""}</p>
+  </section><section class="ui-card" aria-labelledby="healing-attention-title">
     <header class="ui-section-header"><h2 id="healing-attention-title">${icon("ShieldCheck", 17)}需要处理的任务</h2></header>
     ${rows.length ? table(["任务", "执行状态"], rows) : uiEmpty({ icon: "ShieldCheck", title: "当前快照没有待处理任务" })}
   </section>`;
 }
 
 function engines(s) {
-  if (isV20(s)) return renderWorkspaceEngines(s, engineName);
-  return `<div class="ui-setting-stack">${s.snapshot.engines.map((x) => `<section class="ui-card"><header class="ui-section-header"><h2>${icon(x.id === "fast" ? "Zap" : "Workflow", 17)}${e(engineName(x.id))}</h2>${uiStatus({ label: { unavailable: "等待 Agent 接入", idle: "可领取任务", running: "运行中", error: "连接异常" }[x.status] || "状态未知", icon: x.status === "running" ? "Activity" : "Plug", tone: x.status === "running" ? "info" : x.status === "idle" ? "success" : "neutral" })}</header><dl class="ui-config-grid"><div><dt>适用任务</dt><dd>${x.id === "fast" ? "格式、Lint 与轻量修复" : "诊断、多步骤修复与验证"}</dd></div><div><dt>配置模型</dt><dd>${e(x.model || "未配置")}</dd></div><div><dt>引擎类型</dt><dd><code>${e(x.type)}</code></dd></div><div><dt>关联规则</dt><dd>${uiButton({ label: `${s.snapshot.rules.filter((r) => r.processor.engine === x.id).length} 条路由规则`, action: "navigate", variant: "ghost", attrs: 'data-view="rules"' })}</dd></div></dl></section>`).join("")}<details class="ui-card ui-fold"><summary>执行引擎接入说明</summary><div class="ui-fold-content">当前展示${s.mode === "demo" ? "示例" : "已读取的"}配置，任务由已认证的 Agent 领取并回传进度与结果。显示已配置不代表 Agent 在线，实际运行以任务记录为准。</div></details></div>`;
+  const summary = renderWorkerObservations(s.snapshot, {}, s.mode === "live" && !s.error && !s.loading && !s.authRequired && !s.refreshing && !s.authPending && !s.stale, true);
+  if (isV20(s)) return summary + renderWorkspaceEngines(s, engineName);
+  return summary + `<div class="ui-setting-stack">${s.snapshot.engines.map((x) => `<section class="ui-card"><header class="ui-section-header"><h2>${icon(x.id === "fast" ? "Zap" : "Workflow", 17)}${e(engineName(x.id))}</h2>${uiStatus({ label: { unavailable: "等待 Agent 接入", idle: "可领取任务", running: "运行中", error: "连接异常" }[x.status] || "状态未知", icon: x.status === "running" ? "Activity" : "Plug", tone: x.status === "running" ? "info" : x.status === "idle" ? "success" : "neutral" })}</header><dl class="ui-config-grid"><div><dt>适用任务</dt><dd>${x.id === "fast" ? "格式、Lint 与轻量修复" : "诊断、多步骤修复与验证"}</dd></div><div><dt>配置模型</dt><dd>${e(x.model || "未配置")}</dd></div><div><dt>引擎类型</dt><dd><code>${e(x.type)}</code></dd></div><div><dt>关联规则</dt><dd>${uiButton({ label: `${s.snapshot.rules.filter((r) => r.processor.engine === x.id).length} 条路由规则`, action: "navigate", variant: "ghost", attrs: 'data-view="rules"' })}</dd></div></dl></section>`).join("")}<details class="ui-card ui-fold"><summary>执行引擎接入说明</summary><div class="ui-fold-content">当前展示${s.mode === "demo" ? "示例" : "已读取的"}配置，任务由已认证的 Agent 领取并回传进度与结果。显示已配置不代表 Agent 在线，实际运行以任务记录为准。</div></details></div>`;
 }
 
 function safety(s) {

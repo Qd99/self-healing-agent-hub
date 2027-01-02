@@ -5,23 +5,23 @@ import { uiButton, uiEmpty, uiStatus, uiSearch } from "./ui.js";
 import { note, props } from "./workbench-view-kit.js";
 import {
   ACTIVITY_PAGE_SIZES,
+  jenkinsSource,
   workspaceExecution,
   workspacePageNumbers,
 } from "./workspace-model.js";
 
+const workspaceTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
 const time = (value) => {
   const date = new Date(value || "");
-  return Number.isFinite(+date)
-    ? new Intl.DateTimeFormat("zh-CN", {
-        timeZone: "Asia/Shanghai",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      }).format(date)
-    : "未提供";
+  return Number.isFinite(+date) ? workspaceTime.format(date) : "未提供";
 };
 const progress = (value, compact = false) =>
   value === null
@@ -115,7 +115,87 @@ export function renderWorkspacePager(list, prefix, { classic = false } = {}) {
   return `<footer class="v20-pager ${task ? "tl-pagination" : "adm-pagination"}"><div role="status" aria-live="polite">显示 ${start}–${end} 条，共 ${total} 条</div><div class="v20-pager-controls"><label class="v20-page-size" for="${sizeId}">每页 ${select}</label>${nav}</div></footer>`;
 }
 
-export function renderWorkspaceAttention(tasks, state) {
+function failedBuildKey(entry) {
+  if (
+    entry.status?.status !== "failed" ||
+    entry.reconciliation?.status === "required" ||
+    entry.execution?.cancelRequested ||
+    entry.reviewState === "pending"
+  )
+    return null;
+  const source = jenkinsSource(entry);
+  if (
+    source?.kind !== "jenkins" ||
+    typeof source.sourceId !== "string" ||
+    !source.sourceId.trim() ||
+    typeof source.jobName !== "string" ||
+    !source.jobName.trim() ||
+    !Number.isSafeInteger(source.buildNumber) ||
+    source.buildNumber < 1
+  )
+    return null;
+  return JSON.stringify([
+    source.sourceId,
+    source.generation,
+    source.jobName,
+    source.buildNumber,
+    source.eventId,
+    source.buildUrl,
+    source.repo,
+    source.branch,
+    source.commitSha,
+  ]);
+}
+
+function attentionGroups(entries) {
+  const groups = [];
+  const builds = new Map();
+  for (const entry of entries) {
+    const key = failedBuildKey(entry);
+    const members = builds.get(key);
+    if (members) members.push(entry);
+    else {
+      const group = [entry];
+      groups.push(group);
+      if (key) builds.set(key, group);
+    }
+  }
+  return groups;
+}
+
+function buildGroup(members, expandedBuildTasks) {
+  const latest = members[0];
+  const source = jenkinsSource(latest);
+  const open = expandedBuildTasks?.size && members.some(({ task }) => expandedBuildTasks.has(task.id));
+  return `<details class="home-build-group"${open ? " open" : ""}>
+    <summary>
+      <strong>Jenkins ${e(source.jobName)} #${source.buildNumber}</strong>
+      <span class="home-failure-count">${members.length} 项失败</span>
+      <small>最近创建 ${time(latest.task.metadata.createdAt)}</small>
+      <span class="home-detail-link">任务明细 ${icon("ChevronDown", 13)}</span>
+    </summary>
+    <div class="home-build-members">${members
+      .map(
+        ({ task, title }) =>
+          `<button type="button" data-action="open-task" data-id="${e(task.id)}" title="${e(title)}">
+        <code>${e(task.id)}</code><span>${time(task.metadata.createdAt)}</span>${icon("ChevronRight", 12)}
+      </button>`,
+      )
+      .join("")}</div>
+  </details>`;
+}
+
+function attentionRow(entry, state) {
+  const v = workspaceExecution(entry, state);
+  const review =
+    entry.reviewState === "pending" &&
+    entry.reconciliation?.status !== "required" &&
+    !entry.execution?.cancelRequested &&
+    !v.terminal;
+  return `<button type="button" class="v20-attention-row" data-action="${review ? "select-approval" : "open-task"}" data-id="${e(entry.task.id)}"><span class="v20-attention-mark ${entry.status?.status === "failed" ? "is-failed" : ""}"></span><span><strong>${e(v.label)}</strong><small>${e(entry.title)} · ${e(entry.task.id)}</small></span>${icon("ChevronRight", 14)}</button>`;
+}
+
+export function renderWorkspaceAttention(newestFirst, state) {
   const urgency = (entry) =>
     entry.reconciliation?.status === "required"
       ? 0
@@ -124,32 +204,27 @@ export function renderWorkspaceAttention(tasks, state) {
         : entry.reviewState === "pending"
           ? 2
           : 3;
-  const entries = tasks
+  const entries = newestFirst
     .filter((entry) => workspaceExecution(entry, state).attention)
-    .sort(
-      (a, b) =>
-        urgency(a) - urgency(b) ||
-        (Date.parse(b.task.metadata?.createdAt) || 0) -
-          (Date.parse(a.task.metadata?.createdAt) || 0),
-    );
-  return `<section class="report-card ui-card v20-attention" aria-label="需要处理"><header class="v20-section-head"><h2>需要处理 <span class="v20-small-count">${entries.length}</span></h2>${uiButton({ label: "全部任务", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="tasks"', variant: "ghost" })}</header>
+    .sort((a, b) => urgency(a) - urgency(b));
+  const groups = attentionGroups(entries);
+  const visible = groups.slice(0, 4);
+  const remaining =
+    entries.length - visible.reduce((n, group) => n + group.length, 0);
+  return `<section class="report-card ui-card v20-attention" aria-label="需要处理"><header class="v20-section-head"><h2>需要处理 <span class="v20-small-count">${entries.length} 项任务</span></h2>${uiButton({ label: "全部任务", icon: "ArrowUpRight", action: "navigate", attrs: 'data-view="tasks"', variant: "ghost" })}</header>
+    ${groups.length < entries.length ? `<p class="home-attention-scope">全部历史 · 重复失败按构建归并，共 ${groups.length} 组</p>` : ""}
     ${
       entries.length
-        ? entries
-            .slice(0, 4)
-            .map((entry) => {
-              const v = workspaceExecution(entry, state);
-              const review =
-                entry.reviewState === "pending" &&
-                entry.reconciliation?.status !== "required" &&
-                !entry.execution?.cancelRequested &&
-                !v.terminal;
-              return `<button type="button" class="v20-attention-row" data-action="${review ? "select-approval" : "open-task"}" data-id="${e(entry.task.id)}"><span class="v20-attention-mark ${entry.status?.status === "failed" ? "is-failed" : ""}"></span><span><strong>${e(entry.title)}</strong><small>${e(v.label)} · ${e(entry.task.id)}</small></span>${icon("ChevronRight", 14)}</button>`;
-            })
+        ? visible
+            .map((group) =>
+              group.length > 1
+                ? buildGroup(group, state.expandedBuildTasks)
+                : attentionRow(group[0], state),
+            )
             .join("")
-        : '<p class="v20-observation-note">当前时间范围内没有上述待处理任务。</p>'
+        : '<p class="v20-observation-note">当前项目暂无待处理任务。</p>'
     }
-    ${entries.length > 4 ? `<p class="v20-observation-note">还有 ${entries.length - 4} 条，可在任务列表查看。</p>` : ""}
+    ${remaining ? `<p class="v20-observation-note">另有 ${remaining} 项任务，可在任务列表查看。</p>` : ""}
   </section>`;
 }
 export function renderWorkspaceEngines(state, engineName) {

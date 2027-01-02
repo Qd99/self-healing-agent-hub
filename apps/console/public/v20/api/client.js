@@ -13,8 +13,8 @@ function projection(snapshot) {
   return value;
 }
 
-const scope = (snapshot) =>
-  JSON.stringify([snapshot.project.id, snapshot.project.repo]);
+const projectScope = (id, repo) => JSON.stringify([id, repo]);
+const scope = (snapshot) => projectScope(snapshot.project.id, snapshot.project.repo);
 
 /** Only allowlisted management operations; credentials remain inside the transport. */
 export function createV20Client({ transport = createApiClient, fetch } = {}) {
@@ -108,6 +108,12 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         throw failure("INVALID_ACTION", "不支持的读取操作。");
       assertIdle();
       if (!activeScope) throw failure("AUTH_REQUIRED", "请先连接管理服务。");
+      if (action === "alertHistoryRead") {
+        const query = options?.query;
+        if (query !== undefined && (!query || Object.keys(query).length !== 1 || query.page !== 1))
+          throw failure("INVALID_ACTION", "历史记录只支持第一页。");
+        options = { signal: options?.signal, query: { page: 1 } };
+      }
       const started = generation;
       const value = await legacy.callExisting(action, {
         ...options,
@@ -115,6 +121,14 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
       });
       if (started !== generation)
         throw failure("STALE_RESPONSE", "已忽略上一次会话的读取结果。");
+      if (action === "alertHistoryRead") {
+        if (value.items.some((r) => r.project !== activeScope))
+          throw failure("ALERT_HISTORY_SCOPE_UNVERIFIED", "无法核实历史所属项目。");
+        const { total, page, pageSize, pageCount } = value;
+        return { total, page, pageSize, pageCount, items: value.items.map(({key, state, at}) => ({key, state, at})) };
+      }
+      if (action === "testingGovernanceRead" && projectScope(value.projectId, value.repo) !== activeScope)
+        throw failure("GOVERNANCE_SCOPE_UNVERIFIED", "无法核实当前项目，请刷新快照。");
       return value;
     },
     async mutateExisting(action, options) {

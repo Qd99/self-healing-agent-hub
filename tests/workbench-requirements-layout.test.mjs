@@ -90,6 +90,15 @@ test("the requirements page presents one reading plane and compact source action
   assert.doesNotMatch(html, /本地三方评审账本/);
 });
 
+test("the requirement pool leads with the document and the inbox leads with the decision", () => {
+  const h = fixture();
+  assert.match(h.html(), /需求流转[\s\S]*DOCUMENT-BODY[\s\S]*class="rw-decision"/);
+  h.state.view = "approvals";
+  h.state.approvalScope = "requirements";
+  h.state.workbench.scope = workbenchScope(h.state);
+  assert.match(h.html(), /需求流转[\s\S]*class="rw-decision"[\s\S]*DOCUMENT-BODY/);
+});
+
 test("opening the discussion rail leaves the selected document in place", () => {
   const h = fixture();
   assert.doesNotMatch(h.html(), /SIDE-COMMENT/);
@@ -123,7 +132,13 @@ test("the review tab does not label an unread ledger as no reviews", () => {
   assert.match(issue.html(), /尚未读取本地评审记录/);
   assert.doesNotMatch(issue.html(), />未记录</);
   issue.state.workbench.reviews = { items: [] };
-  assert.match(issue.html(), />未记录</);
+  assert.doesNotMatch(issue.html(), />未记录<|0\s*\/\s*3/);
+  assert.match(issue.html(), /未核|无法核对|待核/);
+  issue.state.workbench.detail.source = "github";
+  issue.state.workbench.detail.sync = { sourceInstanceId: "github:" + repo };
+  issue.state.workbench.detail.item = { ...issue.state.workbench.detail.item, kind:"issue", bodyTruncated:false, bodyRedacted:false };
+  issue.state.workbench.reviews = { items:[], total:0, page:1, pageSize:20, pageCount:1, history:false };
+  assert.match(issue.html(), /0\s*\/\s*3/);
 });
 
 test("the keyboard-scrollable reader keeps its key on refresh but changes it for another issue or tab", () => {

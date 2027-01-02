@@ -38,6 +38,12 @@ const write = (
 const dashboardRead = (path, response) =>
   Object.freeze({ method: "GET", path, response, auth: "dashboard-basic" });
 
+export const argoEnvironment = Object.freeze({
+  sync: Object.freeze(["Synced", "OutOfSync", "Unknown"]),
+  health: Object.freeze(["Healthy", "Progressing", "Degraded", "Missing", "Suspended", "Unknown"]),
+  maxBindings: 128, maxResources: 100, maxHistory: 20,
+});
+
 export const jenkinsBuildResults = Object.freeze([
   "SUCCESS", "FAILURE", "UNSTABLE", "ABORTED", "NOT_BUILT",
 ]);
@@ -106,8 +112,13 @@ export const existingOperations = Object.freeze({
   issuePublicationRead: read("/workbench/issue-publish", "issue-publication"),
   zentaoRead: read("/workbench/zentao"),
   recordsRead: read("/workbench/records"),
+  deliveryEnvironmentRead: read("/workbench/delivery-environment", "delivery-environment"),
+  testingGovernanceRead: read("/workbench/testing-governance", "testing-governance"),
   metricsRead: read("/workbench/metrics", "series"),
   alertsRead: read("/workbench/alerts"),
+  grafanaPanelCatalogRead: read("/workbench/panels", "panel-catalog"),
+  alertRulesRead: read("/workbench/alert-rules"),
+  alertHistoryRead: read("/advanced/alerts", "alert-history"),
   profilesRead: read("/advanced/profiles", "profiles"),
   jobsRead: read("/advanced/jobs"),
   jobRead: read("/advanced/job", "job"),
@@ -119,6 +130,7 @@ export const existingOperations = Object.freeze({
   feishuRead: dashboardRead("/api/feishu/channel", "feishu"),
   autoloopRead: read("/workbench/autoloop", "autoloop"),
   jenkinsStagesRead: read("/workbench/jenkins-stages", "jenkins-stages"),
+  jenkinsJobsRead: read("/workbench/jenkins-jobs", "jenkins-jobs"),
   jenkinsBuildsRead: read("/workbench/jenkins-builds", "jenkins-builds"),
   jenkinsBuildDetailRead: read("/workbench/jenkins-build-detail", "jenkins-build-detail"),
   jenkinsRuntimeRead: read("/workbench/jenkins-runtime", "jenkins-runtime"),
