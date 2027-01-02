@@ -1,0 +1,37 @@
+{{- if .Values.approved }}
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: healing-hub-live
+  namespace: argocd
+spec:
+  description: Hub production release manifest
+  sourceRepos:
+    - http://hub-packages.healing-hub-live.svc:8080
+  destinations:
+    - namespace: healing-hub-live
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: "", kind: ConfigMap}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: healing-hub-live
+  namespace: argocd
+spec:
+  project: healing-hub-live
+  source:
+    repoURL: http://hub-packages.healing-hub-live.svc:8080
+    chart: hub-release
+    targetRevision: {{ .Values.tag | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: healing-hub-live
+  syncPolicy:
+    automated: {prune: false, selfHeal: true}
+    syncOptions: [FailOnSharedResource=true, ServerSideApply=true]
+    retry: {limit: 3}
+  revisionHistoryLimit: 5
+{{- end }}
