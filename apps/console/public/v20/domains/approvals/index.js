@@ -9,6 +9,7 @@ export {
   approvalKpis,
   slaView,
   latestHandler,
+  pathMatchesProtectedPattern,
   SLA_DEFAULT_PILL,
   SLA_UNCONFIGURED,
   CONFLICT_MESSAGE,

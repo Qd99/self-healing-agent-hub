@@ -43,27 +43,43 @@ export function createEventStream({
         headers: { Accept: "text/event-stream" },
         signal: abort.signal,
       });
+      if (closed) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          /* Already closed. */
+        }
+        return;
+      }
       if (!response.ok || !response.body) {
         emit("disconnected", { httpStatus: response.status });
         schedule();
         return;
       }
-      attempt = 0;
-      lastEventAt = Date.now();
       emit("connected");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let sawBytes = false;
       while (!closed) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (!sawBytes) {
+          sawBytes = true;
+          attempt = 0;
+        }
         lastEventAt = Date.now();
         buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
         const chunks = buffer.split("\n\n");
         buffer = chunks.pop() ?? "";
         for (const chunk of chunks) {
-          if (chunk.startsWith(":")) continue;
-          onEvent(chunk);
+          if (!chunk || chunk.startsWith(":")) continue;
+          try {
+            onEvent(chunk);
+          } catch {
+            /* Consumer errors must not tear down the stream. */
+          }
         }
         emit("connected");
       }

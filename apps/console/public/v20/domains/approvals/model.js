@@ -9,18 +9,40 @@ const pendingGate = (entry) =>
     ? entry.approvalFlow.gates?.find((gate) => gate.status === "pending")
     : null;
 
+function patternExpression(pattern) {
+  let result = "";
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index];
+    if (character === "*" && pattern[index + 1] === "*") {
+      result += ".*";
+      index += 1;
+    } else if (character === "*") result += "[^/]*";
+    else if (character === "?") result += "[^/]";
+    else result += character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${result}$`);
+}
+
+export function pathMatchesProtectedPattern(path, pattern) {
+  if (typeof path !== "string" || typeof pattern !== "string" || !pattern)
+    return false;
+  if (pattern.endsWith("/"))
+    return path === pattern.slice(0, -1) || path.startsWith(pattern);
+  const expression = patternExpression(pattern);
+  return (
+    expression.test(path) ||
+    (!pattern.includes("/") &&
+      path.split("/").some((part) => expression.test(part)))
+  );
+}
+
 const matchedProtectedPaths = (entry) => {
   const patterns = entry?.safety?.protectedPaths ?? [];
   const files = (entry?.diff ?? [])
     .map((file) => file?.path)
     .filter((path) => typeof path === "string");
   return files.filter((path) =>
-    patterns.some(
-      (pattern) =>
-        path === pattern ||
-        path.startsWith(String(pattern).replace(/\*$/, "")) ||
-        (String(pattern).endsWith("/") && path.startsWith(pattern)),
-    ),
+    patterns.some((pattern) => pathMatchesProtectedPattern(path, pattern)),
   );
 };
 
@@ -126,9 +148,20 @@ export function latestHandler(item, snapshot) {
     const still = snapshot?.protectedPathChange?.changeId === item.id;
     return {
       status: still ? "pending" : "approved",
-      actor: snapshot?.activity?.find((row) =>
-        String(row.message || "").includes(item.id),
-      )?.actor || "未记录",
+      actor:
+        [...(snapshot?.activity ?? [])]
+          .filter((row) => {
+            const message = String(row.message || "");
+            const id = String(item.id);
+            return (
+              message === id ||
+              message.includes(`变更 ${id}`) ||
+              message.endsWith(` ${id}`) ||
+              message.endsWith(` ${id}。`)
+            );
+          })
+          .sort((left, right) => Date.parse(right.at || 0) - Date.parse(left.at || 0))[0]
+          ?.actor || "未记录",
     };
   }
   const entry = snapshot?.tasks?.find((row) => row.task.id === item.id);

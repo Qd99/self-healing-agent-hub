@@ -271,7 +271,7 @@ export function mountMuse({
         </header>
         <div class="muse-body ${inspector ? "" : "no-inspector"}">
           <main class="muse-page" id="v20-main" tabindex="-1">${
-            snapshot && sessionState.storage !== "x" && readonlyReason(snapshot)
+            snapshot && readonlyReason(snapshot)
               ? `<div class="muse-banner is-warn">${e(readonlyReason(snapshot))}</div>`
               : ""
           }${content}</main>

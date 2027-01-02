@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   collectApprovals,
   filterApprovals,
+  latestHandler,
+  pathMatchesProtectedPattern,
   slaView,
   SLA_UNCONFIGURED,
   renderApprovalsPage,
@@ -147,4 +149,39 @@ test("approval titles and evidence escape untrusted HTML", () => {
 test("filter helper hides SLA urgency buckets until the backend provides deadlines", () => {
   const items = collectApprovals(snapshot({ tasks: [pendingTask()] }));
   assert.equal(filterApprovals(items, { status: "待处理", sla: "已超时" }).length, 0);
+});
+
+test("protected-path matching follows Hub globs and path-segment boundaries", () => {
+  assert.equal(pathMatchesProtectedPattern("src/app.js", "src/**"), true);
+  assert.equal(pathMatchesProtectedPattern("apps/hub/secrets.yaml", "apps/*/secrets.yaml"), true);
+  assert.equal(pathMatchesProtectedPattern("documentation.md", "docs"), false);
+  assert.equal(pathMatchesProtectedPattern("docs/readme.md", "docs"), true);
+  assert.equal(pathMatchesProtectedPattern("docs/readme.md", "docs/"), true);
+  const items = collectApprovals(
+    snapshot({
+      tasks: [
+        pendingTask({
+          safety: { protectedPaths: ["src/**"] },
+          diff: [{ path: "src/app.js", additions: 1, deletions: 0, lines: [] }],
+        }),
+      ],
+    }),
+  );
+  assert.equal(items[0].protectedPath, true);
+  assert.deepEqual(items[0].protectedPaths, ["src/app.js"]);
+});
+
+test("protected-path handler lookup uses the exact change id and latest activity", () => {
+  const handler = latestHandler(
+    { id: "chg-1", kind: "protected-path" },
+    {
+      protectedPathChange: null,
+      activity: [
+        { actor: "旧操作者", message: "已批准 repo 保护清单第 1 版，变更 chg-10。", at: "2027-01-02T01:00:00.000Z" },
+        { actor: "新操作者", message: "已批准 repo 保护清单第 2 版，变更 chg-1。", at: "2027-01-02T02:00:00.000Z" },
+      ],
+    },
+  );
+  assert.equal(handler.actor, "新操作者");
+  assert.equal(handler.status, "approved");
 });

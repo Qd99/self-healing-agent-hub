@@ -273,7 +273,8 @@ a { color: var(--acc); text-decoration: none; }
   background: var(--panel);
 }
 @media (max-width: 900px) {
-  .muse-app {
+  .muse-app,
+  .muse-app.is-collapsed {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr) auto;
     height: 100dvh;
