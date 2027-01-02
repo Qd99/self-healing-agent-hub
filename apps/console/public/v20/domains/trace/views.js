@@ -24,7 +24,7 @@ export function renderTracePage(snapshot, resources) {
     waterfall = `<div class="p3-waterfall">${bars
       .map(
         (row) =>
-          `<div class="p3-span"><span class="p3-hash">${e(row.stage || row.spanId)}</span><span class="p3-track"><i class="p3-bar" style="left:${row.left}%;width:${row.width}%"></i></span><span>${e(row.status ?? "")}</span></div>`,
+          `<div class="p3-span"><span class="p3-hash" title="${e(row.stage || row.spanId)}">${e(row.stage || row.spanId)}</span><span class="p3-track"><i class="p3-bar" style="left:${row.left}%;width:${row.width}%" title="${e((row.stage || row.spanId) + " · " + (row.status ?? ""))}"></i></span><span>${e(row.status ?? "")}</span></div>`,
       )
       .join("")}</div>`;
 

@@ -16,6 +16,8 @@ const text = (value, fallback = "未提供") =>
       ? value
       : fallback,
   );
+const shortId = (value) =>
+  typeof value === "string" && value.length > 8 ? value.slice(0, 8) : value;
 
 function slaBadge(item) {
   if (!item.sla.configured)
@@ -120,7 +122,7 @@ export function renderApprovalsPage(snapshot, ui, session) {
         const write = approvalWriteState(snapshot, item);
         const selected = ui.selectedId === item.id;
         return `<tr class="${selected ? "sel" : ""}" data-approval-id="${e(item.id)}">
-          <td><button class="muse-topbtn" data-action="approval-select" data-id="${e(item.id)}">${text(item.title)}</button><div class="v-muted">${text(item.id)}</div>${protectBadge(item)}</td>
+          <td><button class="muse-topbtn" data-action="approval-select" data-id="${e(item.id)}" title="${text(item.title)}">${text(item.title)}</button><div class="v-muted" title="${text(item.id)}">${text(shortId(item.id))}</div>${protectBadge(item)}</td>
           <td>${text(item.actor)}</td>
           <td>${riskBadge(item)}</td>
           <td>${slaBadge(item)}</td>
@@ -139,7 +141,7 @@ export function renderApprovalsPage(snapshot, ui, session) {
         const write = approvalWriteState(snapshot, item);
         return `<article class="vcard" data-approval-id="${e(item.id)}">
           <h4>${text(item.title)} ${protectBadge(item)}</h4>
-          <p>${text(item.id)} · ${text(item.actor)}</p>
+          <p title="${text(item.id)}">${text(shortId(item.id))} · ${text(item.actor)}</p>
           <p>${riskBadge(item)} ${slaBadge(item)}</p>
           ${
             item.status === "pending"

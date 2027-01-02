@@ -55,6 +55,10 @@ export function parseMuseRoute(hash = "") {
       selected === "tasks" && scopes.has(params.get("scope"))
         ? params.get("scope")
         : "all",
+    source:
+      selected === "tasks" && params.get("source")
+        ? params.get("source").slice(0, 180)
+        : "all",
     view:
       selected === "tasks" && ["list", "board", "gantt", "project"].includes(view)
         ? view
@@ -96,6 +100,7 @@ export function museHref({
   page = "overview",
   taskId,
   scope = "all",
+  source = "all",
   record,
   approvalId,
   view,
@@ -112,6 +117,8 @@ export function museHref({
   if (target === "tasks" && taskId) params.set("task", taskId);
   if (target === "tasks" && scope !== "all" && scopes.has(scope))
     params.set("scope", scope);
+  if (target === "tasks" && source && source !== "all")
+    params.set("source", source);
   if (target === "tasks" && view && view !== "list") params.set("view", view);
   if (target === "tasks" && pageNo > 1) params.set("page", String(pageNo));
   if (target === "overview" && days && days !== 7) params.set("days", String(days));

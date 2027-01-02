@@ -1,4 +1,4 @@
-export { taskRows, taskDetail, overviewModel, taskListModel } from "./model.js";
+export { taskRows, taskDetail, overviewModel, taskListModel, collectTaskSources, taskSourceMeta } from "./model.js";
 export { renderOverview, renderTasks, renderTaskDetail } from "./views.js";
 export {
   renderCreateTask,
@@ -6,7 +6,7 @@ export {
   taskOffers,
 } from "./actions.js";
 export { projectTaskList, renderProjectTasks } from "./project-list.js";
-import { taskListModel, taskRows } from "./model.js";
+import { collectTaskSources, matchesTaskSource, taskListModel, taskRows } from "./model.js";
 import { e, formatTime } from "../../shared/view.js";
 import { can } from "../../shared/can.js";
 import { taskOffers } from "./actions.js";
@@ -56,9 +56,11 @@ export function museTaskRows(snapshot) {
 }
 
 export function museTaskList(snapshot, ui = {}) {
+  const source = typeof ui.source === "string" && ui.source ? ui.source : "all";
   const base = taskListModel(snapshot, {
     query: ui.query ?? "",
     scope: ui.scope ?? "all",
+    source,
     page: ui.page ?? 1,
     pageSize: ui.pageSize ?? 20,
   });
@@ -85,16 +87,20 @@ export function museTaskList(snapshot, ui = {}) {
         {
           query: ui.query ?? "",
           scope: ui.scope ?? "all",
+          source,
           page: ui.page ?? 1,
           pageSize: ui.pageSize ?? 20,
         },
       )
     : base;
   const ids = new Set(filteredBase.items.map((row) => row.id));
+  const visible = rows.filter((row) => matchesTaskSource(row, source));
   return {
     ...filteredBase,
-    items: rows.filter((row) => ids.has(row.id)),
-    all: rows,
+    items: visible.filter((row) => ids.has(row.id)),
+    all: visible,
+    sources: collectTaskSources(rows),
+    source,
     view: ["list", "board", "gantt"].includes(ui.view) ? ui.view : "list",
   };
 }
@@ -145,6 +151,47 @@ function leaseBadge(row) {
     : "";
 }
 
+export function shortTaskId(id) {
+  const value = typeof id === "string" ? id : "";
+  return value.length > 8 ? value.slice(0, 8) : value;
+}
+
+function sourceTag(row) {
+  const label = row.sourceLabel || row.sourceModuleLabel || "未提供";
+  return `<span class="gsrc" title="${e(label)}">${e(label)}</span>`;
+}
+
+function taskIdentity(row) {
+  return `<span class="p2-task-copy">
+    <span class="p2-task-title" title="${e(row.title)}">${e(row.title)}</span>
+    <span class="p2-task-meta">
+      <code class="tid" title="${e(row.id)}">${e(shortTaskId(row.id))}</code>
+      ${sourceTag(row)}
+    </span>
+  </span>`;
+}
+
+function ganttInterval(row) {
+  const startRaw = row.startedAt || row.createdAt;
+  const endRaw = row.completedAt;
+  const start = typeof startRaw === "string" ? Date.parse(startRaw) : NaN;
+  const end = typeof endRaw === "string" ? Date.parse(endRaw) : NaN;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
+    return { placeholder: true, start: null, end: null };
+  }
+  return { placeholder: false, start, end };
+}
+
+function ganttScale(rows) {
+  const valid = rows.map(ganttInterval).filter((item) => !item.placeholder);
+  if (!valid.length) return { first: null, last: null, valid: 0 };
+  return {
+    first: Math.min(...valid.map((item) => item.start)),
+    last: Math.max(...valid.map((item) => item.end)),
+    valid: valid.length,
+  };
+}
+
 function emptyState(model, error) {
   if (error)
     return `<div class="muse-banner is-error" role="alert">${e(error)} <button class="muse-btn" data-action="refresh">重试</button></div>`;
@@ -158,7 +205,7 @@ function listView(model, selected) {
     .map(
       (row) => `<tr class="${selected.has(row.id) ? "sel" : ""}">
         <td><input type="checkbox" data-action="task-select" data-id="${e(row.id)}" ${selected.has(row.id) ? "checked" : ""} aria-label="${e(`选择 ${row.title}`)}"></td>
-        <td><button class="p2-link" data-action="task-open" data-id="${e(row.id)}">${e(row.title)}</button><div class="v-muted">${e(row.id)}</div></td>
+        <td><button class="p2-link p2-task-open" data-action="task-open" data-id="${e(row.id)}">${taskIdentity(row)}</button></td>
         <td>${e(row.statusLabel)} ${leaseBadge(row)}</td>
         <td>${e(row.phase)}</td>
         <td>${e(row.engineName)}</td>
@@ -192,7 +239,7 @@ function boardView(model) {
           ? items
               .map(
                 (row) =>
-                  `<button class="bcard" data-action="task-open" data-id="${e(row.id)}"><div class="bt"><span class="tid">${e(row.id)}</span>${e(row.title)}</div><div class="bm">${e(row.statusLabel)} ${leaseBadge(row)}</div></button>`,
+                  `<button class="bcard" data-action="task-open" data-id="${e(row.id)}"><div class="bt">${taskIdentity(row)}</div><div class="bm">${e(row.statusLabel)} ${leaseBadge(row)}</div></button>`,
               )
               .join("")
           : `<div class="bempty">此列为空</div>`
@@ -204,13 +251,28 @@ function boardView(model) {
 function ganttView(model) {
   const rows = model.items;
   if (!rows.length) return "";
-  return `<div class="gantt"><div class="ginner"><div class="gaxis"><span>任务</span><div class="ticks"><span>起点</span><span>今天</span></div></div>${rows
+  const scale = ganttScale(rows);
+  const spanMs = scale.first != null && scale.last != null ? Math.max(1, scale.last - scale.first) : 1;
+  const axisLabel = (ms) => (ms == null ? "未提供" : formatTime(new Date(ms).toISOString()));
+  const ticks = [0, 25, 50, 75, 100]
+    .map((pct) => `<i class="ggrid" style="left:${pct}%"></i>`)
+    .join("");
+  return `<div class="gantt"><div class="ginner"><div class="gaxis"><span class="ghead-label">任务</span><div class="gtrack gaxis-track">${ticks}<span class="gtick is-start">${e(scale.first == null ? "起点" : axisLabel(scale.first))}</span><span class="gtick is-end">${e(scale.last == null ? "终点" : axisLabel(scale.last))}</span></div></div>${rows
     .map((row) => {
-      const start = Date.parse(row.startedAt || row.createdAt || "") || Date.now();
-      const end = Date.parse(row.completedAt || "") || Date.now();
-      const span = Math.max(8, Math.min(100, ((end - start) / 86400000) * 14 + 12));
+      const interval = ganttInterval(row);
       const tone = row.ended ? "done" : row.attention ? "blocked" : row.queued ? "wait" : "";
-      return `<button class="grow" data-action="task-open" data-id="${e(row.id)}"><span class="gname"><span class="tid">${e(row.id)}</span>${e(row.title)}</span><span class="gtrack"><i class="gbar ${tone}" style="left:4%;width:${span}%"></i></span></button>`;
+      let left = 4;
+      let width = 8;
+      let barTitle = `${row.statusLabel} · 缺少完整起止时间，仅显示最短占位`;
+      let placeholder = true;
+      if (!interval.placeholder && scale.first != null) {
+        left = ((interval.start - scale.first) / spanMs) * 100;
+        width = Math.max(1.5, ((interval.end - interval.start) / spanMs) * 100);
+        if (left + width > 100) width = Math.max(1.5, 100 - left);
+        barTitle = `${row.statusLabel} · ${axisLabel(interval.start)} – ${axisLabel(interval.end)}`;
+        placeholder = false;
+      }
+      return `<button class="grow" data-action="task-open" data-id="${e(row.id)}"><span class="gname gcell-label">${taskIdentity(row)}</span><span class="gtrack gcell-track">${ticks}<i class="gbar ${tone}${placeholder ? " is-placeholder" : ""}" style="left:${left}%;width:${width}%" title="${e(barTitle)}"></i></span></button>`;
     })
     .join("")}</div><p class="gnote">瀑布条按任务真实创建/启动/结束时间绘制；缺少时间字段时只显示最短占位，不编造排期。</p></div>`;
 }
@@ -221,24 +283,37 @@ export function renderMuseTasks(model, snapshot, ui, { error } = {}) {
   const canCreate = can(snapshot, "trigger");
   const canCancel = can(snapshot, "cancel");
   const canRetry = can(snapshot, "retry");
+  const source = model.source ?? "all";
+  const sourceChips = [
+    ["all", "全部来源"],
+    ...(model.sources ?? []).map((item) => [item.key, `${item.label} ${item.count}`]),
+  ];
   const toolbar = `<div class="p2-toolbar">
-      <div class="p2-views">${views
+      <div class="p2-views p2-seg" role="group" aria-label="任务视图">${views
         .map(
           ([id, label]) =>
             `<button class="fchip ${model.view === id ? "sel" : ""}" data-action="task-view" data-view="${id}">${label}</button>`,
         )
         .join("")}</div>
-      <div class="p2-scopes">${scopes
+      <span class="p2-toolbar-split" aria-hidden="true"></span>
+      <div class="p2-scopes" role="group" aria-label="任务状态">${scopes
         .map(
           ([id, label]) =>
             `<button class="fchip ${model.scope === id ? "sel" : ""}" data-action="task-scope" data-scope="${id}">${label}</button>`,
+        )
+        .join("")}</div>
+      <span class="p2-toolbar-split" aria-hidden="true"></span>
+      <div class="p2-sources" role="group" aria-label="任务来源">${sourceChips
+        .map(
+          ([id, label]) =>
+            `<button class="fchip ${source === id ? "sel" : ""}" data-action="task-source" data-source="${e(id)}" title="${e(label)}">${e(label)}</button>`,
         )
         .join("")}</div>
       <label class="v-search" for="v20-task-query"><span class="sr-only">搜索当前快照中的任务</span><input type="search" id="v20-task-query" placeholder="搜索任务、ID、执行器…" value="${e(model.query)}" autocomplete="off"></label>
       <button class="muse-btn primary" data-action="task-create-open" ${canCreate ? "" : "disabled"} title="${canCreate ? "" : "当前快照不可创建任务"}">新建任务</button>
       <button class="muse-btn" data-action="task-export">导出摘要</button>
     </div>`;
-  const bulk = `<div class="p2-bulk">已选 ${selected.size} 项（可跨页）
+  const bulk = `<div class="p2-bulk ${selected.size ? "is-active" : "is-compact"}">已选 ${selected.size} 项（可跨页）
       <button class="muse-btn" data-action="task-select-page">选本页</button>
       <button class="muse-btn" data-action="task-clear-selection">清除选择</button>
       <button class="muse-btn" data-action="task-bulk-open" data-type="cancel" ${canCancel && selected.size ? "" : "disabled"}>批量取消</button>
@@ -252,7 +327,7 @@ export function renderMuseTasks(model, snapshot, ui, { error } = {}) {
     body = `${listView(model, selected)}<div class="p2-task-cards">${model.items
       .map(
         (row) =>
-          `<article class="p2-task-card"><label><input type="checkbox" data-action="task-select" data-id="${e(row.id)}" ${selected.has(row.id) ? "checked" : ""}> <button class="p2-link" data-action="task-open" data-id="${e(row.id)}">${e(row.title)}</button></label><p>${e(row.statusLabel)} ${leaseBadge(row)}</p><p class="v-muted">${e(row.id)}</p></article>`,
+          `<article class="p2-task-card"><label><input type="checkbox" data-action="task-select" data-id="${e(row.id)}" ${selected.has(row.id) ? "checked" : ""}> <button class="p2-link p2-task-open" data-action="task-open" data-id="${e(row.id)}">${taskIdentity(row)}</button></label><p>${e(row.statusLabel)} ${leaseBadge(row)}</p></article>`,
       )
       .join("")}</div>`;
   const pager = `<footer class="p2-pager"><span>第 ${model.page} / ${model.pageCount} 页 · 共 ${model.total} 项</span>
