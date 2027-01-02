@@ -1,0 +1,159 @@
+{{- if or (not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.runtimeDigest)) (ne .Release.Name "healing-hub-live") (ne .Release.Namespace "argocd") (not (regexMatch "^[a-f0-9]{64}$" .Values.bundle)) }}
+{{- fail "Invalid Hub release coordinates" }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: healing-hub-live
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: delivery-budget
+  namespace: healing-hub-live
+spec:
+  hard:
+    pods: "2"
+    services: "1"
+    limits.memory: 256Mi
+    limits.cpu: 300m
+    persistentvolumeclaims: "0"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: delivery
+  namespace: healing-hub-live
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: argocd}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: argocd-repo-server}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: jenkins}
+          podSelector:
+            matchLabels: {healing-hub-job: release}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hub-input
+  namespace: healing-hub-live
+binaryData:
+  release.tgz: {{ .Values.chartData | quote }}
+data:
+  index.yaml: |
+    apiVersion: v1
+    entries:
+      hub-release:
+        - apiVersion: v2
+          name: hub-release
+          version: {{ .Values.tag | quote }}
+          digest: {{ .Values.chartHash | quote }}
+          urls: [hub-release-{{ .Values.tag }}.tgz]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hub-packages
+  namespace: healing-hub-live
+spec:
+  type: ClusterIP
+  selector: {app: hub-packages}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hub-packages
+  namespace: healing-hub-live
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  revisionHistoryLimit: 1
+  selector:
+    matchLabels: {app: hub-packages}
+  template:
+    metadata:
+      labels: {app: hub-packages}
+      annotations:
+        hub.release/bundle: {{ .Values.bundle | quote }}
+        hub.release/chart: {{ .Values.chartHash | quote }}
+        hub.release/capacity: {{ .Values.capacityHash | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: source
+          image: docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 130m, memory: 120Mi}
+          command: ["node","-e"]
+          env:
+            - name: HUB_CAPACITY
+              value: {{ .Values.capacityJson | quote }}
+          args:
+            - |
+              const fs = require('node:fs');
+              const read = path => require('node:fs').readFileSync('/data/' + path);
+              const hash = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+              const capacity = JSON.parse(process.env.HUB_CAPACITY);
+              const path = '/runtime/runtime.tgz';
+              const size = fs.statSync(path).size;
+              if (!size || size > capacity.compressed_bytes) process.exit(1);
+              (async () => {
+              const digest = require('node:crypto').createHash('sha256');
+              for await (const chunk of fs.createReadStream(path)) digest.update(chunk);
+              const chart = read('release.tgz');
+              if (hash(chart) !== '{{ .Values.chartHash }}' || digest.digest('hex') !== '{{ .Values.bundle }}') process.exit(1);
+              const files = new Map([
+                ['/index.yaml',read('index.yaml')],
+                ['/hub-release-{{ .Values.tag }}.tgz',chart]
+              ]);
+              require('node:http').createServer((req, res) => {
+                if (req.url === '/runtime.tgz' && ['GET','HEAD'].includes(req.method)) {
+                  res.writeHead(200,{'Content-Length':size});
+                  if (req.method === 'HEAD') return res.end();
+                  const stream = fs.createReadStream(path);
+                  stream.on('error', () => res.destroy());
+                  res.on('close', () => stream.destroy());
+                  return stream.pipe(res);
+                }
+                const body = files.get(req.url);
+                if (!body || !['GET','HEAD'].includes(req.method)) return res.writeHead(404).end();
+                res.writeHead(200,{'Content-Length':body.length});
+                res.end(body);
+              }).listen(8080);
+              })().catch(() => process.exit(1));
+          readinessProbe:
+            httpGet: {port: 8080, path: /index.yaml}
+            periodSeconds: 3
+          volumeMounts:
+            - {name: source, mountPath: /data, readOnly: true}
+            - {name: runtime, mountPath: /runtime, readOnly: true}
+      volumes:
+        - name: source
+          configMap: {name: hub-input}
+        - name: runtime
+          image:
+            reference: "127.0.0.1:30500/healing-hub/runtime@{{ .Values.runtimeDigest }}"
+            pullPolicy: IfNotPresent
