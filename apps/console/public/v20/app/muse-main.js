@@ -3,7 +3,7 @@ import { createEventStream } from "../api/sse.js";
 import { createSessionController } from "../session/controller.js";
 import { e, icon, renderSession } from "../shared/view.js";
 import { can, readonlyReason } from "../shared/can.js";
-import { createRequestLock } from "../shared/request-lock.js";
+import { createRequestLock } from "../shared/can.js";
 import {
   collectApprovals,
   decisionBody,
@@ -315,6 +315,7 @@ export function mountMuse({
           page: taskUi.page,
           view: taskUi.view === "project" ? "list" : taskUi.view,
           taskId: route.taskId,
+          day: route.day,
         });
         return renderMuseTasks(state.model, snapshot, taskUi, { error: taskUi.error });
       }
@@ -405,7 +406,7 @@ export function mountMuse({
     if (inspectorOpen && snapshot) {
       if (route.page === "tasks") {
         const row = route.taskId
-          ? tasksPageState(snapshot, { taskId: route.taskId, query: taskUi.query, scope: route.scope }).selectedRow
+          ? tasksPageState(snapshot, { taskId: route.taskId, query: taskUi.query, scope: route.scope, day: route.day }).selectedRow
           : null;
         inspector = `<aside class="muse-inspector" aria-label="检查器">${renderTaskInspector(row, inspectorTab, snapshot)}</aside>`;
       } else {
@@ -581,10 +582,10 @@ export function mountMuse({
     render();
     try {
       await api.mutateExisting(action, { id, body: { ...body, requestId } });
-      writeLock.succeed();
+      writeLock.succeed(key);
       await session.refresh();
     } catch (error) {
-      writeLock.failKeep();
+      writeLock.failKeep(key);
       taskUi.error = error.message || "任务写操作失败";
     } finally {
       busy = false;
@@ -739,6 +740,7 @@ export function mountMuse({
         query: taskUi.query,
         scope: route.scope,
         page: taskUi.page,
+        day: route.day,
       }).model;
       for (const row of model.items) {
         if (taskUi.selected.size >= 100) break;
@@ -804,6 +806,7 @@ export function mountMuse({
         scope: route.scope,
         page: 1,
         pageSize: 100,
+        day: route.day,
       }).model.all;
       const blob = JSON.stringify(exportSummary(rows), null, 2);
       taskUi.error = null;
@@ -877,11 +880,17 @@ export function mountMuse({
         configState.error = "请先填写新 Key，再确认轮换。";
         return render();
       }
-      await callSuper("superagentRotateKey", configState.agentId, { apiKey });
-      configState.pendingKey = "";
-      configState.rotatedOnce = apiKey;
-      render();
-      configState.rotatedOnce = apiKey;
+      try {
+        await callSuper("superagentRotateKey", configState.agentId, { apiKey });
+        configState.pendingKey = "";
+        configState.error = null;
+        configState.rotatedOnce = apiKey;
+        render();
+        configState.rotatedOnce = null;
+      } catch (error) {
+        configState.error = error.message || "密钥轮换失败，请重试。";
+        render();
+      }
       return;
     }
   }
@@ -920,10 +929,6 @@ export function mountMuse({
       await callSuper("superagentPostMessage", room.id, { text });
       chatDraft = "";
       await loadRouteData();
-      const state = route.page === "dm" ? dmState : chatState;
-      if (!state.messages.some((msg) => msg.sender && msg.sender !== "system" && msg.text !== text)) {
-        /* waiting banner is derived after reload */
-      }
       return;
     }
     if (form.id === "v20-config-form") {

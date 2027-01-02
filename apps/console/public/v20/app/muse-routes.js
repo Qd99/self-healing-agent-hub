@@ -67,6 +67,10 @@ export function parseMuseRoute(hash = "") {
       (selected === "chat" || selected === "dm") && params.get("room")
         ? params.get("room")
         : null,
+    day:
+      selected === "tasks" && /^\d{4}-\d{2}-\d{2}$/.test(params.get("day") || "")
+        ? params.get("day")
+        : null,
     record: params.get("record")?.slice(0, 180) || undefined,
     approvalId: selected === "approvals" ? params.get("id") : null,
     openConfig: Boolean(alias?.openConfig),
@@ -85,6 +89,7 @@ export function museHref({
   pageNo,
   days,
   roomId,
+  day,
 } = {}) {
   const target = Object.hasOwn(museRegistry, page) ? page : "overview";
   const params = new URLSearchParams();
@@ -95,6 +100,7 @@ export function museHref({
   if (target === "tasks" && pageNo > 1) params.set("page", String(pageNo));
   if (target === "overview" && days && days !== 7) params.set("days", String(days));
   if ((target === "chat" || target === "dm") && roomId) params.set("room", roomId);
+  if (target === "tasks" && day) params.set("day", day);
   if (record) params.set("record", record);
   if (target === "approvals" && approvalId) params.set("id", approvalId);
   return `#${target}${params.size ? `?${params}` : ""}`;

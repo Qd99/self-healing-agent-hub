@@ -406,6 +406,15 @@ test("budget-only save merge-writes the full config and keeps params/freeTier", 
     () => mergeModelConfig(existing, { budgetDaily: 1 }, { loadedAt: "stale" }),
     /过期/,
   );
+  assert.throws(() => mergeModelConfig(existing, { budgetDaily: 1 }), /过期/);
+  const patched = mergeModelConfig(
+    existing,
+    { params: { temperature: 0.7 } },
+    { loadedAt: existing.updatedAt },
+  );
+  assert.equal(patched.params.temperature, 0.7);
+  assert.equal(patched.params.contextLimit, 128000);
+  assert.equal(patched.freeTier, true);
   assert.equal(usageLabel({ costTotal: 0, runCount: 0 }), "$0.00 / 未产生调用");
 
   const api = baseApi({
@@ -462,6 +471,8 @@ test("key rotation requires confirm, shows plaintext once, and read-only disable
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(root.innerHTML, /sk-live-once-0000/);
   assert.equal(JSON.stringify(memoryStorage()).includes("sk-live-once-0000"), false);
+  await root.fire("click", action("theme"));
+  assert.equal(root.innerHTML.includes("sk-live-once-0000"), false);
   app.dispose();
 
   const readonly = baseApi({
@@ -477,4 +488,73 @@ test("key rotation requires confirm, shows plaintext once, and read-only disable
   assert.match(locked.root.innerHTML, /保存预算"[^>]*disabled|type="submit" disabled/);
   assert.match(locked.root.innerHTML, /轮换 Key/);
   locked.app.dispose();
+});
+
+test("review regressions: stale timestamps, board filters, lock keys, and one-time secrets", async () => {
+  const { createRequestLock } = await import("../public/v20/shared/can.js");
+  const { snapshotAnalytics } = await import("../public/v20/shared/can.js");
+  const { museTaskRows, museTaskList, renderMuseTasks } = await import("../public/v20/domains/tasks/index.js");
+  const lock = createRequestLock(() => "id-" + Math.random());
+  const first = lock.begin("a");
+  const second = lock.begin("b");
+  lock.failKeep("a");
+  assert.equal(lock.begin("b"), null);
+  lock.succeed("a");
+  assert.equal(lock.peek()?.key, "b");
+  lock.succeed("b");
+  assert.ok(first && second);
+
+  const broken = snapshot({ tasks: [{ title: "坏行" }, task("ok-1", "pending")] });
+  assert.equal(museTaskRows(broken).some((row) => row.id === "ok-1"), true);
+
+  const { renderOverviewPage, overviewState } = await import("../public/v20/domains/overview/index.js");
+  const overviewHtml = renderOverviewPage(
+    overviewState(snapshot({ tasks: [task("d1", "pending", { createdAt: "2027-01-02T01:00:00.000Z" })] }), {
+      days: 7,
+      now: Date.parse("2027-01-02T06:00:00.000Z"),
+    }),
+  );
+  assert.match(overviewHtml, /#tasks\?day=2027-01-02/);
+
+  const analytics = snapshotAnalytics([
+    task("f1", "failed", { message: { code: 1 }, createdAt: "2027-01-02T01:00:00.000Z" }),
+    task("f2", "failed", { message: { code: 2 }, createdAt: "2027-01-02T01:00:00.000Z" }),
+  ], { days: 7, now: Date.parse("2027-01-02T06:00:00.000Z") });
+  assert.equal(analytics.failures.length, 1);
+
+  const tasks = [
+    task("keep", "pending", { title: "保留任务" }),
+    task("drop", "running", { title: "过滤掉", phase: "diagnose" }),
+  ];
+  const model = museTaskList(snapshot({ tasks }), { query: "保留", view: "board", page: 1 });
+  const html = renderMuseTasks(model, snapshot({ tasks }), { selected: new Map(), view: "board" });
+  assert.match(html, /保留任务/);
+  assert.doesNotMatch(html, /过滤掉/);
+
+  const api = baseApi({
+    agents: [{ id: "agent-0001", name: "Mac Codex", status: "online" }],
+    config: {
+      provider: "openai",
+      model: "gpt-test",
+      params: { temperature: 0.2, contextLimit: 8, toolPermissions: [] },
+      budgetDaily: 3,
+      freeTier: false,
+      updatedAt: "2027-01-02T05:00:00.000Z",
+    },
+  });
+  const rotate = api.superagent;
+  api.superagent = async (method, ...args) => {
+    if (method === "superagentRotateKey") throw new Error("轮换被拒绝");
+    return rotate(method, ...args);
+  };
+  const { app, root } = harness({ hash: "#overview", api });
+  await app.ready;
+  await root.fire("click", action("config-open"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await root.fire("input", { name: "apiKey", value: "sk-fail-key" });
+  await root.fire("click", action("key-rotate-ask"));
+  await root.fire("click", action("key-rotate-confirm"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(root.innerHTML, /轮换被拒绝/);
+  app.dispose();
 });
