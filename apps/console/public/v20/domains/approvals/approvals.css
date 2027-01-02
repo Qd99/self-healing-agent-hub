@@ -76,6 +76,15 @@
 .appr-table td:nth-child(5) { white-space: nowrap; }
 .appr-table th { background: var(--panel2); color: var(--mut); font-weight: 550; white-space: nowrap; }
 .appr-table tr.sel td { background: var(--acc-soft); }
+.appr-table td:first-child { min-width: 0; max-width: 360px; }
+.appr-table .muse-topbtn, .vcard h4 {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.appr-table .v-muted, .vcard p { overflow-wrap: anywhere; }
 .appr-table .rowacts { display: flex; gap: 8px; flex-wrap: nowrap; }
 .appr-table .rowacts .muse-btn { min-width: 64px; }
 .appr-cards { display: none; gap: 10px; }

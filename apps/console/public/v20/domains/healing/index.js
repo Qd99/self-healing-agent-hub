@@ -9,7 +9,7 @@ function linked(s, taskHref) {
   const evidence = repairAssociations(s);
   const body = !evidence.available ? empty("无法核对当前项目的任务与关联记录") :
     listTable(["任务","当前任务状态","关联记录数","最近关联时间"], evidence.rows.map((row) => [
-      `<a href="${e(taskHref(row.taskId))}">${e(row.taskId)}</a>`,text(repairStates[row.state]),text(row.count),when(row.at),
+      `<a href="${e(taskHref(row.taskId))}" title="${e(row.taskId)}">${e(typeof row.taskId === "string" && row.taskId.length > 8 ? row.taskId.slice(0, 8) : row.taskId)}</a>`,text(repairStates[row.state]),text(row.count),when(row.at),
     ]), "本次快照没有可核对的修复任务关联");
   return panel("已关联的告警修复任务", body + (evidence.total > 20 ?
     `<p class="v-note">显示前 20 项，当前快照共 ${evidence.total} 项。</p>` : ""),

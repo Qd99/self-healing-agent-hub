@@ -46,7 +46,8 @@
 }
 .p3-conflict { margin: 0 0 12px; }
 .p3-waterfall { display: grid; gap: 6px; }
-.p3-span { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr) 64px; gap: 8px; align-items: center; }
+.p3-span { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr) 64px; gap: 8px; align-items: center; min-height: 28px; }
+.p3-span .p3-hash { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p3-track { position: relative; height: 14px; background: var(--panel3); border-radius: 4px; overflow: hidden; }
 .p3-bar { position: absolute; top: 2px; height: 10px; border-radius: 4px; background: var(--acc); }
 .p3-zero { height: 72px; border: 1px dashed var(--line2); border-radius: 12px; display: grid; place-items: center; color: var(--mut); }

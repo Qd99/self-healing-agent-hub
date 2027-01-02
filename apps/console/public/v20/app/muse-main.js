@@ -564,6 +564,7 @@ export function mountMuse({
         const state = tasksPageState(snapshot, {
           query: taskUi.query,
           scope: route.scope,
+          source: route.source,
           page: taskUi.page,
           view: taskUi.view === "project" ? "list" : taskUi.view,
           taskId: route.taskId,
@@ -664,7 +665,7 @@ export function mountMuse({
     if (inspectorOpen && snapshot) {
       if (route.page === "tasks") {
         const row = route.taskId
-          ? tasksPageState(snapshot, { taskId: route.taskId, query: taskUi.query, scope: route.scope, day: route.day }).selectedRow
+          ? tasksPageState(snapshot, { taskId: route.taskId, query: taskUi.query, scope: route.scope, source: route.source, day: route.day }).selectedRow
           : null;
         inspector = `<aside class="muse-inspector" aria-label="检查器">${renderTaskInspector(row, inspectorTab, snapshot)}</aside>`;
       } else if (route.page === "jenkins") {
@@ -1130,6 +1131,10 @@ export function mountMuse({
       taskUi.page = 1;
       return setRoute({ ...route, scope: actionEl.dataset.scope, pageNo: 1, view: taskUi.view });
     }
+    if (name === "task-source") {
+      taskUi.page = 1;
+      return setRoute({ ...route, source: actionEl.dataset.source || "all", pageNo: 1, view: taskUi.view });
+    }
     if (name === "task-page") {
       taskUi.page = Number(actionEl.dataset.page) || 1;
       return setRoute({ ...route, pageNo: taskUi.page, view: taskUi.view });
@@ -1137,7 +1142,7 @@ export function mountMuse({
     if (name === "task-reset") {
       taskUi.query = "";
       taskUi.page = 1;
-      return setRoute({ ...route, scope: "all", pageNo: 1, view: taskUi.view });
+      return setRoute({ ...route, scope: "all", source: "all", pageNo: 1, view: taskUi.view });
     }
     if (name === "task-open") {
       inspectorOpen = true;
@@ -1156,6 +1161,7 @@ export function mountMuse({
       const model = tasksPageState(sessionState.snapshot, {
         query: taskUi.query,
         scope: route.scope,
+        source: route.source,
         page: taskUi.page,
         day: route.day,
       }).model;
@@ -1321,6 +1327,7 @@ export function mountMuse({
       const rows = tasksPageState(sessionState.snapshot, {
         query: taskUi.query,
         scope: route.scope,
+        source: route.source,
         page: 1,
         pageSize: 100,
         day: route.day,

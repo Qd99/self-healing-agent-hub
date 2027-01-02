@@ -24,6 +24,19 @@ const tones = {
 };
 const timestamp = (value) =>
   typeof value === "string" && Number.isFinite(Date.parse(value));
+const moduleLabels = {
+  "lint-error": "Lint 错误",
+  "format-error": "代码格式",
+  "type-error": "类型错误",
+  "unit-test-failure": "单元测试",
+  "e2e-test-failure": "端到端测试",
+  "architecture-violation": "架构检查",
+  "security-issue": "安全检查",
+  "ci-failure": "CI 失败",
+  "doc-outdated": "文档同步",
+  "dependency-issue": "依赖检查",
+  "performance-regression": "性能回归",
+};
 const matchesScope = (row, scope) =>
   scope === "running"
     ? row.state === "running"
@@ -34,6 +47,64 @@ const matchesScope = (row, scope) =>
         : scope === "ended"
           ? row.ended
           : true;
+const nonempty = (value) => (typeof value === "string" && value.trim() ? value.trim() : null);
+
+export function taskSourceMeta(item) {
+  const raw = item?.task?.payload?.context?.source;
+  const jobName = nonempty(raw?.jobName);
+  const kind =
+    nonempty(raw?.kind) ?? nonempty(item?.task?.metadata?.triggeredBy) ?? null;
+  const moduleId = nonempty(item?.task?.type);
+  const moduleLabel = moduleId ? (moduleLabels[moduleId] ?? moduleId) : null;
+  const sourceKey = jobName
+    ? `job:${jobName}`
+    : kind
+      ? `kind:${kind}`
+      : moduleId
+        ? `module:${moduleId}`
+        : "unknown";
+  const sourceLabel = jobName
+    ? jobName
+    : kind === "manual"
+      ? "手工"
+      : kind === "jenkins"
+        ? "Jenkins"
+        : (kind ?? moduleLabel ?? "未提供");
+  return {
+    sourceKind: kind,
+    sourceJobName: jobName,
+    sourceModule: moduleId,
+    sourceModuleLabel: moduleLabel,
+    sourceKey,
+    sourceLabel,
+  };
+}
+
+export function matchesTaskSource(row, source = "all") {
+  if (!source || source === "all") return true;
+  return (
+    row.sourceKey === source ||
+    row.sourceJobName === source ||
+    row.sourceLabel === source ||
+    row.sourceKind === source ||
+    row.sourceModule === source
+  );
+}
+
+export function collectTaskSources(rows) {
+  const counts = new Map();
+  for (const row of rows ?? []) {
+    const key = row.sourceKey || "unknown";
+    const current = counts.get(key) ?? {
+      key,
+      label: row.sourceLabel || "未提供",
+      count: 0,
+    };
+    current.count += 1;
+    counts.set(key, current);
+  }
+  return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, "zh"));
+}
 
 export function taskRows(snapshot) {
   return (snapshot?.tasks ?? [])
@@ -87,6 +158,7 @@ export function taskRows(snapshot) {
           item.task.payload?.context?.source?.kind ??
           item.task.metadata?.source ??
           "未提供",
+        ...taskSourceMeta(item),
       };
     })
     .sort(
@@ -156,15 +228,16 @@ export function overviewModel(snapshot) {
 
 export function taskListModel(
   snapshot,
-  { query = "", scope = "all", page = 1, pageSize = 20 } = {},
+  { query = "", scope = "all", source = "all", page = 1, pageSize = 20 } = {},
 ) {
   const rows = taskRows(snapshot),
     q = query.trim().toLocaleLowerCase();
   const filtered = rows.filter(
     (row) =>
       matchesScope(row, scope) &&
+      matchesTaskSource(row, source) &&
       (!q ||
-        [row.title, row.id, row.engineName, row.type]
+        [row.title, row.id, row.engineName, row.type, row.sourceLabel, row.sourceJobName, row.sourceModule]
           .join(" ")
           .toLocaleLowerCase()
           .includes(q)),
@@ -183,6 +256,8 @@ export function taskListModel(
     pageSize: size,
     query,
     scope,
+    source,
+    sources: collectTaskSources(rows),
     counts: overviewModel(snapshot).counts,
   };
 }
