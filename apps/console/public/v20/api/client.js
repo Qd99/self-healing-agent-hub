@@ -47,7 +47,16 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
       }
       if (
         typeof path === "string" &&
-        path.startsWith("/api/healing/superagent/")
+        (path.startsWith("/api/healing/superagent/") ||
+          path.startsWith("/api/healing/workbench/") ||
+          path.startsWith("/api/healing/advanced/") ||
+          path.startsWith("/api/healing/monitoring/") ||
+          path.startsWith("/api/healing/repair-policy") ||
+          path.startsWith("/api/healing/trust-ladder") ||
+          path.startsWith("/api/healing/budget/") ||
+          path.startsWith("/api/healing/engine/") ||
+          path.startsWith("/api/healing/metrics/") ||
+          path.startsWith("/api/healing/alerts/"))
       )
         return;
       const id = Object.keys(operations).find(
@@ -196,13 +205,38 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
         throw failure("INVALID_ACTION", "不支持的协作接口。");
       assertIdle();
       if (!activeScope) throw failure("AUTH_REQUIRED", "请先连接管理服务。");
-      const write = !["superagentRooms", "superagentMessages", "superagentAgents", "superagentRuns", "superagentEvents", "superagentModelConfig", "superagentUsage"].includes(method);
+      const write = ![
+        "superagentRooms",
+        "superagentMessages",
+        "superagentAgents",
+        "superagentRuns",
+        "superagentEvents",
+        "superagentModelConfig",
+        "superagentUsage",
+        "superagentPlans",
+        "superagentPlan",
+      ].includes(method);
       if (write && !csrfAvailable)
         throw failure("CSRF_REQUIRED", "请先连接管理服务，再执行此操作。");
       const started = generation;
       const value = await legacy[method](...args);
       if (started !== generation)
         throw failure("STALE_RESPONSE", "已忽略上一次会话的协作结果。");
+      return value;
+    },
+    async hub(method, ...args) {
+      if (typeof legacy[method] !== "function")
+        throw failure("INVALID_ACTION", "不支持的管理工作区接口。");
+      assertIdle();
+      if (!activeScope) throw failure("AUTH_REQUIRED", "请先连接管理服务。");
+      const write = ["phase3Send", "rejectRequirementInbox", "saveIssueDraft", "publishIssueDraft", "repairMonitoringFinding", "writeAdvanced"].includes(method)
+        || (method === "phase3Send");
+      if (write && !csrfAvailable)
+        throw failure("CSRF_REQUIRED", "请先连接管理服务，再执行此操作。");
+      const started = generation;
+      const value = await legacy[method](...args);
+      if (started !== generation)
+        throw failure("STALE_RESPONSE", "已忽略上一次会话的工作区结果。");
       return value;
     },
     logout({ currentSession = false } = {}) {

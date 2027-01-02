@@ -334,5 +334,11 @@ export function createApiClient({
     superagentRotateKey: (id, body) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/key/rotate`, { method: "POST", body, acceptSnapshot: () => false }),
     superagentRevokeKey: (id) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/key`, { method: "DELETE", body: {}, acceptSnapshot: () => false }),
     superagentUsage: (id) => request(`/api/healing/superagent/agents/${encodeURIComponent(id)}/usage`, { acceptSnapshot: () => false }),
+    superagentPlans: () => request("/api/healing/superagent/plans", { acceptSnapshot: () => false }),
+    superagentPlan: (id) => request(`/api/healing/superagent/plans/${encodeURIComponent(id)}`, { acceptSnapshot: () => false }),
+    superagentCreatePlan: (body) => request("/api/healing/superagent/plans", { method: "POST", body, acceptSnapshot: () => false }),
+    phase3Get: (path) => request(`/api/healing${path}`, { acceptSnapshot: () => false }),
+    phase3Send: (path, method, body) =>
+      request(`/api/healing${path}`, { method, body: body ?? {}, acceptSnapshot: () => false }),
   };
 }

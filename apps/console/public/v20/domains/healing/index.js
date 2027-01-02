@@ -97,3 +97,6 @@ export function renderHealing(s, { taskHref, autoloop, views = {} } = {}) {
     )
   );
 }
+export { loadHealing, ackAlert, resolveAlert, escalateAlert, silenceAlert, repairFinding } from "./controller.js";
+export { renderHealingPage } from "./views.js";
+export { healingPageModel } from "./model.js";

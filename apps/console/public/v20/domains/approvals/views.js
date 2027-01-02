@@ -199,6 +199,14 @@ export function inspectorEmptyCopy(page) {
   if (page === "overview") return "选择概览中的待处理事项后，在此查看详情、历史、变更与文件。";
   if (page === "chat" || page === "dm") return "选择消息或关联任务后，在此查看详情、历史、变更与文件。";
   if (page === "agents") return "选择节点后，在此查看详情、历史、变更与文件。";
+  if (page === "requirements") return "选择需求、计划节点或 Issue 草稿后，在此查看详情、历史、变更与文件。";
+  if (page === "trace") return "选择 Span 或历史任务 Trace 后，在此查看详情、历史、变更与文件。";
+  if (page === "metrics") return "选择指标序列或监控配置项后，在此查看详情、历史、变更与文件。";
+  if (page === "healing") return "选择告警或 Finding 后，在此查看详情、历史、变更与文件。";
+  if (page === "engine") return "选择路由规则、信任阶梯或熔断策略后，在此查看详情、历史、变更与文件。";
+  if (page === "jenkins") return "选择构建或阶段后，在此查看详情、历史、变更与文件。";
+  if (page === "activity") return "选择活动或审计记录后，在此查看详情、历史、变更与文件。";
+  if (page === "tasks") return "选择任务后，在此查看详情、历史、变更与文件。";
   return "选择当前页记录后，在此查看详情、历史、变更与文件。";
 }
 
