@@ -19,6 +19,7 @@ export {
   renderApprovalsPage,
   renderApprovalModal,
   renderInspector,
+  inspectorEmptyCopy,
   renderCandidateEvidence,
 } from "./views.js";
 

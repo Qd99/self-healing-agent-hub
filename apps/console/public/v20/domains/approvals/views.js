@@ -194,9 +194,17 @@ export function inspectorTabs(tab) {
     .join("");
 }
 
-export function renderInspector(item, tab, snapshot) {
+export function inspectorEmptyCopy(page) {
+  if (page === "approvals") return "选择审批单后在此查看详情、历史、变更与文件。";
+  if (page === "overview") return "选择概览中的待处理事项后，在此查看详情、历史、变更与文件。";
+  if (page === "chat" || page === "dm") return "选择消息或关联任务后，在此查看详情、历史、变更与文件。";
+  if (page === "agents") return "选择节点后，在此查看详情、历史、变更与文件。";
+  return "选择当前页记录后，在此查看详情、历史、变更与文件。";
+}
+
+export function renderInspector(item, tab, snapshot, emptyCopy = inspectorEmptyCopy("approvals")) {
   const tabs = `<div class="tabs">${inspectorTabs(tab)}</div>`;
-  if (!item) return `${tabs}<p class="v-muted">选择审批单后在此查看详情、历史、变更与文件。</p>`;
+  if (!item) return `${tabs}<p class="v-muted">${e(emptyCopy)}</p>`;
   if (tab === 1) {
     const history = item.entry?.approvalFlow?.history ?? [];
     return `${tabs}${
