@@ -5,6 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { jenkinsBuildResults } from "../../../packages/contract/src/console-p1.mjs";
 import { expiredBuild, rejectUnverifiedSource } from "./jenkins-source.mjs";
+import { createJenkinsTrigger } from "./jenkins-trigger.mjs";
+import { parseJenkinsConsoleQuery, readJenkinsConsole } from "./jenkins-console.mjs";
 import { createJenkinsWorkspaceRead } from "./jenkins-workspace-read.mjs";
 import { verificationTarget } from "./github-verification.mjs";
 import {
@@ -105,8 +107,11 @@ export function createCiVerificationService({
   mutate,
   newTask,
   audit,
+  fetchImpl = globalThis.fetch,
+  env = process.env,
 }) {
   const readJenkinsWorkspaceImpl = createJenkinsWorkspaceRead(clock, assertCurrentConnection);
+  const jenkinsTrigger = createJenkinsTrigger({ fetchImpl, env, clock });
 
   function registerBuild(state, config, identity, time, buildNumber, read) {
     const source = read.source;
@@ -288,9 +293,11 @@ export function createCiVerificationService({
       object(body);
       if (
         Object.keys(body).some(
-          (key) => !["sourceId", "buildNumber", "requestId"].includes(key),
+          (key) => !["sourceId", "buildNumber", "requestId", "jobName"].includes(key),
         )
       )
+        invalid();
+      if (body.jobName !== undefined && (typeof body.jobName !== "string" || !body.jobName.trim()))
         invalid();
       if (body.requestId !== undefined) {
         const receipt = await replayRequest(
@@ -316,6 +323,24 @@ export function createCiVerificationService({
           );
         current.validateImport(body);
         if (body.requestId !== undefined) return replayKey(body, config);
+      }
+      const connection = await jenkinsWorkspaceConnection();
+      if (body.jobName && body.jobName !== connection.jobName) {
+        const catalog = await readJenkinsWorkspaceImpl(
+          connection,
+          "jenkinsJobsRead",
+          {},
+        );
+        if (!["ready", "partial"].includes(catalog.state))
+          fail(
+            catalog.state === "forbidden" ? 403 : 422,
+            catalog.state === "forbidden" ? "FORBIDDEN" : "SOURCE_UNAVAILABLE",
+            catalog.state === "forbidden"
+              ? "无权读取 Jenkins 作业目录，不能导入该作业。"
+              : "尚未取得 Jenkins 作业目录，不能导入该作业。",
+          );
+        if (!(catalog.items ?? []).some((item) => item.jobName === body.jobName))
+          fail(400, "INVALID_REQUEST", "目标作业不在已验证的 Jenkins 目录中。");
       }
       let read;
       try {
@@ -367,6 +392,33 @@ export function createCiVerificationService({
           boundReplayKey(config),
         ),
       );
+    },
+
+    parseJenkinsConsoleQuery,
+    async readJenkinsConsole(query) {
+      const connection = await jenkinsWorkspaceConnection();
+      const catalog = query.job
+        ? await readJenkinsWorkspaceImpl(connection, "jenkinsJobsRead", {})
+        : null;
+      return readJenkinsConsole({
+        connection,
+        catalog,
+        query,
+        fetchImpl,
+        clock,
+      });
+    },
+
+    async triggerJenkinsBuild(body, snapshot) {
+      const { jenkins } = await integrations();
+      const connection = await jenkinsWorkspaceConnection();
+      const catalog = await readJenkinsWorkspaceImpl(connection, "jenkinsJobsRead", {});
+      return jenkinsTrigger.trigger({
+        body,
+        snapshot,
+        catalog,
+        config: jenkins.triggerConfig(),
+      });
     },
 
     async verifyResult(id, body, actor) {

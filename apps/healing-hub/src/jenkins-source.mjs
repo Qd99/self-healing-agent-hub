@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { jenkinsBuildResults, maxJenkinsStages } from "../../../packages/contract/src/console-p1.mjs";
 import { validateExisting } from "../../../packages/contract/src/validate.mjs";
-import { isJenkinsPublicOrigin } from "../../../packages/contract/src/jenkins-workspace.mjs";
+import { isJenkinsJobName, isJenkinsPublicOrigin } from "../../../packages/contract/src/jenkins-workspace.mjs";
 import { HealingError } from "./console-store.mjs";
 import { createJsonReader, upstreamError } from "./bounded-json.mjs";
 import { readSecret } from "./secrets.mjs";
@@ -159,13 +159,13 @@ export function createJenkinsSource(
   const readerFor = (headers, budget = timeoutMs, classifyHttpStatus = false) => createJsonReader({
     fetchImpl, origin: new URL(jobUrl).origin, headers, timeoutMs: budget, classifyHttpStatus,
   });
-  async function readJobBuild(reader, field) {
+  async function readJobBuild(reader, field, targetUrl = jobUrl) {
     const tree = encodeURIComponent(
       field === "lastStableBuild"
         ? "lastStableBuild[number,building,result,timestamp,duration]"
         : "lastCompletedBuild[number,building,result]",
     );
-    const { data } = await reader.get(`${jobUrl}api/json?tree=${tree}`);
+    const { data } = await reader.get(`${targetUrl}api/json?tree=${tree}`);
     const build = data?.[field];
     if (build === null) return null;
     if (build?.building !== false || !Number.isSafeInteger(build.number) ||
@@ -173,21 +173,52 @@ export function createJenkinsSource(
       throw upstreamError();
     return build;
   }
-  function buildHeaders({ sourceId, buildNumber }) {
+  function buildHeaders({ sourceId, buildNumber, jobName: requestedJob }) {
     if (!config || sourceId !== config.sourceId)
       throw new HealingError(422, "SOURCE_UNAVAILABLE", "Jenkins 来源未配置或不匹配。");
     if (!Number.isSafeInteger(buildNumber) || buildNumber < 1)
       throw new HealingError(400, "INVALID_REQUEST", "构建编号必须为正整数。");
+    if (requestedJob !== undefined && requestedJob !== jobName && !isJenkinsJobName(requestedJob))
+      throw new HealingError(400, "INVALID_REQUEST", "作业名无效。");
     const headers = requestHeaders();
     if (!headers)
       throw new HealingError(422, "SOURCE_UNAVAILABLE", "Jenkins 读取凭据未配置。");
     return headers;
+  }
+  function resolveImportTarget(body) {
+    const requested = body.jobName;
+    if (requested === undefined || requested === jobName)
+      return { jobUrl, jobName, eventIdForBuild };
+    const segments = requested.split("/");
+    return {
+      jobUrl: jenkinsJobUrl(config.baseUrl, segments),
+      jobName: requested,
+      eventIdForBuild: (buildNumber) =>
+        createHash("sha256")
+          .update(
+            JSON.stringify({
+              baseUrl: config.baseUrl,
+              jobSegments: segments,
+              generation: config.generation,
+              buildNumber,
+            }),
+          )
+          .digest("hex"),
+    };
   }
   return {
     sourceFingerprint,
     scmScope,
     validateImport(body) {
       buildHeaders(body);
+    },
+    triggerConfig() {
+      if (!config) return null;
+      return {
+        baseUrl: config.baseUrl,
+        usernameEnv: config.usernameEnv,
+        tokenEnv: config.tokenEnv,
+      };
     },
     workspaceConnection(project) {
       const binding = { projectId: project.id, sourceFingerprint };
@@ -207,6 +238,12 @@ export function createJenkinsSource(
         capacityApproved: config.runtimeProjection === "capacity",
         scmScope,
         openReader: () => readerFor(headers, 5000, true),
+        authorizedFetch: (url, options = {}) =>
+          fetchImpl(url, {
+            ...options,
+            headers: { ...headers, ...(options.headers || {}) },
+            redirect: "error",
+          }),
         verifiedScm(build, number) {
           try {
             const commitSha = verifiedGitCommit(build, config, number);
@@ -251,7 +288,8 @@ export function createJenkinsSource(
     async readBuild(body) {
       const headers = buildHeaders(body);
       const { buildNumber } = body;
-      const buildUrl = `${jobUrl}${buildNumber}/`;
+      const target = resolveImportTarget(body);
+      const buildUrl = `${target.jobUrl}${buildNumber}/`;
       const reader = readerFor(headers);
       try {
         const { data: b } = await reader.get(buildUrl + "api/json");
@@ -280,9 +318,9 @@ export function createJenkinsSource(
           source: {
             kind: "jenkins",
             sourceId: config.sourceId,
-            eventId: eventIdForBuild(buildNumber),
+            eventId: target.eventIdForBuild(buildNumber),
             generation: config.generation,
-            jobName,
+            jobName: target.jobName,
             buildNumber,
             buildUrl,
             repo: config.repo,
@@ -297,7 +335,7 @@ export function createJenkinsSource(
         if (expiredBuild(completedAtMs, observedAt.getTime()))
           return { ...read, completedAtMs, recoveredBy: null, expiredAtRead: true };
         // Jenkins lastSuccessfulBuild also accepts UNSTABLE.
-        const last = await readJobBuild(reader, "lastStableBuild");
+        const last = await readJobBuild(reader, "lastStableBuild", target.jobUrl);
         if (last && (last.result !== "SUCCESS" || last.number === buildNumber))
           throw upstreamError();
         if (last) completionTime(last, new Date(clock()).getTime());
