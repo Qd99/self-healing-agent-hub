@@ -6,11 +6,14 @@ export function renderMetricsPage(snapshot, resources, ui = {}) {
   const model = metricsPageModel(snapshot, resources);
   const writable = can(snapshot, "updateMonitoring");
   const m = model.monitoring;
+  const connected = resources.metrics?.state === "ready" || ui.check?.status === "ready";
+  const monitorValue = !model.configured ? "未配置" : connected ? "已连通" : "已配置";
+  const monitorHint = !model.configured ? "尚未配置" : connected ? "连接检查已通过" : "待校验 / 尚未连通";
   const series =
     resources.metrics?.state === "error"
       ? `<div class="muse-banner is-error" role="alert">${e(resources.metrics.error)} <button class="muse-btn" data-action="refresh">重试</button></div>`
       : resources.metrics?.state === "unconfigured" || !model.configured
-        ? `<div class="muse-empty"><strong>未接入数据源（含配置入口）</strong><p>Grafana / Prometheus 尚未配置或返回未配置。请使用顶栏监控配置。</p></div>`
+        ? `<div class="muse-empty"><strong>未接入数据源（含配置入口）</strong><p>${model.configured ? "监控已配置，连接尚未校验或尚未连通。" : "Grafana / Prometheus 尚未配置。"}请使用顶栏监控配置。</p></div>`
         : !model.series?.points?.length
           ? `<div class="muse-empty"><strong>已接入但当前窗口 0 数据（零基线）</strong><p>连接已响应，当前窗口没有采样点，不绘制假曲线。</p></div><div class="p3-zero">零基线</div>`
           : `<p class="p3-note">已读取 ${e(model.series.points.length)} 个采样点 · ${e(model.series.metric)} · ${e(model.series.unit || "")}</p>`;
@@ -25,7 +28,7 @@ export function renderMetricsPage(snapshot, resources, ui = {}) {
       <div class="p3-acts"><button class="muse-btn" data-action="metrics-config-toggle">监控配置</button></div></header>
     ${ui.conflict ? `<div class="muse-banner is-error p3-conflict" role="alert">${e(ui.conflict)} <button class="muse-btn" data-action="refresh">一键刷新</button></div>` : ""}
     <div class="p3-kpis">
-      <div class="p3-kpi"><span>监控</span><b>${model.configured ? "已配置" : "未配置"}</b><small>未必已连通</small></div>
+      <div class="p3-kpi"><span>监控</span><b>${e(monitorValue)}</b><small>${e(monitorHint)}</small></div>
       <div class="p3-kpi"><span>AI 成本</span><b>${model.aiEmpty ? "$0.00" : `$${e(Number(model.ai.costTotal).toFixed(2))}`}</b><small>${model.aiEmpty ? "暂无模型调用遥测" : "真实用量"}</small></div>
       <div class="p3-kpi"><span>配置版本</span><b>${e(model.revision)}</b><small>expectedConfigRevision</small></div>
       <div class="p3-kpi"><span>面板目录</span><b>${e(resources.panels?.value?.items?.length ?? 0)}</b><small>Grafana</small></div>

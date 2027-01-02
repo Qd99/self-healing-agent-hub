@@ -259,6 +259,8 @@ test("metrics AI zero baseline hides prototype cost and monitoring 409 offers re
   assert.match(root.innerHTML, /暂无模型调用遥测/);
   assert.match(root.innerHTML, /\$0\.00/);
   assert.doesNotMatch(root.innerHTML, /\$11\.37/);
+  assert.doesNotMatch(root.innerHTML, /未必已连通/);
+  assert.match(root.innerHTML, /未配置|待校验 \/ 尚未连通|已连通/);
   await root.fire("click", action("metrics-config-toggle"));
   await root.fire("submit", {
     id: "v20-monitoring-form",
@@ -328,6 +330,8 @@ test("engine simulator fallback, 409 refresh, and no fake autoloop breaker", asy
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.match(root.innerHTML, /未命中任何规则（fallback 默认策略）|暂无路由规则/);
   assert.doesNotMatch(root.innerHTML, /autoloop 熔断/);
+  assert.doesNotMatch(root.innerHTML, /审批。。/);
+  assert.match(root.innerHTML, /class="p3-check"/);
   assert.match(root.innerHTML, /未接入真实/);
   await root.fire("submit", {
     id: "v20-rule-sim",

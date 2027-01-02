@@ -42,10 +42,10 @@ export function renderEnginePage(snapshot, resources, ui = {}) {
     </section>
     <section class="p3-panel">
       <h2>T0–T4 信任阶梯</h2>
-      <p class="p3-note">${e(model.trust?.note || "未启用自动放行策略")}。T3/T4 始终人工审批。</p>
+      <p class="p3-note">${e((model.trust?.note || "未启用自动放行策略").replace(/[。．.]+$/, ""))}。T3/T4 始终人工审批。</p>
       <form id="v20-trust-form" class="p3-form">
         <input type="hidden" name="configRevision" value="${e(model.trust?.configRevision ?? 0)}">
-        <label><input type="checkbox" name="enabled" ${model.trust?.enabled ? "checked" : ""} ${disabled}> 启用自动放行（仍 fail-closed）</label>
+        <label class="p3-check"><input type="checkbox" name="enabled" ${model.trust?.enabled ? "checked" : ""} ${disabled}> <span>启用自动放行（仍 fail-closed）</span></label>
         <button class="muse-btn primary" type="submit" ${disabled}>保存信任阶梯</button>
       </form>
     </section>
