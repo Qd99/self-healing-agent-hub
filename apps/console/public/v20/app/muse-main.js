@@ -64,6 +64,7 @@ export function mountMuse({
   api = createV20Client(),
   storage,
   now,
+  fetch: fetchImpl,
 } = {}) {
   const doc = root.ownerDocument;
   const demo = isDemoMode(host.location?.search ?? "");
@@ -109,6 +110,7 @@ export function mountMuse({
   };
 
   const stream = createEventStream({
+    ...(fetchImpl ? { fetchImpl } : {}),
     onStatus(next) {
       sse = next;
       const bar = root.querySelector("[data-sse-status]");
@@ -351,12 +353,13 @@ export function mountMuse({
 
   async function submitApproval() {
     if (!modal || busy || !sessionState.snapshot) return;
+    busy = true;
     const item = modal.item;
     if (modal.decision === "reject" && !String(modal.comment || "").trim()) {
       modal.error = "拒绝必须填写理由。";
+      busy = false;
       return render();
     }
-    busy = true;
     render();
     try {
       if (item.kind === "protected-path") {
@@ -402,6 +405,7 @@ export function mountMuse({
     const actionEl = event.target.closest?.("[data-action]");
     if (!actionEl) return;
     const name = actionEl.dataset.action;
+    if (actionEl.disabled) return;
     if (name === "refresh" || name === "approval-refresh") {
       approvalUi.conflict = null;
       return session.refresh();
