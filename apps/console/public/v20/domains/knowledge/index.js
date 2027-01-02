@@ -2,6 +2,9 @@ import { e, empty, formatTime } from "../../shared/view.js";
 import { listTable, panel, properties, sourceContent, text } from "../../shared/workspace.js";
 import { evaluationDetail } from "./views.js";
 export { renderKnowledge } from "./views.js";
+export { loadKnowledge, saveKnowledgeDoc } from "./controller.js";
+export { renderKnowledgeMusePage } from "./muse-views.js";
+export { filterDocs } from "./model.js";
 
 const categories = { fact: "事实", decision: "决策", pattern: "模式", pitfall: "常见问题", suggestion: "建议" };
 const statuses = { candidate: "候选", approved: "已审核", stale: "已失效", rejected: "已拒绝" };

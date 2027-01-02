@@ -152,11 +152,11 @@ test("losing a session clears the dialog without discarding the task deep link",
 test("all entry modules and styles are real same-origin assets under the proxy prefix", async (t) => {
   const publicDir = fileURLToPath(new URL("../public/", import.meta.url));
   const hub = await createV20Hub(t, { publicDir });
-  const entry = await hub.request("/v20/");
+  const entry = await hub.request("/");
   assert.equal(entry.status, 200);
   const html = await entry.text();
   const origin = "https://site.invalid";
-  const externalBase = new URL("/healing/v20/", origin);
+  const externalBase = new URL("/healing/", origin);
   const pending = [...html.matchAll(/(?:src|href)="(\.\/[^"]+)"/g)].map(
     (m) => new URL(m[1], externalBase),
   );

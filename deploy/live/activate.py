@@ -108,7 +108,8 @@ def unpack(bundle, release, target):
             files[name] = hashlib.sha256(body).digest()
         require(len(payload) >= archive.offset + 1024 and not any(payload[archive.offset:]),
                 "archive-trailer")
-    require(EXAMPLES.union({ENTRY, PUBLIC + "/index.html", PUBLIC + "/app.js"}) <= files.keys()
+    require(EXAMPLES.union({ENTRY, PUBLIC + "/index.html"}) <= files.keys()
+            and (PUBLIC + "/app.js" in files or PUBLIC + "/v20/app/muse-main.js" in files)
             and all(any(name.startswith(prefix + "/") for name in files) for prefix in TREES),
             "incomplete-runtime")
     return files
@@ -278,10 +279,12 @@ def request(port, path, mime, token="", probe="", expected=200):
 def health(root, port, token, probe=""):
     public = root / PUBLIC
     html = request(port, "/", "text/html", probe=probe)
+    muse = b'src="./v20/app/muse-main.js"' in html
+    script_name = "v20/app/muse-main.js" if muse else "app.js"
     require(html == read(public / "index.html", CAPACITY["runtime_bytes"]) and b'name="console-default-mode" content="live"' in html
-            and b'src="./app.js"' in html, "entry-html")
-    script = request(port, "/app.js", "text/javascript", probe=probe)
-    require(script == read(public / "app.js", CAPACITY["runtime_bytes"]), "entry-script")
+            and (muse or b'src="./app.js"' in html), "entry-html")
+    script = request(port, "/" + script_name, "text/javascript", probe=probe)
+    require(script == read(public / script_name, CAPACITY["runtime_bytes"]), "entry-script")
     request(port, API, "application/json", probe=probe, expected=401)
     snap = json.loads(request(port, API, "application/json", token, probe))
     require(snap["auth"]["required"] is True and snap["mode"] == "live" and snap["apiVersion"] == 1
@@ -335,7 +338,8 @@ if (forbidden) process.exitCode = 1;
 
 
 def preflight(root, data, runtime):
-    for entry in (ENTRY, PUBLIC + "/app.js"):
+    script_entry = PUBLIC + ("/v20/app/muse-main.js" if b"muse-main.js" in (root / PUBLIC / "index.html").read_bytes() else "/app.js")
+    for entry in (ENTRY, script_entry):
         check = subprocess.run([runtime.node, "--check", "--input-type=module"],
                                input=read(root / entry, CAPACITY["runtime_bytes"]), cwd=root, env={}, timeout=8,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -348,7 +352,7 @@ def preflight(root, data, runtime):
         if (folder / STATE).exists() and not marker.exists():
             marker.touch(mode=0o600, exist_ok=False)
     before = inventory(data)
-    paths = ["/", "/app.js", API]
+    paths = ["/", "/app.js", "/v20/app/muse-main.js", API]
     if (data / "issue-drafts" / STATE).exists():
         paths.append("/api/healing/workbench/issue-draft?number=1")
     if runtime.options.get("HUB_ADVANCED_ENABLED") == "1":

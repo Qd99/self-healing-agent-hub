@@ -105,6 +105,10 @@ function record(row, taskHref, expanded) {
   </details>`;
 }
 
+export { loadDelivery, mutateDelivery } from "./controller.js";
+export { renderDeliveryPage, renderDeliveryConfirm } from "./views.js";
+export { confirmCopy, deliveryWriteAllowed } from "./model.js";
+
 export function renderDelivery(snapshot, { taskHref, deliveryQuery = "", deliveryStatus = "all", expanded, deliveryCanvas }) {
   const { total, rows } = deliveryList(snapshot, { deliveryQuery, deliveryStatus });
   const records = rows.length

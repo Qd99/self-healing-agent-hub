@@ -56,7 +56,11 @@ export function createV20Client({ transport = createApiClient, fetch } = {}) {
           path.startsWith("/api/healing/budget/") ||
           path.startsWith("/api/healing/engine/") ||
           path.startsWith("/api/healing/metrics/") ||
-          path.startsWith("/api/healing/alerts/"))
+          path.startsWith("/api/healing/alerts/") ||
+          path.startsWith("/api/healing/evals") ||
+          path.startsWith("/api/healing/deploy/") ||
+          path.startsWith("/api/healing/knowledge/") ||
+          path.startsWith("/api/healing/topology/"))
       )
         return;
       const id = Object.keys(operations).find(

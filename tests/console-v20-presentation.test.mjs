@@ -6,27 +6,18 @@ const assets = new URL("../apps/console/public/", import.meta.url);
 const read = (path) => readFile(new URL(path, assets), "utf8");
 
 test("V20 entry retains the original application, controls and live default", async () => {
-  const [legacy, preview] = await Promise.all([
+  const [canonical, preview] = await Promise.all([
     read("index.html"),
     read("console-v20.html"),
   ]);
+  assert.match(canonical, /name="console-default-mode" content="live"/);
+  assert.match(canonical, /src="\.\/v20\/app\/muse-main\.js"/);
+  assert.doesNotMatch(canonical, /src="\.\/app\.js"/);
   assert.match(preview, /data-console-ui="v20"/);
   assert.match(preview, /name="console-default-mode" content="live"/);
   assert.match(
     preview,
     /href="\.\/v20-compatible\.css" \/>\s*<script src="\.\/app\.js" type="module"/,
-  );
-  assert.doesNotMatch(legacy, /data-console-ui|v20-compatible\.css/);
-  assert.equal(
-    preview
-      .replace(' data-console-ui="v20"', "")
-      .replace("heal — V20 兼容预览", "heal — 自愈工作台")
-      .replace(
-        '    <link rel="stylesheet" href="./v20-compatible.css" />\n',
-        "",
-      ),
-    legacy,
-    "Both entries must share the same scripts, controls, and dialog IDs",
   );
 });
 

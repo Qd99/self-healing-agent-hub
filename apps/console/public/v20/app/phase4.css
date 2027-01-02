@@ -1,0 +1,29 @@
+.p4-page { min-width: 0; max-width: 100%; }
+.p4-envs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.p4-env {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.p4-env.is-prod {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+.p4-risk { float: right; font-size: 11px; color: var(--mut); }
+.p4-env.is-prod .p4-risk { color: var(--red); font-weight: 700; }
+.p4-confirm.is-prod { border: 2px solid var(--red); }
+.p4-confirm.is-safe { border: 1px solid var(--line); }
+.p4-topo { width: 100%; max-width: 100%; overflow: hidden; }
+.p4-topo svg { width: 100%; height: auto; display: block; }
+.p4-markdown { overflow-wrap: anywhere; }
+.p4-markdown pre { overflow: auto; max-width: 100%; }
+@media (max-width: 900px) {
+  .p4-envs { grid-template-columns: 1fr; }
+}

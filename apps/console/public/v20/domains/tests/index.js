@@ -12,3 +12,6 @@ export function renderGovernanceEntry(state, currentWorkbench) {
       !nonblank(s.project?.id) || !nonblank(s.project?.repo) || !governanceAvailable(s)) return "";
   return '<a href="./v20/#tests?record=unattended">无人值守测试（只读）</a>';
 }
+export { testsTab, evalEmpty } from "./model.js";
+export { loadTests, triggerEval } from "./controller.js";
+export { renderTestsPage } from "./views.js";
