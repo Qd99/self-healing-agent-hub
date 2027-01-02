@@ -462,6 +462,9 @@ export function createConsoleServer({
           "Cache-Control": "no-store",
           Connection: "keep-alive",
         });
+        // Empty event logs otherwise leave clients waiting for the first byte.
+        response.flushHeaders?.();
+        response.write(": connected\n\n");
         streams.add(response);
         const send = (event) => {
           if (response.writableEnded || response.destroyed) return;

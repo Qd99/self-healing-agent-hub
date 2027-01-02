@@ -1,0 +1,92 @@
+/* Final Muse tokens: 27 light / 26 dark, extracted after all prototype overrides. */
+:root {
+  color-scheme: light;
+  --sidebar: #f7f7f8;
+  --bg: #f7f7f8;
+  --panel: #ffffff;
+  --panel2: #fbfbfc;
+  --panel3: #eeeeF0;
+  --line: #e9e9ec;
+  --line2: #dbdbe0;
+  --ink: #1c1d21;
+  --mut: #5c5e66;
+  --dim: #9a9ba3;
+  --acc: #5457d6;
+  --acc-ink: #ffffff;
+  --acc-soft: #e9eaf8;
+  --vio: #7c5cd6;
+  --amber: #b45309;
+  --amber-soft: #fdf0dc;
+  --red: #d92d20;
+  --red-soft: #fef0ef;
+  --green: #12805c;
+  --green-soft: #e6f4ee;
+  --blue: #2e6be6;
+  --blue-soft: #e8effd;
+  --chip: #f0f0f2;
+  --msg: #f7f7f8;
+  --msg-me: #e9eaf8;
+  --shadow: 0 12px 32px rgba(26, 29, 38, 0.14);
+  --radius: 14px;
+  --side-w: 232px;
+  --font:
+    -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC",
+    "Noto Sans CJK SC", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  /* Keep legacy V20 variables so reused domain views still paint. */
+  --v-bg: var(--bg);
+  --v-nav: var(--sidebar);
+  --v-paper: var(--panel);
+  --v-canvas: var(--panel2);
+  --v-soft: var(--panel3);
+  --v-line: var(--line);
+  --v-ink: var(--ink);
+  --v-muted: var(--mut);
+  --v-faint: var(--dim);
+  --v-hover: var(--panel3);
+  --v-select: var(--acc-soft);
+  --v-accent: var(--acc);
+  --v-chart-ink: var(--blue);
+  --v-active: var(--acc);
+  --v-green: var(--green);
+  --v-red: var(--red);
+  --v-amber: var(--amber);
+  --v-blue: var(--blue);
+  --v-code: var(--panel2);
+  --v-shadow: var(--shadow);
+  --v-scrim: #17202b33;
+  --v-button: var(--ink);
+  --v-button-ink: var(--panel);
+  --v-font: var(--font);
+  --v-mono: var(--mono);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sidebar: #14161a;
+  --bg: #14161a;
+  --panel: #191c21;
+  --panel2: #1e2229;
+  --panel3: #262b34;
+  --line: #262b34;
+  --line2: #333a47;
+  --ink: #eceef2;
+  --mut: #a9aeb8;
+  --dim: #767e8f;
+  --acc: #9296f2;
+  --acc-ink: #14152e;
+  --acc-soft: #26284d;
+  --vio: #b39df0;
+  --amber: #f0b35e;
+  --amber-soft: #3a2c14;
+  --red: #fb8a80;
+  --red-soft: #3d1d1a;
+  --green: #4cc38a;
+  --green-soft: #14301f;
+  --blue: #7aa7f5;
+  --blue-soft: #1a2c4d;
+  --chip: #22262f;
+  --msg: #1e2229;
+  --msg-me: #26284d;
+  --shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
+  --v-scrim: #0006;
+}
