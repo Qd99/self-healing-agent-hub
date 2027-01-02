@@ -2,6 +2,23 @@ import { e, formatTime } from "../../shared/view.js";
 import { choices, field, listTable, notConnected, panel, properties, sourceContent, submit, text } from "../../shared/workspace.js";
 import { renderReviewEvidence } from "./review-evidence.js";
 export { assessReviews, renderCoverage, renderReviewEvidence, reviewBinding } from "./review-evidence.js";
+export {
+  collectApprovals,
+  filterApprovals,
+  pendingApprovals,
+  approvalKpis,
+  slaView,
+  latestHandler,
+  SLA_UNCONFIGURED,
+  CONFLICT_MESSAGE,
+} from "./model.js";
+export { approvalWriteState, decisionBody, pendingCount } from "./controller.js";
+export {
+  renderApprovalsPage,
+  renderApprovalModal,
+  renderInspector,
+  renderCandidateEvidence,
+} from "./views.js";
 
 const when = (at) => e(formatTime(at));
 export const requirementRecord = ({

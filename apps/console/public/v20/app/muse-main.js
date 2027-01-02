@@ -1,0 +1,597 @@
+import { createV20Client } from "../api/client.js";
+import { createEventStream } from "../api/sse.js";
+import { createSessionController } from "../session/controller.js";
+import { e, icon, renderSession } from "../shared/view.js";
+import { can, readonlyReason } from "../shared/can.js";
+import {
+  collectApprovals,
+  decisionBody,
+  latestHandler,
+  pendingCount,
+  renderApprovalModal,
+  renderApprovalsPage,
+  renderInspector,
+} from "../domains/approvals/index.js";
+import {
+  overviewModel,
+  renderOverview,
+  renderTasks,
+  taskListModel,
+} from "../domains/tasks/index.js";
+import { renderRequirements } from "../domains/approvals/index.js";
+import { renderMonitor } from "../domains/observability/index.js";
+import { renderSettings } from "../domains/operations/index.js";
+import { renderConnectionSources } from "../domains/settings/index.js";
+import {
+  isMuseLegacyHash,
+  museGroups,
+  museHref,
+  museRegistry,
+  parseMuseRoute,
+} from "./muse-routes.js";
+
+const TAB_KEY = "heal-muse-tabs";
+const THEME_KEY = "heal-muse-theme";
+const SIDE_KEY = "heal-muse-sidebar";
+const WIDTH_KEY = "heal-muse-side-w";
+
+export function isDemoMode(search = globalThis.location?.search ?? "") {
+  return new URLSearchParams(search).get("demo") === "1";
+}
+
+function readPref(host, key, fallback = null) {
+  try {
+    return host.localStorage?.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writePref(host, key, value) {
+  try {
+    host.localStorage?.setItem(key, value);
+  } catch {
+    /* Optional. */
+  }
+}
+
+function skeleton(title, detail) {
+  return `<section class="muse-skel"><h1>${e(title)}</h1><p>${e(detail)}</p></section>`;
+}
+
+export function mountMuse({
+  root,
+  host = globalThis.window,
+  api = createV20Client(),
+  storage,
+  now,
+} = {}) {
+  const doc = root.ownerDocument;
+  const demo = isDemoMode(host.location?.search ?? "");
+  let route = parseMuseRoute(host.location.hash);
+  let sessionState = { status: "loading", snapshot: null, error: null };
+  let theme =
+    readPref(host, THEME_KEY) ||
+    (host.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  if (!["light", "dark"].includes(theme)) theme = "light";
+  let collapsed = readPref(host, SIDE_KEY) === "collapsed";
+  let sideWidth = Number(readPref(host, WIDTH_KEY, "232")) || 232;
+  let tabs = [];
+  try {
+    tabs = JSON.parse(readPref(host, TAB_KEY, "[]"));
+  } catch {
+    tabs = [];
+  }
+  if (!Array.isArray(tabs) || !tabs.length) tabs = [{ page: "overview" }];
+  let closedTabs = [];
+  let paletteOpen = false;
+  let paletteQuery = "";
+  let configOpen = Boolean(route.openConfig);
+  let inspectorTab = 0;
+  let inspectorOpen = true;
+  let navOpen = false;
+  let approvalUi = {
+    status: "待处理",
+    query: "",
+    sla: "全部",
+    selectedId: route.approvalId,
+    conflict: null,
+  };
+  let modal = null;
+  let busy = false;
+  let sse = { status: "connecting", attempt: 0, lastEventAt: 0 };
+  let streamStarted = false;
+  let disposed = false;
+
+  const persistTabs = () => writePref(host, TAB_KEY, JSON.stringify(tabs));
+  const openTab = (page) => {
+    if (!tabs.some((tab) => tab.page === page)) tabs.push({ page });
+    persistTabs();
+  };
+
+  const stream = createEventStream({
+    onStatus(next) {
+      sse = next;
+      const bar = root.querySelector("[data-sse-status]");
+      if (bar) paintStatus(bar);
+    },
+  });
+  const session = createSessionController({
+    api,
+    storage,
+    now,
+    onChange(next) {
+      sessionState = next;
+      if (next.snapshot && !streamStarted) {
+        streamStarted = true;
+        stream.start();
+      } else if (!next.snapshot && streamStarted) {
+        streamStarted = false;
+        stream.stop();
+      }
+      render();
+    },
+  });
+
+  function paintStatus(bar) {
+    const snap = sessionState.snapshot;
+    const connected = sse.status === "connected";
+    bar.className = `muse-status ${connected ? "is-live" : "is-down"}`;
+    const link = connected
+      ? "已连接"
+      : sse.status === "reconnecting" || sse.attempt
+        ? `已断开 / 重连中（第 ${sse.attempt} 次）`
+        : "已断开";
+    const last = sessionState.loadedAt
+      ? new Date(sessionState.loadedAt).toLocaleString("zh-CN", { hour12: false })
+      : "尚无快照";
+    const online = (snap?.engines ?? []).filter((engine) => engine.implemented).length;
+    const storage = snap?.storage
+      ? `${snap.storage.status}${snap.storage.bytes != null ? ` · ${snap.storage.bytes} B` : ""}`
+      : "存储未知";
+    bar.innerHTML = `<span data-sse-status><i class="dot" aria-hidden="true"></i> ${e(link)}</span><span>最后快照 ${e(last)}</span><span>在线引擎 ${e(online)}</span><span>${e(storage)}${snap?.storage?.status === "read-only" ? " · 只读" : ""}</span><span>今日成本 未提供</span><span>${demo ? "demo" : "live"} · ${e(snap?.project?.id || "未登录")}</span>`;
+  }
+
+  function pageContent(snapshot) {
+    const canAct = (action) => can(snapshot, action === "approvalDecide" ? "approve" : action);
+    switch (route.page) {
+      case "overview":
+        return renderOverview(overviewModel(snapshot), {
+          taskHref: (id) => museHref({ page: "tasks", taskId: id }),
+          can: canAct,
+        });
+      case "tasks":
+        return renderTasks(
+          taskListModel(snapshot, { query: "", page: 1, scope: route.scope }),
+          {
+            taskHref: (id) => museHref({ page: "tasks", taskId: id }),
+            can: canAct,
+            selected: new Map(),
+          },
+        );
+      case "requirements":
+        return renderRequirements(
+          { items: { state: "unconfigured" } },
+          { mode: "issues", state: "open", page: 1 },
+          snapshot,
+          (id) => museHref({ page: "tasks", taskId: id }),
+          sessionState.status === "ready",
+        );
+      case "approvals":
+        return renderApprovalsPage(snapshot, approvalUi, sessionState);
+      case "metrics":
+        return renderMonitor(
+          { metrics: { state: "unconfigured" }, alerts: { state: "unconfigured" } },
+          { metric: "cpu", range: "1h" },
+          snapshot.monitoring?.namespaces,
+        );
+      case "engine":
+        return renderSettings(snapshot, {}, { can: canAct, draft: {}, monitoringCheck: null });
+      case "chat":
+        return skeleton("群聊", "暂无协作房间。Phase 1 仅保留路由骨架，不模拟消息。");
+      case "dm":
+        return skeleton("私聊", "暂无私聊会话。真实空态，不填充演示对话。");
+      case "agents":
+        return skeleton("Agents", "尚未读取到已配对节点。当前不伪造在线百分比。");
+      default:
+        return skeleton(
+          museRegistry[route.page]?.title || "页面",
+          "此路由已登记。Phase 1 展示真实空态骨架，不填充演示数据。",
+        );
+    }
+  }
+
+  function renderShell(content) {
+    const snapshot = sessionState.snapshot;
+    const pending = snapshot ? pendingCount(snapshot) : 0;
+    const nav = museGroups
+      .map((group) => {
+        const links = Object.entries(museRegistry)
+          .filter(([, item]) => item.group === group)
+          .map(([id, item]) => {
+            const badge =
+              id === "approvals" && pending
+                ? `<span class="cnt" id="apprCnt">${pending}</span>`
+                : "";
+            return `<a class="${route.page === id ? "sel" : ""}" href="${museHref({ page: id })}" data-route="${e(id)}">${icon(item.icon, 15)}<span>${e(item.title)}</span>${badge}</a>`;
+          })
+          .join("");
+        return `<h3>${e(group)}</h3>${links}`;
+      })
+      .join("");
+    const tabHtml = tabs
+      .map((tab) => {
+        const item = museRegistry[tab.page] || museRegistry.overview;
+        return `<button class="muse-tab ${route.page === tab.page ? "sel" : ""}" data-action="tab-switch" data-page="${e(tab.page)}">${e(item.title)}<span class="tx" data-action="tab-close" data-page="${e(tab.page)}">×</span></button>`;
+      })
+      .join("");
+    const approvalItems = snapshot ? collectApprovals(snapshot) : [];
+    if (route.page === "approvals" && !approvalUi.selectedId)
+      approvalUi.selectedId =
+        approvalItems.find((item) => item.status === "pending")?.id ||
+        approvalItems[0]?.id ||
+        null;
+    const selected =
+      route.page === "approvals"
+        ? approvalItems.find((item) => item.id === approvalUi.selectedId)
+        : null;
+    const inspector =
+      inspectorOpen && snapshot
+        ? `<aside class="muse-inspector" aria-label="检查器">${renderInspector(selected, inspectorTab, snapshot)}</aside>`
+        : "";
+    return `<div class="muse-app ${collapsed ? "is-collapsed" : ""} ${navOpen ? "nav-open" : ""}" style="--side-w:${sideWidth}px">
+      <aside class="muse-sidebar" aria-label="主导航">
+        <a class="muse-brand" href="#overview"><span class="mark">≋</span><span>heal.</span></a>
+        <div class="muse-search"><button type="button" data-action="palette-open">搜索或跳转 ⌘K</button></div>
+        <nav class="muse-nav">${nav}</nav>
+        <div class="muse-sidefoot">
+          <span class="avatar">${e((snapshot?.auth?.actor || "管").slice(0, 1))}</span>
+          <b>${e(snapshot?.auth?.actor || "未登录")}</b>
+          <button class="gear" id="sideGear" data-action="config-open" title="账号与工作空间" aria-label="打开配置">⚙</button>
+        </div>
+        <div class="muse-resize" data-resize="sidebar"></div>
+      </aside>
+      <div class="muse-main">
+        <header class="muse-topbar">
+          <button class="muse-topbtn" data-action="nav-toggle" aria-label="切换导航">☰</button>
+          <div class="muse-tabs">${tabHtml}<button class="muse-topbtn" data-action="tab-restore" title="恢复关闭的标签">＋</button></div>
+          <div class="muse-topacts">
+            <button class="muse-topbtn" data-action="refresh">刷新</button>
+            <button class="muse-topbtn" data-action="theme">${theme === "light" ? "深色" : "浅色"}</button>
+            <button class="muse-topbtn" data-action="inspector-toggle">检查器</button>
+            ${snapshot ? `<button class="muse-topbtn" data-action="logout">退出</button>` : ""}
+          </div>
+        </header>
+        <div class="muse-body ${inspector ? "" : "no-inspector"}">
+          <main class="muse-page" id="v20-main" tabindex="-1">${
+            snapshot && sessionState.storage !== "x" && readonlyReason(snapshot)
+              ? `<div class="muse-banner is-warn">${e(readonlyReason(snapshot))}</div>`
+              : ""
+          }${content}</main>
+          ${inspector}
+        </div>
+      </div>
+      <footer class="muse-status" data-sse-status></footer>
+    </div>
+    ${paletteOpen ? renderPalette() : ""}
+    ${configOpen ? renderConfig(snapshot) : ""}
+    ${modal ? renderApprovalModal(modal.item, modal, busy) : ""}`;
+  }
+
+  function renderPalette() {
+    const q = paletteQuery.trim().toLowerCase();
+    const rows = Object.entries(museRegistry)
+      .filter(([, item]) => !q || item.title.toLowerCase().includes(q) || item.group.includes(q))
+      .map(
+        ([id, item]) =>
+          `<li><button data-action="palette-go" data-page="${e(id)}">${e(item.group)} / ${e(item.title)}</button></li>`,
+      )
+      .join("");
+    return `<div class="muse-overlay" data-action="palette-close"><div class="muse-palette" role="dialog" aria-label="命令面板"><input id="muse-palette-q" value="${e(paletteQuery)}" placeholder="跳转路由或搜索"><ul>${rows}</ul></div></div>`;
+  }
+
+  function renderConfig(snapshot) {
+    return `<aside class="muse-drawer" role="dialog" aria-label="全局配置">
+      <h2>全局配置</h2>
+      <p>监控配置请到 <a href="#metrics">指标</a>，路由规则请到 <a href="#engine">引擎</a>。</p>
+      ${snapshot ? renderConnectionSources(snapshot, sessionState.status) : "<p>登录后显示连接状态。</p>"}
+      <p class="v-muted">交付写操作将在 Phase 4 对 dev / sit / prod 开放，且每次都需要二次确认。当前仅保留路由骨架。</p>
+      <div class="acts"><button class="muse-btn" data-action="config-close">关闭</button>${snapshot ? `<button class="muse-btn" data-action="logout">退出登录</button>` : ""}</div>
+    </aside>`;
+  }
+
+  function render() {
+    if (disposed) return;
+    doc.documentElement.dataset.theme = theme;
+    const snapshot = sessionState.snapshot;
+    let content = snapshot ? "" : renderSession(sessionState);
+    if (snapshot) {
+      try {
+        content = pageContent(snapshot);
+      } catch (error) {
+        content = `<div class="muse-banner is-error" role="alert">${e(error.message || "页面渲染失败")} <button class="muse-btn" data-action="refresh">重试</button></div>`;
+      }
+    }
+    const active = doc.activeElement;
+    const keepPalette = paletteOpen && active?.id === "muse-palette-q";
+    const caret = keepPalette ? active.selectionStart : null;
+    root.innerHTML = renderShell(content);
+    const bar = root.querySelector("[data-sse-status]");
+    if (bar) paintStatus(bar);
+    if (keepPalette) {
+      const input = doc.getElementById("muse-palette-q");
+      input?.focus();
+      if (caret != null) input?.setSelectionRange?.(caret, caret);
+    }
+  }
+
+  function setRoute(next, writeHash = true) {
+    route = next;
+    openTab(next.page);
+    if (next.openConfig) configOpen = true;
+    if (next.page === "approvals") {
+      const items = collectApprovals(sessionState.snapshot);
+      approvalUi.selectedId =
+        next.approvalId ||
+        approvalUi.selectedId ||
+        items.find((item) => item.status === "pending")?.id ||
+        items[0]?.id ||
+        null;
+    }
+    if (writeHash) host.location.hash = museHref(next);
+    render();
+  }
+
+  async function submitApproval() {
+    if (!modal || busy || !sessionState.snapshot) return;
+    const item = modal.item;
+    if (modal.decision === "reject" && !String(modal.comment || "").trim()) {
+      modal.error = "拒绝必须填写理由。";
+      return render();
+    }
+    busy = true;
+    render();
+    try {
+      if (item.kind === "protected-path") {
+        if (modal.step !== 2) {
+          modal.step = 2;
+          busy = false;
+          return render();
+        }
+        await api.mutateExisting("protectedPathsApprove", {
+          body: decisionBody(item, modal),
+        });
+      } else {
+        await api.mutateExisting("approvalDecide", {
+          id: item.id,
+          body: decisionBody(item, modal),
+        });
+      }
+      modal = null;
+      approvalUi.conflict = null;
+      await session.refresh();
+    } catch (error) {
+      if (error.status === 409) {
+        await session.refresh();
+        const latest = latestHandler(item, session.state().snapshot);
+        approvalUi.conflict = latest;
+        modal = null;
+      } else if (error.status === 401) {
+        modal = null;
+      } else {
+        approvalUi.conflict = null;
+        sessionState = {
+          ...sessionState,
+          error: { message: error.message || "审批提交失败，请重试。" },
+        };
+      }
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function click(event) {
+    const actionEl = event.target.closest?.("[data-action]");
+    if (!actionEl) return;
+    const name = actionEl.dataset.action;
+    if (name === "refresh" || name === "approval-refresh") {
+      approvalUi.conflict = null;
+      return session.refresh();
+    }
+    if (name === "logout") return session.logout();
+    if (name === "theme") {
+      theme = theme === "light" ? "dark" : "light";
+      writePref(host, THEME_KEY, theme);
+      return render();
+    }
+    if (name === "nav-toggle") {
+      if (host.matchMedia?.("(max-width: 900px)").matches) navOpen = !navOpen;
+      else {
+        collapsed = !collapsed;
+        writePref(host, SIDE_KEY, collapsed ? "collapsed" : "expanded");
+      }
+      return render();
+    }
+    if (name === "palette-open") {
+      paletteOpen = true;
+      return render();
+    }
+    if (name === "palette-close" && event.target.dataset.action === "palette-close") {
+      paletteOpen = false;
+      return render();
+    }
+    if (name === "palette-go") {
+      paletteOpen = false;
+      return setRoute(parseMuseRoute(museHref({ page: actionEl.dataset.page })));
+    }
+    if (name === "config-open") {
+      configOpen = true;
+      return render();
+    }
+    if (name === "config-close") {
+      configOpen = false;
+      return render();
+    }
+    if (name === "tab-switch")
+      return setRoute(parseMuseRoute(museHref({ page: actionEl.dataset.page })));
+    if (name === "tab-close") {
+      event.preventDefault();
+      event.stopPropagation();
+      const page = actionEl.dataset.page;
+      closedTabs.push({ page });
+      tabs = tabs.filter((tab) => tab.page !== page);
+      if (!tabs.length) tabs = [{ page: "overview" }];
+      persistTabs();
+      if (route.page === page)
+        return setRoute(parseMuseRoute(museHref({ page: tabs[0].page })));
+      return render();
+    }
+    if (name === "tab-restore") {
+      const last = closedTabs.pop();
+      if (last) {
+        openTab(last.page);
+        return setRoute(parseMuseRoute(museHref({ page: last.page })));
+      }
+      return;
+    }
+    if (name === "inspector-toggle") {
+      inspectorOpen = !inspectorOpen;
+      return render();
+    }
+    if (name === "inspector-tab") {
+      inspectorTab = Number(actionEl.dataset.tab) || 0;
+      return render();
+    }
+    if (name === "approval-filter") {
+      approvalUi.status = actionEl.dataset.status;
+      return render();
+    }
+    if (name === "approval-reset") {
+      approvalUi.status = "全部";
+      approvalUi.query = "";
+      approvalUi.sla = "全部";
+      return render();
+    }
+    if (name === "approval-select") {
+      approvalUi.selectedId = actionEl.dataset.id;
+      inspectorOpen = true;
+      return render();
+    }
+    if (name === "approval-ask") {
+      const item = collectApprovals(sessionState.snapshot).find(
+        (row) => row.id === actionEl.dataset.id,
+      );
+      if (!item) return;
+      modal = { item, decision: actionEl.dataset.decision, comment: "", step: 1 };
+      return render();
+    }
+    if (name === "approval-cancel-modal") {
+      if (event.target.closest?.(".muse-modal") && event.target.dataset.action !== "approval-cancel-modal")
+        return;
+      modal = null;
+      return render();
+    }
+    if (name === "approval-confirm") return submitApproval();
+  }
+
+  async function submit(event) {
+    const form = event.target;
+    if (form.id !== "v20-login-form") return;
+    event.preventDefault();
+    const input = form.elements.namedItem("token");
+    const token = input.value;
+    input.value = "";
+    form.reset();
+    await session.login(token);
+  }
+
+  function input(event) {
+    if (event.target.id === "muse-palette-q") {
+      paletteQuery = event.target.value.slice(0, 80);
+      render();
+    }
+    if (event.target.matches?.("[data-approval-comment]") && modal)
+      modal.comment = event.target.value.slice(0, 500);
+  }
+
+  function keydown(event) {
+    const meta = event.metaKey || event.ctrlKey;
+    if (meta && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      paletteOpen = !paletteOpen;
+      render();
+    }
+    if (meta && event.key.toLowerCase() === "b") {
+      event.preventDefault();
+      collapsed = !collapsed;
+      writePref(host, SIDE_KEY, collapsed ? "collapsed" : "expanded");
+      render();
+    }
+    if (event.key === "Escape") {
+      paletteOpen = false;
+      modal = null;
+      configOpen = false;
+      render();
+    }
+  }
+
+  function pointerdown(event) {
+    if (event.target.dataset?.resize !== "sidebar") return;
+    const startX = event.clientX;
+    const startW = sideWidth;
+    const move = (ev) => {
+      sideWidth = Math.min(360, Math.max(196, startW + ev.clientX - startX));
+      root.querySelector(".muse-app")?.style.setProperty("--side-w", `${sideWidth}px`);
+    };
+    const up = () => {
+      writePref(host, WIDTH_KEY, String(sideWidth));
+      host.removeEventListener("pointermove", move);
+      host.removeEventListener("pointerup", up);
+    };
+    host.addEventListener("pointermove", move);
+    host.addEventListener("pointerup", up);
+  }
+
+  const changed = () => {
+    const next = parseMuseRoute(host.location.hash);
+    if (isMuseLegacyHash(host.location.hash) || !host.location.hash) {
+      const url = museHref(next);
+      if (host.history?.replaceState) host.history.replaceState(null, "", url);
+      else host.location.hash = url;
+    }
+    setRoute(next, false);
+  };
+
+  root.addEventListener("click", click);
+  root.addEventListener("submit", submit);
+  root.addEventListener("input", input);
+  root.addEventListener("pointerdown", pointerdown);
+  host.addEventListener("keydown", keydown);
+  host.addEventListener("hashchange", changed);
+  route = parseMuseRoute(host.location.hash);
+  if (isMuseLegacyHash(host.location.hash) || !host.location.hash) changed();
+  else {
+    openTab(route.page);
+    render();
+  }
+  const ready = session.start();
+
+  return {
+    ready,
+    dispose() {
+      disposed = true;
+      stream.stop();
+      session.dispose();
+      root.removeEventListener("click", click);
+      root.removeEventListener("submit", submit);
+      root.removeEventListener("input", input);
+      root.removeEventListener("pointerdown", pointerdown);
+      host.removeEventListener("keydown", keydown);
+      host.removeEventListener("hashchange", changed);
+      root.innerHTML = "";
+    },
+  };
+}
+
+if (typeof document !== "undefined" && document.getElementById("v20-app"))
+  mountMuse({ root: document.getElementById("v20-app") });
