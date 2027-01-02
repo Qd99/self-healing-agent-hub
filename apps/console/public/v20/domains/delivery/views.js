@@ -1,4 +1,4 @@
-import { e } from "../../shared/view.js";
+import { e, formatTime } from "../../shared/view.js";
 import { deliveryWriteAllowed, DELIVERY_ACTIONS } from "./model.js";
 
 function envStatus(row, argoItems) {
@@ -44,7 +44,7 @@ export function renderDeliveryPage(snapshot, resources = {}) {
     : `<div class="p3-table-wrap"><table class="p3-table"><thead><tr><th>时间</th><th>环境</th><th>动作</th><th>版本</th><th>影响</th></tr></thead><tbody>${releases
         .map(
           (row) =>
-            `<tr><td>${e(row.at)}</td><td>${e(row.environment)}</td><td>${e(DELIVERY_ACTIONS[row.action] || row.action)}</td><td>${e(row.version || "")}</td><td>${e(row.impact || row.note || "")}</td></tr>`,
+            `<tr><td>${e(formatTime(row.at))}</td><td>${e(row.environment)}</td><td>${e(DELIVERY_ACTIONS[row.action] || row.action)}</td><td>${e(row.version || "")}</td><td>${e(row.impact || row.note || "")}</td></tr>`,
         )
         .join("")}</tbody></table></div>`;
   return `<section class="p3-page p4-page" data-page="delivery">
