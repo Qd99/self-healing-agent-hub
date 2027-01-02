@@ -1,0 +1,70 @@
+.muse-overlay {
+  position: fixed;
+  inset: 0;
+  background: #17202b33;
+  z-index: 40;
+  display: grid;
+  place-items: start center;
+  padding: 12vh 16px 16px;
+}
+.muse-palette, .muse-modal, .muse-drawer {
+  width: min(560px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.muse-palette { padding: 10px; }
+.muse-palette input {
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  padding: 0 12px;
+  background: var(--panel2);
+}
+.muse-palette ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 320px; overflow: auto; }
+.muse-palette li button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.muse-palette li button:hover, .muse-palette li button.sel { background: var(--panel3); }
+.muse-modal { padding: 16px 18px 14px; }
+.muse-modal h2 { margin: 0 0 8px; font-size: 15px; }
+.muse-modal .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.muse-modal textarea {
+  width: 100%;
+  min-height: 84px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--panel2);
+}
+.muse-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 100dvh;
+  width: min(380px, 100vw);
+  border-radius: 0;
+  padding: 18px;
+  overflow: auto;
+  z-index: 45;
+}
+.muse-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.muse-btn.primary {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: var(--acc-ink);
+}
+.muse-btn.danger { color: var(--red); border-color: var(--red); }
