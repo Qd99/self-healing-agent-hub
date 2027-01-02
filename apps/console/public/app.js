@@ -1,4 +1,5 @@
 import { parseConsoleRoute, consoleHref, linkedView, createFilterHistory } from "./console-route.js";
+import { createPrototypeShell } from "./prototype-shell.js";
 import { paintConsoleWithPanel } from "./grafana-frame.js";
 import { expandedWidth, railWidth } from "./navigation.js";
 import { visibleActivity } from "./v20/shared/activity-ledger.js";
@@ -16,6 +17,7 @@ import { changeDeliverySelection, createDeliveryCanvasController } from "./v20/a
 import { createRnd98Controller } from "./rnd98-controller.js";
 import { createOps99Controller } from "./ops99-controller.js";
 import { createKr100Controller } from "./kr100-controller.js";
+import { createAutoloopWorkspace } from "./autoloop-workspace.js";
 import { createCiController } from "./ci-controller.js";
 import { createJenkinsWorkspaceController } from "./jenkins-workspace-controller.js";
 import { canImportJenkinsBuild } from "./jenkins-workspace-model.js";
@@ -37,7 +39,7 @@ const app = document.querySelector("#app");
 const detailDialog = document.querySelector("#detail-dialog");
 const createDialog = document.querySelector("#create-dialog");
 const bulkDialog = document.querySelector("#bulk-dialog");
-const mobileViewport = window.matchMedia("(max-width: 650px)");
+const mobileViewport = window.matchMedia("(max-width: 900px)");
 const toastElement = document.querySelector("#toast");
 const requestedMode =
   new URLSearchParams(location.search).get("demo") === "1"
@@ -65,11 +67,8 @@ const readSidebarWidth = () => {
     return null;
   }
 };
-// Chat focus (#113): rooms/dm auto-collapse the main nav to an icon rail;
-// every module stays one click away, the toggle expands it back.
 const chatFocusView = () => state.view === "rooms" || state.view === "dm";
-const sidebarEffectivelyCollapsed = () =>
-  state.sidebarCollapsed || (chatFocusView() && !state.navExpandedInChat);
+const sidebarEffectivelyCollapsed = () => state.sidebarCollapsed;
 const initialTrace = { traceSelected: "", traceTab: "waterfall", traceSpan: "",
   traceQuery: "", traceSpanQuery: "", traceStatus: "all", traceOnlyAnomaly: false, traceCollapsed: {} };
 const initialApproval = {
@@ -131,6 +130,7 @@ let abortController = null;
 let loadSequence = 0;
 let toastTimer;
 let lastFocus = null;
+const prototypeShell = createPrototypeShell({ state, pages, go, render });
 installInteractionFeedback();
 const taskController = createTaskController({
   state,
@@ -190,10 +190,12 @@ const deliveryCanvas = createDeliveryCanvasController({
 });
 const rnd98Controller = createRnd98Controller({ state, api, render, toast, requireAuthentication, runMutation,
   onSelectRun: () => void workbenchController.sync() });
-const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication });
+const ops99Controller = createOps99Controller({ state, api, render, toast, requireAuthentication, runMutation });
 const kr100Controller = createKr100Controller({ state, api, render, toast, requireAuthentication });
+const autoloopWorkspace = createAutoloopWorkspace({ state, api, render, requireAuthentication: expireWorkspaceSession });
 let workspaceEpoch = 0;
 function resetWorkspaceData() {
+  prototypeShell.close();
   workspaceEpoch++;
   filterHistory.clear();
   Object.assign(state, initialApproval);
@@ -207,6 +209,7 @@ function resetWorkspaceData() {
   rnd98Controller.reset();
   ops99Controller.reset();
   kr100Controller.reset();
+  autoloopWorkspace.reset();
   resetTrace();
 }
 restoreLinkedRoute(initialRoute);
@@ -280,6 +283,7 @@ function render(manualRefresh = false) {
   monitoringController.reconcile();
   document.documentElement.dataset.theme = state.theme;
   document.documentElement.dataset.view = state.view;
+  prototypeShell.track();
   if (state.reportScreen && (state.view !== "overview" || state.authRequired || !state.snapshot))
     workspace97Controller.closeReport();
   document.documentElement.dataset.reportScreen = String(state.reportScreen);
@@ -459,6 +463,7 @@ function refreshWorkspace({ manualRefresh = false } = {}) {
   void rnd98Controller.sync(manualRefresh);
   void ops99Controller.sync(manualRefresh);
   void kr100Controller.sync(manualRefresh);
+  return autoloopWorkspace.sync(manualRefresh);
 }
 function closeDetail() {
   if (detailDialog.open) detailDialog.close();
@@ -610,6 +615,7 @@ function saveLinkedRoute() {
 }
 
 function scrollToPageStart() {
+  document.querySelector("#main-content")?.scrollTo?.({ top: 0 });
   if (mobileViewport.matches) app.scrollTop = 0;
   else window.scrollTo({ top: 0 });
 }
@@ -824,7 +830,7 @@ async function loadData(mode = state.mode, { background = false } = {}) {
     if (seq === loadSequence) {
       state.loading = false;
       state.refreshing = false;
-      refreshWorkspace({ manualRefresh: !background });
+      await refreshWorkspace({ manualRefresh: !background });
     }
   }
 }
@@ -946,6 +952,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (taskController.handleClick(event, button)) return;
+  if (prototypeShell.click(event, button)) return;
   if (administrationController.handleClick(event, button)) return;
   if (monitoringController.handleClick(event, button)) return;
   if (button?.dataset.action === "approval-scope" && state.view === "approvals") {
@@ -1193,15 +1200,20 @@ document.addEventListener("click", (event) => {
   else if (action === "mode") loadData(mode === "demo" ? "demo" : "live");
   else if (action === "refresh") {
     const expectedSequence = loadSequence + 1;
+    const autoloopRefresh = state.view === "autoloop" && state.mode === "live";
+    const refreshEpoch = workspaceEpoch;
     loadData().then(() => {
       if (loadSequence !== expectedSequence) return;
+      if (autoloopRefresh && (state.view !== "autoloop" || workspaceEpoch !== refreshEpoch || state.authRequired)) return;
+      const refreshError = state.error || (autoloopRefresh && state.autoloopWorkspace?.state !== "ready"
+        ? state.autoloopWorkspace?.error?.message || "Autoloop 工作台尚未读取成功" : "");
       toast(
-        state.error
-          ? `刷新失败：${state.error}`
+        refreshError
+          ? `刷新失败：${refreshError}`
           : state.mode === "demo"
             ? "已刷新演示工作空间"
-            : "已刷新任务与管理服务数据",
-        state.error ? "error" : "success",
+            : autoloopRefresh ? "已刷新 Autoloop 工作台" : "已刷新任务与管理服务数据",
+        refreshError ? "error" : "success",
       );
       document
         .querySelector('[data-action="refresh"]')
@@ -1685,10 +1697,7 @@ document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     if (detailDialog.open || createDialog.open || bulkDialog.open) return;
     event.preventDefault();
-    go("tasks");
-    requestAnimationFrame(() =>
-      document.querySelector("#task-search")?.focus(),
-    );
+    prototypeShell.openSearch();
   }
   const tabSelector =
     '[role="tab"], [data-action="overview-tab"], [data-action="trace-tab"]';
@@ -1735,7 +1744,7 @@ function applySidebarLayout(collapsed, width) {
     return;
   }
   // Preserve the shared ui.css sizing contract for legacy consumers.
-  root.style.setProperty("--sidebar", collapsed ? "64px" : `${width ?? 200}px`);
+  root.style.setProperty("--sidebar", collapsed ? "64px" : `${width ?? expandedWidth}px`);
   root.style.setProperty("--nav-width", `${collapsed ? railWidth : width ?? expandedWidth}px`);
 }
 
@@ -1747,10 +1756,7 @@ function setSidebarCollapsed(collapsed) {
   } catch {}
 }
 function toggleSidebar() {
-  // Chat toggles stay local unless expanding a saved desktop collapse.
-  if (chatFocusView() && !state.sidebarCollapsed)
-    state.navExpandedInChat = !state.navExpandedInChat;
-  else setSidebarCollapsed(!state.sidebarCollapsed);
+  setSidebarCollapsed(!state.sidebarCollapsed);
   render();
 }
 

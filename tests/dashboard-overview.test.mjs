@@ -265,7 +265,7 @@ async function exerciseDashboardPeriod(t, entry) {
   moduleUrl.searchParams.set("entry", entry); // Boot a fresh app for each document.
   await import(moduleUrl.href);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(style.setProperty.mock.calls[0].arguments, ["--sidebar", "200px"]);
+  assert.deepEqual(style.setProperty.mock.calls[0].arguments, ["--sidebar", "232px"]);
   assert.match(app.innerHTML, /近 7 天没有新任务/);
   const button = app.innerHTML.match(
     /<button [^>]*data-action="(dashboard-period)"[^>]*data-period="(30)"/,

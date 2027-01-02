@@ -322,6 +322,11 @@ export function createConsoleServer({
         return;
       }
       const identity = auth.authenticate(request);
+      if (route.startsWith("/superagent/") && !["GET", "HEAD"].includes(request.method) &&
+          (await service.snapshot()).storage?.status === "read-only") {
+        auth.assertWrite(request, identity);
+        throw new ConsoleError(503, "STORE_READ_ONLY", "主任务存储只读，暂停协作管理写入。");
+      }
       const superagent = route.startsWith("/superagent/") ? await forProject() : null;
       if (route === "/superagent/pairing-codes") {
         requireMethod(request, "POST");

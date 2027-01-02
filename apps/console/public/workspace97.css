@@ -1,20 +1,19 @@
-/* Workspace #97 unified with Hub workbench style (#113): 13.5px, white
-   rounded cards, pale blue-grey selection. Mobile thumb rules kept. */
-.ws97-page { --ws97-teal: var(--blue); font-size: 13.5px; line-height: 1.55; color: var(--ink); }
+/* Frozen prototype: white workspace, fine dividers and compact controls. */
+.ws97-page { --ws97-teal: var(--muted); font-size: 13.5px; line-height: 1.5; color: var(--ink); }
 
-.ws97-page { display: flex; flex-direction: column; gap: 14px; }
-.ws97-decisions { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px;
-  border: 1px solid var(--line-soft); border-radius: 12px; overflow: hidden; background: var(--line-soft); box-shadow: var(--panel-shadow); }
-.ws97-decision { display: flex; flex-direction: column; gap: 2px; align-items: flex-start;
-  padding: 9px 14px; border: 0; background: var(--surface); color: var(--muted); overflow-wrap: anywhere;
+.ws97-page { display: flex; flex-direction: column; gap: 24px; }
+.ws97-decisions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px 16px;
+  padding: 0 0 8px; }
+.ws97-decision { display: flex; gap: 8px; align-items: center;
+  padding: 0; border: 0; background: transparent; color: var(--faint); overflow-wrap: anywhere;
   font: inherit; font-size: 12px; cursor: pointer; text-align: left; min-width: 0; }
-.ws97-decision strong { color: var(--ink); font-size: 20px; font-weight: 550; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.ws97-decision strong { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
 .ws97-decision.is-alert strong { color: var(--amber); }
 .ws97-decision:focus-visible { outline-offset: -3px; }
 .ws97-decision:hover { background: var(--hover); }
-.ws97-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
-.ws97-card { border: 1px solid var(--line-soft); border-radius: 14px; padding: 16px 18px;
-  background: var(--surface); box-shadow: var(--panel-shadow); min-width: 0; }
+.ws97-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+.ws97-card { border: 0; border-radius: 0; padding: 0;
+  background: transparent; box-shadow: none; min-width: 0; }
 .ws97-card h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
 .ws97-card h3, .ws97-drawer h3 { margin: 16px 0 8px; font-size: 13px; color: var(--muted); }
 .ws97-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -35,38 +34,26 @@
   cursor: pointer; padding: 6px 0; }
 .ws97-ring { display: grid; grid-template-columns: minmax(44px, 120px) 1fr auto; gap: 12px;
   align-items: center; padding: 4px 0; font-size: 12px; }
-.ws97-bar { height: 6px; border-radius: 999px; background: var(--subtle); overflow: hidden; }
+.ws97-bar { height: 3px; border-radius: 999px; background: var(--subtle); overflow: hidden; }
 .ws97-bar i { display: block; height: 100%; background: var(--ws97-teal); border-radius: 999px; }
 .ws97-toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
-.ws97-chip { min-height: 32px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--surface); color: var(--muted); cursor: pointer; font: inherit; font-size: 12.5px; }
-.ws97-chip.is-on { background: var(--nav-active); border-color: transparent; color: var(--ink); font-weight: 550; }
 .ws97-search { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px;
   border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; background: var(--surface); }
 .ws97-search input { flex: 1; min-width: 0; border: 0; background: transparent;
   color: var(--ink); font: inherit; font-size: 13.5px; outline: none; }
-.ws97-filter { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-.ws97-filter select, .ws97-convert select, .ws97-convert input {
+.ws97-convert select, .ws97-convert input {
   padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
-.ws97-selection { display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
-  border: 1px solid var(--ws97-teal); border-radius: 10px; padding: 10px 14px; font-size: 13px; }
 .ws97-layout { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
 .ws97-layout.has-drawer { grid-template-columns: minmax(0, 1fr) 340px; }
-.ws97-drawer { border: 1px solid var(--line-soft); border-radius: 14px; padding: 16px 18px;
+.ws97-drawer { border: 1px solid var(--line-soft); border-radius: 12px; padding: 16px 18px;
   background: var(--surface); box-shadow: var(--panel-shadow); min-width: 0; overflow-wrap: anywhere; }
 .ws97-drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
 .ws97-step { display: grid; grid-template-columns: 64px 1fr auto; gap: 10px;
   padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .ws97-step p { margin: 0; } .ws97-step small { color: var(--faint); }
-.ws97-status { flex: none; font-size: 12px; color: var(--muted);
-  border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; }
-.ws97-status.is-review, .ws97-status.is-failed { color: var(--ws97-teal); border-color: var(--ws97-teal); }
-.ws97-pager, .ws97-row-actions { display: flex; gap: 10px; flex-wrap: wrap;
+.ws97-row-actions { display: flex; gap: 10px; flex-wrap: wrap;
   align-items: center; margin-top: 14px; }
-.ws97-pager span { color: var(--muted); font-size: 13px; margin-right: auto; }
-.ws97-tree { margin: 4px 0 10px; padding-left: 18px; color: var(--muted);
-  font-size: 13px; line-height: 1.7; list-style: none; }
 .ws97-convert, .ws97-approval-form { display: flex; flex-direction: column; gap: 12px;
   border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
 .ws97-convert label, .ws97-approval-form label { display: flex; flex-direction: column;
@@ -74,33 +61,28 @@
 .ws97-approval-form textarea { padding: 9px 11px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13.5px; }
 .ws97-error { color: var(--red); font-size: 13px; }
-.ws97-details { border: 1px solid var(--line-soft); border-radius: 14px; padding: 12px 18px; background: var(--surface); }
+.ws97-details { border: 1px solid var(--line-soft); border-radius: 12px; padding: 12px 18px; background: var(--surface); }
 .ws97-details > summary { cursor: pointer; color: var(--muted); font-size: 13px; min-height: 32px; }
 @media (max-width: 900px) {
   .ws97-grid, .ws97-layout.has-drawer { grid-template-columns: 1fr; }
   .ws97-decisions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ws97-decision { min-height: 56px; padding: 7px 8px; font-size: 11px; }
   .ws97-decision strong { font-size: 16px; }
-  .ws97-chip, .ws97-page .btn { min-height: 44px; }
+  .ws97-page .btn { min-height: 44px; }
   .ws97-row { flex-wrap: wrap; }
   .ws97-row-side { max-width: 100%; text-align: left; }
 }
 
-/* Mobile thumb operation (≤900px): desktop layout untouched. */
 .ws97-mobilebar { display: none; }
 .ws97-drawer-back { display: none; }
 @media (max-width: 900px) {
   .ws97-page { gap: 14px; padding-bottom: 84px; }
-  /* Filter chips: one swipeable row, no dense small buttons */
   .ws97-toolbar { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px;
     -webkit-overflow-scrolling: touch; scrollbar-width: none; align-items: center; }
   .ws97-toolbar::-webkit-scrollbar { display: none; }
-  .ws97-chip { flex: none; min-height: 48px; padding: 10px 16px; font-size: 14px; }
-  .ws97-search { flex: 1 0 62%; min-height: 52px; }
+    .ws97-search { flex: 1 0 62%; min-height: 52px; }
   .ws97-search input, .ws97-approval-form textarea { font-size: 16px; }
-  .ws97-filter { flex: none; }
-  .ws97-filter select { min-height: 48px; font-size: 16px; }
-  .ws97-page .btn, .ws97-link { min-height: 48px; padding-left: 14px; padding-right: 14px; }
+      .ws97-page .btn, .ws97-link { min-height: 48px; padding-left: 14px; padding-right: 14px; }
   /* Whole-row tap targets */
   .ws97-row { min-height: 60px; padding: 8px 0; gap: 12px; }
   .ws97-row-main { min-height: 52px; justify-content: center; }
@@ -115,8 +97,7 @@
   /* Inputs stick above the keyboard / thumb bar */
   .ws97-convert, .ws97-approval-form { position: sticky; bottom: 76px; z-index: 5;
     background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
-  .ws97-selection { position: sticky; bottom: 76px; z-index: 5; background: var(--paper); }
-  .ws97-selection .btn { flex: 1; }
+    .ws97-selection .btn { flex: 1; }
   /* Fixed bottom thumb bar with primary actions */
   .ws97-mobilebar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
     gap: 1px; background: var(--line); border-top: 1px solid var(--line);
@@ -129,23 +110,22 @@
 
 /* Overview panels share their data with presentation mode. */
 .ws97-overview, .report-screen {
-  --ws97-teal: #5454d7;
-  gap: 12px;
+  --ws97-teal: var(--muted);
+  gap: 32px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 :root[data-theme="dark"] .ws97-overview {
-  --surface: #171a21;
-  --ws97-teal: #a1a4ff;
+  --ws97-teal: var(--muted);
 }
 .ws97-overview .ws97-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 32px;
   align-items: stretch;
 }
-:is(.ws97-overview, .report-screen) .ws97-card {
-  border-radius: 12px;
-  padding: 12px 15px;
+.ws97-overview .ws97-card {
+  border-radius: 0;
+  padding: 0;
   font-size: 12.5px;
 }
 :is(.ws97-overview, .report-screen) .ws97-card h2 {
@@ -168,6 +148,7 @@
 }
 .ws97-ring > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws97-rings .ws97-ring { grid-template-columns: 20% 1fr 42px; }
+.ws97-overview .ws97-ring { min-height: 32px; border-bottom: 1px solid var(--line-soft); }
 .ws97-ring b { text-align: right; }
 .ws97-focus-item {
   width: 100%;
@@ -319,3 +300,48 @@
 }
 
 .report-screen :is(#report-close, #report-pause) { display: inline-flex; }
+
+/* Final module surfaces; the shell owns page sizing and global tokens. */
+.ws97-inspector-tabs { display: flex; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.ws97-inspector-tabs button { flex: 1; min-height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.ws97-inspector-tabs button[aria-selected="true"] { color: var(--ink); background: var(--subtle); font-weight: 600; }
+.ws97-inspector-content { min-width: 0; padding-block: 8px; }
+.ws97-inspector-content :is(.af-history, .af-changes) { padding: 0; }
+.ws97-files { padding-inline-start: 20px; }
+.ws97-files li { padding-block: 8px; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+.ws97-create-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.ws97-page .btn-primary { color: var(--paper); background: var(--ink); border-color: var(--ink); box-shadow: none; }
+.ws97-page .btn:disabled { cursor: not-allowed; opacity: .5; }
+.ws97-page.tp-workspace { font-size: 13.5px; gap: 16px; }
+.ws97-page .tp-toolbar { gap: 8px; }
+.ws97-page .tp-toolbar .ws97-search { flex: 0 1 180px; min-height: 32px; background: var(--subtle); border-color: transparent; }
+.ws97-page .tp-tabs button { border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+.ws97-page .tp-tabs button[aria-pressed="true"] { background: var(--subtle); color: var(--ink); font-weight: 600; }
+.ws97-page :is(.tp-frame, .tp-lane, .tp-tile) { box-shadow: none; }
+.ws97-page .tp-frame { border: 0; border-radius: 0; overflow-x: auto; }
+.ws97-page .tp-table th { background: transparent; color: var(--faint); font-size: 11.5px; }
+.ws97-page .tp-table td { height: 44px; font-size: 12.5px; }
+.ws97-page .tp-group > button { padding-block: 12px 8px; }
+.ws97-requirements .req-tools :is(.ui-button, select) { min-height: 32px; border-radius: 8px; font-size: 12.5px; }
+.ws97-requirements .req-tools .ui-search { background: var(--subtle); border-color: transparent; }
+.ws97-requirements .req-filter .ui-button { border: 0; background: transparent; color: var(--muted); }
+.ws97-requirements .req-filter [aria-pressed="true"] { background: var(--subtle); color: var(--ink); }
+.ws97-requirements .req-columns { min-height: 32px; border: 0; border-radius: 0; background: transparent; color: var(--faint); }
+.ws97-requirements .req-list .req-item { min-height: 44px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; padding-inline: 0; }
+.ws97-requirements :is(.req-board .req-group, .req-board .req-item) { box-shadow: none; background: transparent; }
+.ws97-requirements .req-item summary { color: var(--muted); }
+.ws97-requirements .req-item progress { accent-color: var(--muted); }
+.ws97-requirements .req-view { margin-inline-start: 0; border: 0; }
+.ws97-requirements #wb-req-sort { margin-inline-start: auto; max-width: 140px; border: 0; background: var(--subtle); color: var(--muted); padding-inline: 10px; }
+@media (max-width: 900px) {
+  .ws97-page .tp-toolbar .ws97-search { flex-basis: 100%; min-height: 44px; }
+  .ws97-inspector-tabs button, .ws97-requirements .req-tools :is(.ui-button, select) { min-height: 44px; }
+  .ws97-requirements #wb-req-sort { margin-inline-start: 0; }
+  .ws97-page .tp-table td { height: auto; }
+}
+
+.ws97-requirements .ws97-source-controls { border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.ws97-requirements .req-pool { order: 0; }
+.ws97-requirements #ws97-github-reader { min-width: 0; }
+.ws97-requirements .rw-page-head h1 { font-size: 15px; }
+.ws97-requirements .rw-task-approval-entry { color: var(--muted); font-size: 12.5px; }

@@ -610,7 +610,11 @@ test("the real console shell routes input, a group chip, navigation and DM submi
   assert.doesNotMatch(app.innerHTML, /群聊原文|aria-pressed="true">@甲/);
   dispatch(doc, "submit", { ...form("d"), value: "仅给乙" });
   await tick();
-  assert.deepEqual(posts, [["/api/healing/superagent/rooms/d/messages", { text: "仅给乙", mentions: [] }]]);
+  assert.equal(posts.length, 1);
+  const requestId = posts[0][1].requestId;
+  assert.equal(typeof requestId, "string");
+  assert.ok(requestId.trim());
+  assert.deepEqual(posts, [["/api/healing/superagent/rooms/d/messages", { text: "仅给乙", mentions: [], requestId }]]);
   backgroundRead = pending();
   pollSnapshot();
   assert.equal(backgroundSignal.aborted, false);

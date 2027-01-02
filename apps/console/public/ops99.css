@@ -1,23 +1,21 @@
-/* Ops #99 in the existing Hub workbench style: 13-14px, light-grey
-   ground, white rounded cards, KPI dividers, pale blue-grey selection.
-   Mobile keeps thumb rules (bottom bar, >=48px targets, full drawer). */
+/* Frozen prototype: white canvas, fine rules, compact controls. */
 .o99-page { display: flex; flex-direction: column; gap: 14px;
-  font-size: 13.5px; line-height: 1.55; color: var(--ink); }
-.o99-card { padding: 16px 18px; min-width: 0; }
+  font-size: 13.5px; line-height: 1.5; color: var(--ink); min-width: 0; }
+.o99-card { padding: 0; min-width: 0; }
 .o99-card h3 { margin: 14px 0 6px; font-size: 13.5px; font-weight: 600; }
-.o99-kpis { display: grid; grid-template-columns: repeat(4, 1fr); padding: 4px 0; }
-.o99-kpi { padding: 12px 18px; border-left: 1px solid var(--line-soft);
+.o99-kpis { --line-soft: transparent; display: grid; grid-template-columns: repeat(4, 1fr); padding: 4px 0 12px; }
+.o99-kpi { padding: 4px 0; border-left: 1px solid var(--line-soft);
   display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .o99-kpi:first-child { border-left: 0; }
 .o99-kpi span { font-size: 12px; color: var(--muted); }
-.o99-kpi strong { font-size: 20px; font-weight: 550; line-height: 1.25;
+.o99-kpi strong { font-size: 15px; font-weight: 600; line-height: 1.5;
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .o99-kpi small { font-size: 11.5px; color: var(--faint); overflow-wrap: anywhere; }
 .o99-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 10px;
   -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 .o99-chips::-webkit-scrollbar { display: none; }
 .o99-chip { flex: none; min-height: 32px; padding: 5px 12px;
-  border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+  border: 0; border-radius: 8px; background: transparent;
   color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
 .o99-chip:hover { background: var(--hover); }
 .o99-chip.is-on { background: var(--nav-active); border-color: transparent;
@@ -27,7 +25,6 @@
   border-bottom: 1px solid var(--line-soft); background: transparent;
   color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .o99-row:hover { background: var(--hover); }
-.o99-row.is-on { background: var(--nav-active); }
 .o99-row-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .o99-row-name small { display: block; color: var(--muted); font-size: 12px; }
 .o99-rowline { display: flex; align-items: center; gap: 12px; min-height: 36px;
@@ -35,25 +32,23 @@
 .o99-rowline:last-child { border-bottom: 0; }
 .o99-rowline > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .o99-rowline small { color: var(--muted); font-size: 12px; }
-.o99-rule .o99-rowline small { display: block; }
 .o99-metrics {
   gap: 12px;
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
-.o99-metrics :is(.o99-card, .o99-kpis, .wb-reading) {
-  border: 1px solid var(--line);
-  border-radius: 12px;
+.o99-metrics .wb-reading {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
-.o99-metrics .o99-card { padding: 13px 15px; }
 .o99-metrics .ui-section-header {
   flex-wrap: wrap;
   gap: 6px;
   padding: 0 0 8px;
   border-bottom: 0;
 }
-.o99-metrics .ui-section-header h2 { font-size: 13px; }
-.o99-cost-tools h2, #ops99-monitor-title { margin: 0; font-size: 14px; font-weight: 600; }
+#ops99-monitor-title { margin: 0; font-size: 14px; font-weight: 600; }
 .o99-metrics .ui-section-note { margin: 0; padding: 10px 0 0; }
 .o99-cost-tools {
   display: flex;
@@ -62,7 +57,6 @@
   gap: 8px;
 }
 .o99-cost-tools .o99-chips { padding: 0; margin-right: auto; }
-.o99-cost-tools .o99-chip.is-on { background: var(--accent); color: var(--on-accent); }
 .o99-switch {
   background: var(--hover);
   display: flex;
@@ -110,8 +104,7 @@
   flex: none;
   width: min(44px, 90%);
   border-radius: 6px 6px 2px 2px;
-  background: var(--blue);
-  opacity: .85;
+  background: var(--nav-active);
 }
 .o99-bar small { color: var(--muted); font-size: 11px; }
 .o99-bar b { font-weight: 550; }
@@ -124,7 +117,7 @@
 .o99-budget small { color: var(--muted); font-size: 12px; }
 .o99-track { flex: 2; height: 6px; border-radius: 999px; background: var(--hover);
   overflow: hidden; }
-.o99-track i { display: block; height: 100%; border-radius: 999px; background: var(--blue); }
+.o99-track i { display: block; height: 100%; border-radius: 999px; background: var(--muted); }
 .o99-track i.is-warning { background: var(--amber); }
 .o99-track i.is-exceeded { background: var(--red); }
 @media (max-width: 900px) {
@@ -132,7 +125,6 @@
   .o99-cost-tools .o99-chip { padding-inline: 10px; font-size: 12px; }
   .o99-cost-tools .o99-chips { margin: 0; }
   .o99-cost-tools { justify-content: space-between; }
-  .o99-metrics :is(.ui-button, .ui-select-input) { min-height: 44px; }
   .o99-switch button { min-height: 44px; }
   .o99-chart { gap: 3px; }
   .o99-bar { height: 80px; }
@@ -150,6 +142,10 @@
 .o99-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .o99-form label { display: flex; flex-direction: column; gap: 5px;
   font-size: 12.5px; color: var(--muted); }
+.o99-policy { min-width: 0; overflow-wrap: anywhere; }
+.o99-policy code { white-space: normal; overflow-wrap: anywhere; }
+.o99-policy-form fieldset { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); }
+.o99-policy-form textarea { width: 100%; min-height: 72px; resize: vertical; box-sizing: border-box; }
 .o99-check { flex-direction: row !important; align-items: center; gap: 10px;
   min-height: 40px; color: var(--ink) !important; cursor: pointer; }
 .o99-check input { width: 20px; height: 20px; flex: none; }
@@ -157,21 +153,65 @@
 .o99-back { border: 0; background: transparent; color: var(--blue);
   font: inherit; font-size: 13px; min-height: 36px; padding: 0 8px 0 0; cursor: pointer; }
 .o99-props { margin: 10px 0; }
-.o99-fold { padding: 4px 18px; }
+.o99-fold { padding: 8px 0; }
+.o99-fold > summary { font-size: 12.5px; color: var(--muted); min-height: 32px; }
 .o99-mobilebar { display: none; }
+.o99-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 4px; overflow-x: auto; }
+.o99-tabs button { flex: none; min-height: 32px; padding: 0 12px 8px; border: 0; border-bottom: 1px solid transparent;
+  border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; }
+.o99-tabs [aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--blue); }
+.o99-tabpanel { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.o99-page [hidden] { display: none !important; }
+.o99-page .ui-section-header { border: 0; padding: 0 0 8px; margin: 0; min-height: 0; }
+.o99-page .ui-section-header h2 { font-size: 13.5px; }
+.o99-page .ui-section-header h2 > svg { display: none; }
+.o99-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.o99-tools .o99-chips { padding: 0; }
+.o99-tools > span, .o99-tools label { color: var(--muted); font-size: 12.5px; }
+.o99-tools label { display: flex; align-items: center; gap: 8px; }
+.o99-spacer { flex: 1; }
+.o99-unavailable { color: var(--faint); opacity: 1; }
+.o99-capability-note { margin: 0; color: var(--muted); font-size: 12.5px; }
+.o99-page .wb-table-wrap { min-width: 0; max-width: 100%; border: 0; border-radius: 0; overflow-x: auto; }
+.o99-page .wb-table { width: 100%; font-size: 13.5px; }
+.o99-page .wb-table th { height: 32px; padding: 0 12px 0 0; color: var(--faint); font-size: 11.5px; font-weight: 500; }
+.o99-page .wb-table td { height: 44px; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.o99-page .wb-table tr:last-child td { border-bottom: 0; }
+.o99-page .wb-table td > small { display: block; color: var(--faint); font-size: 11.5px; }
+.o99-page .wb-table .ui-button-ghost { padding-inline: 0; font-size: 12.5px; }
+.o99-page .wb-table code { overflow-wrap: anywhere; white-space: normal; font-size: 11.5px; }
+.o99-audit-tools .ui-search { flex: 1 1 180px; }
+.o99-tools .ui-select-input { max-width: 240px; }
+.o99-timeline article { display: flex; gap: 24px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.o99-timeline time { min-width: 100px; color: var(--faint); font-size: 11.5px; }
+.o99-timeline p { margin: 0; color: var(--muted); }
+:root:is([data-view="metrics"], [data-view="healing"], [data-view="engines"], [data-view="activity"]) .content { background: var(--surface); }
+:root[data-view] .o99-page :is(.o99-card, .o99-kpis, .o99-fold).ui-card { border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+:root[data-view] .o99-page .o99-fold.ui-card { border-top: 1px solid var(--line); }
+:root[data-view] .o99-page .wb-table th { background: transparent; }
+.o99-page .ui-section-note { border: 0; padding: 0; margin: 8px 0; line-height: 1.5; }
+.o99-tools > label { flex: none; white-space: nowrap; }
+.o99-engines .o99-tools .ui-section-note { margin: 0; }
+.o99-page .ui-button.o99-rule-toggle { position: relative; width: 44px; min-width: 44px; min-height: 28px; margin-left: 12px; vertical-align: middle; }
+.o99-rule-toggle > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.o99-rule-toggle::before { content: ""; width: 36px; height: 20px; border-radius: 12px; background: var(--nav-active); }
+.o99-rule-toggle::after { content: ""; position: absolute; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); border: 1px solid var(--line); }
+.o99-rule-toggle[aria-checked="true"]::before { background: var(--ink); }
+.o99-rule-toggle[aria-checked="true"]::after { left: 19px; }
 
 @media (max-width: 900px) {
-  .o99-page { padding-bottom: 84px; font-size: 14px; }
+  .o99-page { padding-bottom: 84px; font-size: 13.5px; }
   .o99-kpis { grid-template-columns: repeat(2, 1fr); }
   .o99-kpi:nth-child(3) { border-left: 0; }
   .o99-kpi { padding: 10px 14px; }
-  .o99-card { padding: 14px; }
   .o99-chip { min-height: 48px; padding: 10px 16px; font-size: 13.5px; }
   .o99-row { min-height: 56px; }
   .o99-actions .ui-button { flex: 1; min-height: 48px; }
   .o99-form { position: sticky; bottom: 76px; z-index: 5; background: var(--surface);
     border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
   .o99-form input, .o99-form select { min-height: 48px; font-size: 16px; }
+  .o99-policy-form { position: static; }
+  .o99-policy-form textarea { font-size: 16px; }
   .o99-check { min-height: 52px; }
   .o99-check input { width: 26px; height: 26px; }
   .o99-drawer { position: fixed; inset: 0; z-index: 60; border-radius: 0;
@@ -183,4 +223,10 @@
     color: var(--ink); font: inherit; font-size: 14px; font-weight: 550; cursor: pointer; }
   .o99-mobilebar button:first-child { color: var(--blue); }
   .o99-mobilebar button:active { background: var(--hover); }
+  .o99-tabs button { min-height: 44px; }
+  .o99-page .ui-button, .o99-page .ui-select-input { min-height: 44px; }
+  .o99-page .wb-table { min-width: 600px; }
+  .o99-audit-tools .ui-search { flex-basis: 100%; }
+  .o99-tools label { flex-wrap: wrap; }
+  .o99-timeline article { gap: 8px; }
 }

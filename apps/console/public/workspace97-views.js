@@ -2,6 +2,7 @@
 // secondary detail in drawers/<details>. Reuses existing controllers/actions.
 import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderTaskEvidence } from "./task-feedback.js";
+import { renderChanges, renderHistory } from "./approval-views.js";
 import { icon } from "./icons.js";
 import { getApprovalFlow } from "./approvals.js";
 import { renderTaskLayouts, renderTaskPage } from "./task-views.js";
@@ -216,7 +217,8 @@ function evidenceChain(item) {
 }
 
 export function taskDrawer(s) {
-  const id = currentWorkspace(s, "workspace97")?.drawerTaskId;
+  const ws = currentWorkspace(s, "workspace97");
+  const id = ws?.drawerTaskId;
   const item = s.snapshot?.tasks?.find((t) => t.task.id === id);
   if (!item) return "";
   const status = displayStatus(item);
@@ -228,17 +230,30 @@ export function taskDrawer(s) {
       : ["failed", "cancelled"].includes(status)
         ? `<button type="button" class="btn btn-primary" data-action="task-action" data-command="retry" data-id="${e(id)}" ${can("retry") ? "" : "disabled"}>重新尝试</button>`
         : "";
-  return `<aside class="ws97-drawer" aria-label="任务详情抽屉">
-    <div class="ws97-drawer-head"><b>${e(item.title)}</b>
-      <button type="button" class="ui-icon-button icon-button" data-action="ws97-task-close" aria-label="返回"><span class="ws97-drawer-back">‹ 返回</span>${icon("X", 16)}</button></div>
-    <p class="ws97-hint">${e(id)} · ${e(statusLabel97(status))} · ${e(priorityLabel(item.task.priority))}优先级 ·
-      ${e(item.task.payload?.branch || "")} · ${time(item.task.metadata?.createdAt)}</p>
-    <h3>修复过程</h3>
+  const tab = ["detail", "history", "changes", "files"].includes(ws?.drawerTab) ? ws.drawerTab : "detail";
+  const files = [...new Set([...(item.diff || []).map(file => file.path),
+    ...(item.result?.changes?.files || [])].filter(path => typeof path === "string"))];
+  const content = tab === "changes" ? renderChanges(item)
+    : tab === "history" ? renderHistory(getApprovalFlow(item))
+    : tab === "files" ? `<h3>记录的文件</h3><p class="ws97-hint">仅展示候选变更与任务回执中的文件，尚未接入仓库文件浏览。</p>
+      ${files.length ? `<ul class="ws97-files">${files.map(path => `<li><code>${e(path)}</code></li>`).join("")}</ul>` : empty("尚未上报文件")}`
+    : `    <h3>修复过程</h3>
     ${item.trace?.length ? item.trace.map((t) => `<div class="ws97-step"><span>${e(statusLabel97(t.status))}</span>
       <div><p>${e(t.title)}</p>${t.detail ? `<small>${e(t.detail)}</small>` : ""}</div>
       <small>${t.durationMs != null ? formatDuration(t.durationMs) : ""}</small></div>`).join("")
       : empty("还没有执行步骤")}
     ${evidenceChain(item)}
+`;
+  return `<aside class="ws97-drawer" aria-label="任务详情抽屉">
+    <div class="ws97-drawer-head"><b>${e(item.title)}</b>
+      <button type="button" class="ui-icon-button icon-button" data-action="ws97-task-close" aria-label="返回"><span class="ws97-drawer-back">‹ 返回</span>${icon("X", 16)}</button></div>
+    <p class="ws97-hint">${e(id)} · ${e(statusLabel97(status))} · ${e(priorityLabel(item.task.priority))}优先级 ·
+      ${e(item.task.payload?.branch || "")} · ${time(item.task.metadata?.createdAt)}</p>
+    <div class="ws97-inspector-tabs" role="tablist" aria-label="任务检查器">
+      ${[["detail", "详情"], ["history", "历史"], ["changes", "变更"], ["files", "文件"]].map(([value, label]) =>
+        `<button type="button" role="tab" data-action="ws97-task-tab" data-id="${e(id)}" data-tab="${value}" aria-selected="${tab === value}">${label}</button>`).join("")}
+    </div>
+    <div class="ws97-inspector-content" role="tabpanel" aria-label="${{ detail: "详情", history: "历史", changes: "变更", files: "文件" }[tab]}">${content}</div>
     <div class="ws97-row-actions">${actions}
       <button type="button" class="btn" data-action="open-task" data-id="${e(id)}">完整详情（diff/日志）</button></div>
   </aside>`;
@@ -302,7 +317,9 @@ export function renderRequirements97(s) {
     ${Object.entries(taskTypes).map(([value, label]) =>
       `<option value="${e(value)}"${type === value ? " selected" : ""}>${e(label)}</option>`).join("")}
   </select></label>`;
-  const createButton = `<button type="button" class="btn" data-action="ws97-requirement-new">${ws.newOpen ? "收起" : "新建需求"}</button>`;
+  const createButton = `<span class="ws97-create-actions">
+    <button type="button" class="btn btn-primary" disabled title="未提供直接创建 GitHub Issue 的接口">新建需求</button>
+    <button type="button" class="btn" data-action="ws97-requirement-new">${ws.newOpen ? "收起" : "新建 Hub 任务"}</button></span>`;
   const convertForm = convertItem ? `<form id="ws97-convert-form" class="ws97-convert" data-number="${e(convertItem.number)}">
         <p>确认把需求 #${e(convertItem.number)}「${e(convertItem.title)}」转成 Hub 任务？</p>
         ${taskTypeField(ws.convertType)}
@@ -314,22 +331,24 @@ export function renderRequirements97(s) {
           <button type="button" class="btn" data-action="ws97-requirement-convert-cancel">取消</button>
           <button type="submit" class="btn btn-primary" ${s.snapshot.capabilities?.trigger && !s.pendingAction ? "" : "disabled"}>确认转任务</button>
         </div></form>` : "";
-  return `<div class="ws97-page">
-    ${renderRequirements(s, w)}
-    <details class="rw-task-approval-entry"${ws.taskApprovalOpen ? " open" : ""}><summary>任务审批入口</summary>${approvalEntry(s)}</details>
+  const readerOpen = ws.readerOpen || w.mobileDetail || w.issueEditing || w.githubSyncOpen || w.decisionDraft || w.reviewDraft?.note;
+  return `<div class="ws97-page ws97-requirements">
     <section class="${w.tab === "github-issues" ? "req-pool" : "ws97-card"}" aria-label="需求拆解">
       ${w.tab === "github-issues" ? renderPool(s, w, createButton, convertItem, convertForm) : createButton}
       ${ws.newOpen ? `<form id="ws97-new-form" class="ws97-convert">
-        <p class="ws97-hint">新建需求先落为 Hub 任务（GitHub Issue 需在完整工作区编辑/发布，控制台无直接建 Issue 接口）。</p>
+        <p class="ws97-hint">创建 Hub 任务，不创建 GitHub Issue。已有需求正文可在阅读区保存草稿并确认发布；未提供直接创建 GitHub Issue 的接口。</p>
         <label>标题<input name="title" required maxlength="160" autocomplete="off"></label>
         ${taskTypeField()}
         <label>优先级<select name="priority">
           ${["low", "medium", "high", "urgent"].map((p) => `<option value="${p}">${priorityLabel(p)}</option>`).join("")}
         </select></label>
-        <button type="submit" class="btn btn-primary" ${s.snapshot.capabilities?.trigger && !s.pendingAction ? "" : "disabled"}>创建</button>
+        <button type="submit" class="btn btn-primary" ${s.snapshot.capabilities?.trigger && !s.pendingAction ? "" : "disabled"}>创建 Hub 任务</button>
       </form>` : ""}
     </section>
-    ${mobileBar([["新建需求", "ws97-requirement-new"],
+    <div class="ws97-source-controls"><button type="button" class="ws97-link" data-action="ws97-requirement-reader" aria-expanded="${Boolean(readerOpen)}" aria-controls="ws97-github-reader">${readerOpen ? "收起正文工作区" : "GitHub 正文 / 草稿 / 评审与同步"}</button></div>
+    <section id="ws97-github-reader"${readerOpen ? "" : " hidden"}>${renderRequirements(s, w)}</section>
+    <details class="rw-task-approval-entry"${ws.taskApprovalOpen ? " open" : ""}><summary>任务审批入口</summary>${approvalEntry(s)}</details>
+    ${mobileBar([["新建 Hub 任务", "ws97-requirement-new"],
       ["任务", "navigate", 'data-view="tasks"'], ["概览", "navigate", 'data-view="overview"']])}
   </div>`;
 }

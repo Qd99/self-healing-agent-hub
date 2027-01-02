@@ -15,12 +15,14 @@ import { escapeHtml as e, formatDuration } from "./model.js";
 import { renderWorkbenchPage } from "./workbench-views.js";
 import { consoleHref, linkedView } from "./console-route.js";
 import { renderMobileGroups, renderSidebar, renderTopbar } from "./navigation.js";
+import { renderShellStatus } from "./prototype-shell.js";
 import { renderMonitoringPage } from "./monitoring-views.js";
 import { renderRoomsPage, renderAgentsPage, renderDmPage } from "./collab-views.js";
 import { overviewReports, renderOverview97, renderTasks97, renderRequirements97 } from "./workspace97-views.js";
 import { renderTrace98, renderTests98, renderDelivery98, renderJenkins98 } from "./rnd98-views.js";
 import { renderActivity99, renderEngines99, renderHealing99, renderMetrics99 } from "./ops99-views.js";
 import { renderKnowledge100, renderRadar100 } from "./kr100-views.js";
+import { renderAutoloopWorkspace } from "./autoloop-workspace.js";
 import {
   renderRulesPage,
   renderRoutingDetail,
@@ -45,6 +47,7 @@ export const pages = {
   requirements: { title: "需求", icon: "ListTodo" },
   rooms: { title: "群聊", icon: "MessageSquare" },
   agents: { title: "Agents", icon: "Bot" },
+  autoloop: { title: "Autoloop", icon: "RefreshCw" },
   dm: { title: "私聊", icon: "Send" },
   trace: {title:"链路追踪",icon:"GitBranch"},
   "ai-evaluations": { title: "AI评测集", icon: "Sparkles" },
@@ -141,7 +144,7 @@ export function renderShell(s) {
     ${report ? "" : renderTopbar(s, pages, pageActions(s))}
     <main id="main-content" class="content" tabindex="-1">${update}${warning}${renderPage(s, report)}</main>
     ${report || s.mobileNav ? "" : renderMobileGroups(s, pages)}
-  </div>`;
+  </div>${renderShellStatus(s)}`;
 }
 
 function relatedPages(s) {
@@ -167,11 +170,13 @@ function pageActions(s) {
       label: s.mode === "demo" ? "演示审批" : s.snapshot.capabilities.approve ? "服务端审批" : "只读审批",
       icon: "LockKeyhole", tone: "neutral",
     });
-  if (!["overview", "tasks"].includes(s.view)) return "";
+  if (!["overview", "tasks", "autoloop"].includes(s.view)) return "";
   const refresh = uiButton({
-    label: "", icon: "RefreshCw", action: "refresh", loading: s.loading || s.refreshing,
+    label: "", icon: "RefreshCw", action: "refresh",
+    loading: s.loading || s.refreshing || (s.view === "autoloop" && s.autoloopWorkspace?.state === "loading"),
     className: "btn", attrs: 'aria-label="刷新工作台"', title: "刷新",
   });
+  if (s.view === "autoloop") return refresh;
   const importCI = s.view === "tasks" ? uiButton({
     label: "导入 CI", icon: "Download", action: "ci-import-open",
     disabled: !s.snapshot || Boolean(s.pendingAction) || s.authRequired,
@@ -222,6 +227,7 @@ function renderPage(s, report) {
     settings: renderConnectionSettings,
     rooms: renderRoomsPage,
     agents: renderAgentsPage,
+    autoloop: renderAutoloopWorkspace,
     dm: renderDmPage,
   };
   const stale =

@@ -134,11 +134,16 @@ export function renderPool(s, w, createButton, convertItem, convertForm) {
   const rows = valid ? w.data.items.filter(r => r.kind === "issue" &&
     matchingText([`#${r.number}`, r.title, r.author, r.headRef, r.baseRef, ...(r.labels || [])], w.query)
   ).map(r => projectRow(r, w, project)) : [];
+  const sort = w.reqSort === "priority-desc" ? "priority-desc" : "updated-desc";
+  rows.sort((a, b) => (sort === "priority-desc" ? b.priority.rank - a.priority.rank : 0) ||
+    (Number.isFinite(b.at) ? b.at : -Infinity) - (Number.isFinite(a.at) ? a.at : -Infinity) || a.row.number - b.row.number);
   const groups = Object.entries(poolGroups).filter(([key]) => rows.some(r => r.group === key) || filter === key);
   const shown = filter === "all" ? rows : rows.filter(r => r.group === filter);
   const toolbar = `<div class="req-tools">
     ${uiSearch({ id: "wb-req-search", value: w.query, label: "搜索本页需求", placeholder: "搜索本页需求…" })}
     ${choices("filter", "按进度筛选", { all: "全部", ...Object.fromEntries(groups) }, filter)}
+    <select id="wb-req-sort" aria-label="需求排序">${[["updated-desc", "按更新"], ["priority-desc", "按优先级"]].map(([value, text]) =>
+      `<option value="${value}"${sort === value ? " selected" : ""}>${text}</option>`).join("")}</select>
     ${choices("view", "需求视图", poolViews, view)}
     ${createButton}</div>${notice ? `<div role="status">${notice}</div>` : ""}`;
   if (!shown.length) {
@@ -181,7 +186,7 @@ export function renderPool(s, w, createButton, convertItem, convertForm) {
        ${dates.length ? `<div class="req-axis">${date.format(start)} — ${date.format(end)}</div>` : ""}
        ${shown.map(renderRow).join("")}`
     : groups.map(([key, name]) => {
-      const members = shown.filter(r => r.group === key).sort((a, b) => b.priority.rank - a.priority.rank);
+      const members = shown.filter(r => r.group === key);
       return members.length ? `<details class="req-group" data-req-group="${key}"${w.reqClosed?.has(key) ? "" : " open"}>
         <summary>${name} <span>${members.length}</span></summary>${head}${members.map(renderRow).join("")}</details>` : "";
     }).join("");

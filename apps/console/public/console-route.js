@@ -16,7 +16,8 @@ const rules = {
 
 export function parseConsoleRoute(hash, pages) {
   const [raw, query] = hash.replace(/^#/, "").split("?", 2);
-  const name = raw === "eval" ? "ai-evaluations" : raw;
+  const aliases = { eval: "ai-evaluations", chat: "rooms", engine: "engines" };
+  const name = Object.hasOwn(aliases, raw) ? aliases[raw] : raw;
   const view = Object.hasOwn(pages, name) ? name : "overview";
   const params = new URLSearchParams(query);
   const route = { view, workbench: {}, expanded: false };

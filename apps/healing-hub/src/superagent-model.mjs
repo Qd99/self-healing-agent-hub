@@ -158,9 +158,19 @@ export function validateSuperagentState(state) {
     !(state.rooms === undefined || (Array.isArray(state.rooms) && state.rooms.length <= 500)) ||
     !(state.messages === undefined || (Array.isArray(state.messages) && state.messages.length <= 20000)) ||
     !(state.modelConfigs === undefined || (Array.isArray(state.modelConfigs) && state.modelConfigs.length <= 200)) ||
-    !(state.plans === undefined || (Array.isArray(state.plans) && state.plans.length <= 500))
+    !(state.plans === undefined || (Array.isArray(state.plans) && state.plans.length <= 500)) ||
+    !(state.requests === undefined || (Array.isArray(state.requests) && state.requests.length <= 50000))
   )
     throw invalid("SuperAgent 持久状态无效。");
+  const requestKeys = new Set();
+  for (const request of state.requests ?? []) {
+    const key = JSON.stringify([request?.actorId, request?.id]);
+    if (!request || !isText(request.id, 128) || !isText(request.actorId, 160) ||
+        !isText(request.command, 200) || !isHash(request.fingerprint) ||
+        !request.result || typeof request.result !== "object" || Array.isArray(request.result) || requestKeys.has(key))
+      throw invalid("协作请求回执无效。");
+    requestKeys.add(key);
+  }
   for (const code of state.pairingCodes) {
     if (
       !isId(code.id) ||

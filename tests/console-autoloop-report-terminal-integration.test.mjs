@@ -40,7 +40,9 @@ async function launch(file, privateHome, extras, start) {
     if (start) child.send(start);
     const reply = await Promise.race([done, delay(5000).then(() => { throw new Error("fixture child start timed out"); })]);
     assert.equal(reply.kind, "ready");
-    return { child, reply, stop };
+    return { child, reply, stop, diagnostics: () => ({
+      pid: child.pid, exitCode: child.exitCode, signalCode: child.signalCode, stderr: stderr.join("").slice(0, 2000),
+    }) };
   } catch (error) { await stop(); throw error; }
 }
 
@@ -178,7 +180,7 @@ test("separate Node24 native vendor and Hub processes carry a synthetic document
   const id = created.value.taskId;
   const disk = JSON.parse(await readFile(join(dataDir, "console-state.json"), "utf8"));
   const mapping = disk.tasks.find((r) => r.task.id === id).engineDispatch;
-  assert.equal(mapping.mappingStatus, "received");
+  assert.equal(mapping.mappingStatus, "received", JSON.stringify(children.map((item) => item.diagnostics())));
   assert.ok(Number.isSafeInteger(mapping.sourceSeq) && mapping.sourceSeq > 0);
   const queued = await vendorCall("/v1/events/" + mapping.sourceSeq, sourceToken);
   assert.equal(queued.runs.length, 1);

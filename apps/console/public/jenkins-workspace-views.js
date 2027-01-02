@@ -38,6 +38,29 @@ const directoryMessages = Object.freeze({
   "upstream-error": "流水线列表读取失败",
 });
 
+function latestStages(work, source) {
+  const feed = work.latestStages;
+  const texts = {
+    loading: "正在读取配置流水线的最近已完成构建阶段…",
+    unconfigured: "未配置 Jenkins 来源或只读凭据。",
+    "configuration-mismatch": "配置流水线与当前项目仓库或默认分支不匹配。",
+    "no-build": "配置流水线尚无已完成构建。",
+    forbidden: "无权读取配置流水线阶段。",
+    "upstream-error": "阶段摘要读取失败，请刷新重试。",
+    "source-changed": "项目或配置来源已变化，请刷新后重读。",
+    "stale-selection": "来源已变化，请刷新后重读。",
+  };
+  const body = feed?.state === "observed" ? `<p>${e(feed.jobName)} · 最近已完成构建 #${e(feed.buildNumber)} ${pill(buildStatus({ result: feed.result }))}</p>
+    ${feed.stages.length ? `<ul class="jk-checks" aria-label="配置流水线最近阶段">${feed.stages.map(stage =>
+      `<li><span>${e(stage.name)}</span>${pill(stageStatus(stage))}<small>${e(stage.status)} · ${duration(stage.durationMs)}</small></li>`).join("")}</ul>`
+      : help("该已完成构建没有阶段记录。")}` : help(texts[feed?.state] ?? "尚未读取阶段摘要。", feed?.state);
+  return `<section class="jk-report" aria-label="配置流水线阶段摘要"><h3>配置流水线阶段摘要</h3>
+    <p>独立读取固定配置 ${e(source?.jobName || "未配置 Job")} 的最近已完成构建，不代表当前选中构建的阶段、日志或部署验收。</p>
+    ${uiButton({ label: work.latestStagesOpen ? "收起阶段摘要" : "读取阶段摘要", action: "jenkins-latest-stages-toggle", attrs: `aria-expanded="${work.latestStagesOpen === true}" aria-controls="jenkins-latest-stages"` })}
+    <div id="jenkins-latest-stages" ${work.latestStagesOpen ? "" : "hidden"}>${work.latestStagesOpen ? `${body}
+      ${uiButton({ label: "刷新阶段摘要", action: "jenkins-latest-stages-refresh", disabled: feed?.state === "loading" })}` : ""}</div></section>`;
+}
+
 function jobPicker(work, source) {
   const query = work.jobQuery ?? "";
   const searching = Boolean(query.trim());
@@ -335,6 +358,6 @@ export function renderJenkinsBuildWorkspace(state) {
       <span>${capacity}</span>${isBuildView(work.tab) ? traceButton(work, selected) : ""}</div>
     ${isBuildView(work.tab) ? `<div class="jk-toolbar"><div>${uiSearch({ id: "jenkins-build-search", value: work.ciBuildFilters?.query ?? "", label: "搜索构建号", placeholder: "搜索构建号" })}${uiSelect({ id: "jenkins-build-status", label: "构建状态", value: work.ciBuildFilters?.status ?? "all", options: [{ value: "all", label: "全部状态" }, ...Object.entries(buildStates).map(([value, [label]]) => ({ value, label }))] })}${uiButton({ label: "重置", action: "jenkins-build-reset", variant: "ghost" })}</div><span class="jk-window">${items.length} 个构建 · 最近窗口</span></div>` : ""}
     ${isBuildView(work.tab) && (feed?.state === "stale" || feed?.state === "partial") ? help(messages[feed.state]) : ""}${work.selectionNotice ? help(work.selectionNotice) : ""}`;
-  return workspace({ tab: work.tab, body, controls, loading, reading });
+  return workspace({ tab: work.tab, body: body + latestStages(work, source), controls, loading, reading });
 }
 function isBuildView(tab) { return tab === "overview" || tab === "history"; }

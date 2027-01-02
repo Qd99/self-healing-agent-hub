@@ -103,7 +103,7 @@ for (const view of ["rooms", "dm"]) {
       nav.go("overview");
       nav.check(160);
       nav.go(view);
-      nav.check(64);
+      nav.check(160);
     });
   }
 }
@@ -117,18 +117,18 @@ test("leaving chat without expanding keeps a manual desktop collapse", async (t)
   nav.go("overview");
   nav.check(64);
   nav.click();
-  nav.check(200);
+  nav.check(232);
 });
 
-test("chat auto-collapse and local toggles preserve the expanded desktop width", async (t) => {
+test("chat keeps the single expanded sidebar and preserves explicit collapse across modules", async (t) => {
   const nav = await sidebar(t);
-  nav.check(200);
+  nav.check(232);
   nav.go("rooms");
-  nav.check(64);
-  nav.click();
-  nav.check(200);
+  nav.check(232);
   nav.click();
   nav.check(64);
+  nav.click();
+  nav.check(232);
   nav.go("overview");
-  nav.check(200);
+  nav.check(232);
 });

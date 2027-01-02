@@ -1,5 +1,7 @@
 import { expandedWidth, railWidth } from "../apps/console/public/navigation.js";
+import { createPrototypeShell } from "../apps/console/public/prototype-shell.js";
 import { createWorkspace97Controller } from "../apps/console/public/workspace97-controller.js";
+import { createAutoloopWorkspace } from "../apps/console/public/autoloop-workspace.js";
 import { getApprovalFlow } from "../apps/console/public/approvals.js";
 import { firstPendingApprovalId, taskApprovalQueue } from "../apps/console/public/approval-views.js";
 import { createApprovalGates } from "../apps/healing-hub/src/console-domain.mjs";
@@ -118,6 +120,7 @@ function harness(fetch, { realTasks = false, realRender = false } = {}) {
   const resets = [];
   const scoped = (name) => () => ({ ...controller(), sync() {}, deferRender() { return false; }, reset() { resets.push(name); } });
   const context = {
+    createPrototypeShell,
     parseConsoleRoute, consoleHref, linkedView, createFilterHistory,
     toastMessages: [],
     createApiClient: () => createApiClient({ fetch }),
@@ -128,6 +131,7 @@ function harness(fetch, { realTasks = false, realRender = false } = {}) {
     createRnd98Controller: scoped("Rnd98"),
     createOps99Controller: scoped("Ops99"),
     createKr100Controller: scoped("Kr100"),
+    createAutoloopWorkspace: options => createAutoloopWorkspace({ ...options, render() {} }),
     createMonitoringController: controller,
     createDeliveryCanvasController, changeDeliverySelection, paintDeliveryCanvas, rememberDeliveryPopover,
     paintConsoleWithPanel, renderShell, expandedWidth, railWidth,
@@ -1592,5 +1596,71 @@ for (const change of ["same", "scope", "success", "round", "gate", "session", "e
     if (switched) assert.equal(app.state.approvalTaskId, "first");
     assert.equal(app.state.approvalError, change === "same" ? message : "");
     assert.equal(page().includes(message), change === "same");
+  });
+}
+
+test("Autoloop uses the real app lifecycle and a current 401 clears its ledger and session", async () => {
+  let reads = 0;
+  const value = { source: "autoloop", observedAt: "2027-01-01T14:00:00.000Z", seq: 1,
+    totals: { done: 3 }, runs: [], cards: [], agents: [], lines: [], channels: [] };
+  const app = harness(async path => {
+    if (path === "/api/healing/snapshot") return json(snapshot());
+    assert.equal(path, "/api/healing/workbench/autoloop");
+    return ++reads === 1 ? json(value) : json({ error: { code: "AUTH_REQUIRED", message: "expired" } }, 401);
+  });
+  app.setSnapshot(snapshot());
+  app.go("autoloop");
+  await settle();
+  assert.equal(app.state.autoloopWorkspace.state, "ready");
+  assert.equal(app.state.autoloopWorkspace.value.totals.done, 3);
+  app.go("tasks");
+  await settle();
+  assert.equal(reads, 1, "other modules never start Autoloop requests");
+  app.go("autoloop");
+  await settle();
+  assert.equal(reads, 1, "returning within one session uses the cached read");
+  await app.loadData();
+  await settle();
+  assert.equal(reads, 2, "manual refresh reaches the existing connector");
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.snapshot, null);
+  assert.equal(app.state.autoloopWorkspace.value, null);
+});
+
+for (const outcome of ["success", "failure", "expired", "left-page", "changed-project"]) {
+  test("Autoloop refresh feedback waits for the requested read: " + outcome, async () => {
+    let reads = 0;
+    const pendingRead = deferred();
+    const value = { source: "autoloop", observedAt: "2027-01-01T14:00:00.000Z", seq: 1,
+      totals: { done: 3 }, runs: [], cards: [], agents: [], lines: [], channels: [] };
+    const app = harness(async path => {
+      if (path === "/api/healing/snapshot") return json(snapshot());
+      assert.equal(path, "/api/healing/workbench/autoloop");
+      return ++reads === 1 ? json(value) : pendingRead.promise;
+    });
+    app.setSnapshot(snapshot());
+    app.go("autoloop");
+    await settle();
+    clickAction(app, "refresh");
+    await settle();
+    assert.equal(app.state.autoloopWorkspace.state, "loading");
+    assert.deepEqual(app.toastMessages, [], "snapshot completion alone must not claim Autoloop success");
+    if (outcome === "left-page") app.go("tasks");
+    if (outcome === "changed-project") app.setSnapshot({ ...snapshot(), project: { ...snapshot().project, id: "other-project" } });
+    const status = outcome === "expired" ? 401 : outcome === "failure" ? 502 : 200;
+    pendingRead.resolve(status === 200 ? json({ ...value, seq: 2 })
+      : json({ error: { code: status === 401 ? "AUTH_REQUIRED" : "UPSTREAM_UNAVAILABLE", message: "source rejected refresh" } }, status));
+    await settle();
+    if (["expired", "left-page", "changed-project"].includes(outcome)) {
+      assert.deepEqual(app.toastMessages, []);
+      if (outcome === "expired") assert.equal(app.state.authRequired, true);
+    } else if (outcome === "failure") {
+      assert.equal(app.toastMessages.length, 1);
+      assert.deepEqual(Array.from(app.toastMessages[0]), ["刷新失败：source rejected refresh", "error"]);
+    } else {
+      assert.equal(app.state.autoloopWorkspace.value.seq, 2);
+      assert.equal(app.toastMessages.length, 1);
+      assert.deepEqual(Array.from(app.toastMessages[0]), ["已刷新 Autoloop 工作台", "success"]);
+    }
   });
 }

@@ -51,6 +51,8 @@ server.listen(8787, "127.0.0.1");
 
 所有浏览器写请求携带 `X-Heal-CSRF: <snapshot.csrfToken>` 和同源 Cookie。服务校验 Origin / Fetch Metadata，并校验 CSRF。`DELETE /session` 注销当前会话。管理 API 也接受独立脚本直接使用管理 Bearer；显式 Bearer 不依赖 Cookie，免除 CSRF nonce，但仍检查提供的 Origin。
 
+协作的建房、发消息、创建 Run 与创建协调计划接受可选 `requestId`。同一项目、操作者与请求标识的成功回执和业务变更在同一事务持久保存；相同命令及内容的重放返回原回执，不重复派活。标识绑定其他内容或命令时返回 `409 IDEMPOTENCY_CONFLICT`。浏览器在网络错误、超时或无效成功响应后复用原标识，收到确认后下一次明确提交使用新标识。主任务存储只读时暂停协作管理写入，节点协议权限保持独立。
+
 Worker 路由只接受 `HEALING_WORKER_TOKEN`，管理令牌不能领取任务，Worker 令牌不能调用管理快照、批准方案或核对执行结果。所有 Worker 成功响应也不携带管理 snapshot。
 
 除登录/注销外，写请求要求 `Content-Type: application/json` 和 JSON 对象，最大 1 MiB。超大、畸形、慢请求及错误方法返回结构化错误；未知 API 不回退到 HTML。
@@ -270,6 +272,12 @@ Hub 先在状态文件中提交审批，再使用本机 Git 将每次批准同�
 本机须安装支持 `git init --initial-branch` 和 `fast-import` 的 Git。同步失败返回 `503 LESSON_GIT_SYNC_FAILED`，审批已经生效。恢复本地 Git 后重放相同审批可补齐历史，无需重新审批。若本地分支已有不同历史，先备份并排查偏差，服务不会强推或访问远端。
 
 ## 验证范围
+
+Autoloop 页另有实际浏览器守卫：设置 AUTOLOOP_UI_BROWSER=1、NODE_PATH 为已有 Playwright 模块目录、HUB_UI_BROWSER_EXECUTABLE 为 Chromium 路径，执行 node --test tests/console-autoloop-page.test.mjs。它在 375 与 1440 视口检查顶栏控件命中和真实刷新请求。普通 npm test 不启用该浏览器模式；开发环境需单独执行并记录，不把无浏览器的单测当作点击验收。
+
+Hub 侧栏「运维 → Autoloop」在现有工作台内打开 `#autoloop`，沿用顶部标签、搜索、主题、手机导航和管理会话。页面通过 `GET /api/healing/workbench/autoloop` 展示运行概览、运行记录、人工决策卡片、执行器心跳、规则线、通知通道与执行事件；刷新按钮重新读取，并显示快照时间及序号。`index.html` 和 `console-v20.html` 均支持该入口。
+
+该页面只读。连接器继续使用服务端 `HUB_AUTOLOOP_READ_ENABLED` 与 `HUB_AUTOLOOP_STATE_URL` 配置，浏览器不持有独立 Autoloop 服务的机器凭据。未配置、无权读取、服务失败和真实空数据分别展示；切换项目或管理会话后清除旧数据。卡片不等于 Hub 审批，执行事件也不作为 OTLP span。
 
 `npm test` 覆盖真实 HTTP 会话、CSRF、创建/持久重启、批量部分成功、配置独立版本、Worker 返回范围、诊断/两级审批/执行、租约失效、取消与迟到回执、人工核对、幂等、容量只读降级、原子写失败、候选文件边界和静态目录隔离。`npm run lint` 检查 JS/MJS 运行源码；`npm run build` 覆盖框架类型与静态构建。
 

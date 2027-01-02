@@ -11,6 +11,8 @@ import { renderDeliveryPage } from "./delivery-views.js";
 import { renderJenkinsWorkspace } from "./jenkins-workspace.js";
 import { sameBuild } from "./jenkins-workspace-model.js";
 import { deliveryLabels } from "./v20/shared/delivery-model.js";
+import { renderSmartTests, renderTestCoverage, renderTestRuns, renderTraceList, rndPager, rndStats, rndTabs } from "./prototype-rnd.js";
+import { renderTestRetention, renderTraceMerged } from "./rnd-governance-views.js";
 import {
   TRACE_KINDS, deliveryGate, deliveryRows, failureGroups,
   initialRnd98State, jenkinsFailureGroups, jenkinsSummary, jobResults,
@@ -59,10 +61,11 @@ function spanDrawer(span, slow) {
 }
 
 export function renderTrace98(s) {
-  if (currentTracePipeline(s))
-    return `<div class="r98-page">${renderTracePage(s)}
-      ${mobileBar([["刷新", "refresh"], ["Jenkins", "navigate", 'data-view="jenkins"']])}</div>`;
   const r = rnd(s);
+  if (currentTracePipeline(s))
+    return `<div class="r98-page prnd-page">${renderTracePage(s)}
+      ${renderTraceMerged(s, r)}
+      ${mobileBar([["刷新", "refresh"], ["Jenkins", "navigate", 'data-view="jenkins"']])}</div>`;
   const tasks = s.snapshot?.tasks || [];
   const item = tasks.find((t) => t.task.id === s.traceSelected) || tasks[0];
   const { spans, total, source } = item ? traceSpans(item) : { spans: [], total: 0, source: "steps" };
@@ -75,9 +78,13 @@ export function renderTrace98(s) {
     : r.qualityState === "error" ? empty(`读取失败：${r.qualityError}`)
     : quality.runs ? `<p class="r98-big">${quality.average ?? "—"}<small> 平均分 · ${quality.scored}/${quality.runs} 已评分</small></p>`
     : empty("暂无质量记录");
-  return `<div class="r98-page">
+  return `<div class="r98-page prnd-page">
+    ${rndTabs([["list", "Trace 列表"], ["waterfall", "瀑布图"], ["dependency", "服务依赖图"]], r.traceView, "rnd98-trace-view", "链路追踪视图")}
+    ${r.traceView === "list" ? renderTraceList(s) : ""}
+    ${r.traceView === "dependency" ? `<p class="prnd-boundary">下方只展示已采集到的调用关系，暂不支持按服务汇总。</p>${renderWorkbenchPage(s)}` : ""}
+    <div class="prnd-trace-waterfall" ${r.traceView === "waterfall" ? "" : "hidden"}>
     <section class="r98-card"><h2>运行</h2>
-      ${tasks.length ? tasks.slice(0, 12).map((t) => `
+      ${tasks.length ? tasks.map((t) => `
         <button type="button" class="r98-row ${item === t ? "is-on" : ""}"
           data-action="rnd98-run" data-id="${e(t.task.id)}">
           <span class="r98-row-name">${e(t.title)}</span>${status(taskStatus(t),
@@ -104,6 +111,8 @@ export function renderTrace98(s) {
       ${quality.recent.length ? more("最近记录", quality.recent.map((run) =>
         `<p>${e(run.id || "")} · ${run.score ?? "未评分"}</p>`).join("")) : ""}
     </section>
+    </div>
+    ${renderTraceMerged(s, r)}
     ${selected ? spanDrawer(selected, slow.has(selected.id)) : ""}
     ${more("完整全链路（旧视图）", renderTracePage(s))}
     ${mobileBar([["刷新", "refresh"], ["任务", "navigate", 'data-view="tasks"']])}
@@ -127,44 +136,53 @@ export function renderTests98(s) {
   const jobs = (r.jobs?.items || []).filter((j) => ["test", "red-green"].includes(j.kind));
   const job = r.job?.id === r.jobId && !["loading", "error"].includes(r.jobState) ? r.job : null;
   const summary = testSummary(job);
+  const hasReport = [job?.result?.run, job?.result?.baseline, job?.result?.candidate].some(run => Array.isArray(run?.results));
   const groups = failureGroups(job);
   const rows = jobResults(job).filter((row) =>
-    r.resultFilter === "all" || row.result === r.resultFilter);
+    (r.resultFilter === "all" || row.result === r.resultFilter) &&
+    (r.testsView !== "cases" || ["fail", "error", "timeout"].includes(row.result)));
+  const casePages = Math.max(1, Math.ceil(rows.length / 30));
+  const casePage = Math.min(casePages, r.casesPage || 1);
   const selectedCase = jobResults(job).find((row) =>
     `${row.runKey}:${row.id}:${row.attempt}` === r.caseId);
   const jobsBody = s.mode === "demo" ? empty("演示模式不读取独立执行记录")
     : r.jobsState === "loading" ? empty("正在读取…")
     : r.jobsState === "error" ? empty(`读取失败：${r.jobsError}`)
-    : jobs.length ? jobs.slice(0, 12).map((j) => `
-        <button type="button" class="r98-row ${r.jobId === j.id ? "is-on" : ""}"
-          data-action="rnd98-job" data-id="${e(j.id)}">
-          <span class="r98-row-name">${e(j.profile)}</span>${status(j.state,
-            j.state === "failed" ? "bad" : "")}</button>`).join("")
-    : empty("暂无独立测试执行");
-  return `<div class="r98-page">
+    : r.profiles?.enabled === false ? empty("高级能力未启用")
+    : renderTestRuns(jobs, r);
+  return `<div class="r98-page prnd-page">
+    ${rndTabs([["runs", "运行列表"], ["cases", "失败用例"], ["coverage", "覆盖率 / Flaky"], ["records", "测试工作区"], ["smart", "智能测试台"], ["retention", "生成测试留存"]], r.testsView, "rnd98-tests-view", "测试视图")}
+    ${rndStats([["通过率 · 当前报告", summary.passRate == null ? null : `${summary.passRate}%`],
+      ["执行 · 当前页", r.jobsState === "ready" ? jobs.length : null], ["用例尝试 · 当前报告", hasReport ? summary.total : null], ["Flaky 用例", null]])}
+    ${r.testsView === "coverage" ? renderTestCoverage(job) : ""}
+    ${r.testsView === "smart" ? renderSmartTests(s, r, job) : ""}
+    <div ${r.testsView === "retention" ? "" : "hidden"}>${renderTestRetention(s, r)}</div>
+    <div ${["runs", "cases"].includes(r.testsView) ? "" : "hidden"}>
     <section class="r98-card"><h2>测试执行</h2>${jobsBody}</section>
     <section class="r98-card"><h2>结果</h2>
-      ${job ? `<p class="r98-big">${summary.passRate ?? "—"}%<small> 通过率 · 失败 ${summary.failed}/${summary.total} · 覆盖率未采集</small></p>
+      ${job ? `${hasReport ? `<p class="r98-big">${summary.passRate == null ? "未采集" : `${summary.passRate}%`}<small> 通过率 · 失败 ${summary.failed}/${summary.total} · 覆盖率未采集</small></p>` : empty("尚无执行报告 · 等待执行结果")}
         ${groups.length ? `<h3>失败分组</h3>${groups.map((g) =>
           `<p class="r98-line"><span>${e(g.key)}</span>${status(`${g.count} 个`, "bad")}</p>`).join("")}` : ""}
-        ${chips([["all", "全部"], ["pass", "通过"], ["fail", "失败"], ["skip", "跳过"]],
+        ${chips([["all", "全部"], ["pass", "通过"], ["fail", "失败"], ["error", "异常"], ["timeout", "超时"], ["skip", "跳过"], ["cancelled", "取消"], ["unknown", "未知"]],
           r.resultFilter, "rnd98-result")}
-        ${rows.length ? rows.slice(0, 30).map((row) => `
+        ${rows.length ? rows.slice((casePage - 1) * 30, casePage * 30).map((row) => `
           <button type="button" class="r98-row" data-action="rnd98-case"
             data-id="${e(`${row.runKey}:${row.id}:${row.attempt}`)}">
             <span class="r98-row-name">${e(row.id)}</span>${status(resultLabel(row.result),
               ["fail", "error", "timeout"].includes(row.result) ? "bad" : "")}</button>`).join("")
           : empty("没有匹配的用例")}
+        ${rndPager(casePage, casePages, "rnd98-cases-page")}
         <form id="rnd98-rerun-form" class="r98-form">
           <label class="r98-check"><input type="checkbox" name="confirm" required>
-            确认按原配置重跑（${e(job.profile)}）</label>
-          <button type="submit" class="r98-primary" ${s.mode === "demo" || s.pendingAction ? "disabled" : ""}>重跑</button>
+            确认按原配置重跑（${e(job.profile)}${job.kind === "red-green" ? " · 重新固定当前候选" : ""}）</label>
+          <button type="submit" class="r98-primary" ${s.mode === "demo" || s.authRequired || s.pendingAction || r.enqueuePending || s.snapshot?.storage?.status === "read-only" ? "disabled" : ""}>重跑</button>
         </form>`
       : r.jobState === "error" ? empty(`执行记录 ${r.jobId} 读取失败：${r.jobError}`)
       : empty(r.jobState === "loading" ? "正在读取…" : "选择一条执行查看结果")}
     </section>
+    </div>
     ${selectedCase ? caseDrawer(selectedCase) : ""}
-    ${more("完整测试工作区（旧视图）", renderWorkbenchPage(s), `data-route-panel="tests" ${s.consoleRoute?.expanded ? "open" : ""}`)}
+    ${more("完整测试工作区", renderWorkbenchPage(s), `data-route-panel="tests" ${s.consoleRoute?.expanded || r.testsView === "records" ? "open" : ""}`)}
     ${mobileBar([["刷新", "refresh"], ["交付", "navigate", 'data-view="delivery"']])}
   </div>`;
 }
@@ -175,8 +193,11 @@ export function renderDelivery98(s) {
   const r = rnd(s);
   const rows = deliveryRows(s.snapshot);
   const confirmRow = rows.find((row) => row.entry.task.id === r.deliveryConfirm);
-  return `<div class="r98-page dc-host">
+  return `<div class="r98-page prnd-page dc-host">
     ${renderDeliveryCanvas(s.snapshot, rows, s.deliveryCanvas)}
+    ${more("发布运营台", `<div class="prnd-release"><p class="prnd-boundary">可查看环境、制品和发布记录，也可准备回滚草稿。暂不支持在此冻结发布、晋级、执行回滚或签结验收。</p>
+      <div class="r98-actions">${["冻结发布", "解除冻结", "执行晋级", "执行回滚", "签结业务验收"].map(label =>
+        `<button type="button" class="r98-btn" disabled title="暂未开放此操作">${label}</button>`).join("")}</div></div>`)}
     <section class="r98-card"><h2>PR 与 CI</h2>
       ${rows.length ? rows.map((row) => {
         const gate = deliveryGate(row);
@@ -227,7 +248,7 @@ export function renderJenkins98(s) {
   const groups = jenkinsFailureGroups(builds);
   const overview = s.mode !== "demo" && (work?.tab === "overview" || work?.tab === "history") &&
     ["ready", "partial", "stale"].includes(feed?.state) && builds.length > 0;
-  return `<div class="r98-page" aria-label="完整 Jenkins 工作区">
+  return `<div class="r98-page prnd-page" aria-label="完整 Jenkins 工作区">
     ${s.mode === "demo" ? empty("演示模式不读取 Jenkins") : ""}
     ${overview ? `<section class="r98-card jk-overview-summary" aria-label="当前构建窗口">
       <div><h2>${e(feed.jobName || "当前流水线")}</h2>

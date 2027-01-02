@@ -70,7 +70,7 @@ function monitorFields(m, draft) {
     )
   );
 }
-function renderPathChange(change, can) {
+export function renderPathChange(change, can) {
   if (!change) return "";
   const { changeId, previousPaths, protectedPaths } = change;
   const difference = (paths, other) =>

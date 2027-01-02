@@ -10,7 +10,7 @@ const groups = ["overview", "rooms", "trace", "metrics", "knowledge"];
 const routes = NAV_GROUPS.flatMap(([, ids]) => ids);
 const hash = (id) => "#" + (id === "ai-evaluations" ? "eval" : id);
 
-test("all nineteen rail links use distinct available icons", () => {
+test("all module links use distinct available icons", () => {
   const html = renderSidebar({ view: "rooms" }, pages);
   const glyphs = routes.map((id) => {
     const glyph = icon(pages[id].icon, 18);
@@ -18,7 +18,7 @@ test("all nineteen rail links use distinct available icons", () => {
     assert.ok(html.includes(`data-nav="${id}">${glyph}`), id);
     return glyph;
   });
-  assert.equal(new Set(glyphs).size, 19);
+  assert.equal(new Set(glyphs).size, routes.length);
 });
 
 test("the title and breadcrumb reflect the selected module, including both AI routes", () => {
